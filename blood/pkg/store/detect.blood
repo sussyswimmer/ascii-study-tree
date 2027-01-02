@@ -1,0 +1,228 @@
+/// The tracker's samples on the open session, detected sessions, and the lock-in overlay. A sample comes here already classed (`store.rulebook.classifier`): only
+/// its class, never the app or the title it was of. What a sample does is `rules.engine`; here its rows are written and its news is told.
+///
+/// - Samples count only while the tracker is on and available. They go to the open session: a detected one, or a manual one that samples drive. One that the clock
+///   drives takes none. With no session open, a STUDY sample opens a detected session at its time.
+/// - A detected session's row is written when a run starts or ends and at each save. It credits nothing until the inbox plants it (`store.inbox`).
+/// - The overlay is for manual sessions that samples drive. Each appearance is a row of `blocks`, answered when it goes.
+namespace store.detect
+
+/// What drives the open session.
+@derive(Copy, Eq, Show)
+pub enum Drive {
+    /// A manual session on the clock: the tracker is off or has nothing to read.
+    Clock
+    /// A manual session on the tracker's samples.
+    Samples
+    /// A detected session.
+    Auto
+}
+
+@derive(Eq, Show)
+pub struct Driven { id: str, by: store.detect.Drive }
+
+/// What drives the open session; none when none is open.
+pub fn drive(mut s: store.Store, now: i64) -> Option<store.detect.Driven> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(open) = store.sessions.ensure_live(mut s, now)? else { return .None }
+    let sampled = if s.memory.live is .Some(l) { l.sampled } else { false }
+    let by: Drive = if open.source == .Auto { .Auto } else if sampled { .Samples } else { .Clock }
+    .Some(Driven { id: open.id.clone(), by })
+}
+
+/// Hands the open manual session from samples to the clock, for when the tracker went off or away. The caller saves its samples first (`save`). An overlay that
+/// shows closes as ignored, and the open run goes on with the clock's time.
+pub fn to_clock(mut s: store.Store, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let ours = if s.memory.live is .Some(l) { l.engine.source == .Manual && l.sampled } else { false }
+    if !ours { return }
+    s.write(|mut w: store.Store| {
+        let hidden = store.sessions.hide_lock_tx(mut w, .Ignored, .None)?
+        w.memory.lockin.let_go()
+        let live = store.live.take_live(mut w)?
+        live.sampled = false
+        // The last sample's class says nothing of a session that has no samples.
+        live.engine.state = .None
+        w.memory.live = .Some(live)
+        if hidden is .Some(over) { store.live.tell_lockin(mut w, false, over, now)? }
+    })?
+}
+
+/// Hands the open manual session from the clock to samples, for when the tracker came on. The caller ticks the clock's time up to now first. The next sample is
+/// taken as a session's first one, which stands for no time.
+pub fn to_samples(mut s: store.Store) fails { rules.names.Refused } {
+    let ours = if s.memory.live is .Some(l) { l.engine.source == .Manual && !l.sampled } else { false }
+    if !ours { return }
+    let live = store.live.take_live(mut s)?
+    live.sampled = true
+    live.engine.last_at = .None
+    s.memory.live = .Some(live)
+}
+
+// ---- samples ----
+
+/// Takes one classed sample taken at `at`. Tells of the sample while a session is open or when it opens one, then of the overlay that went and the one that came,
+/// then of the inbox when its count changed.
+pub fn apply_sample(mut s: store.Store, class: rules.classify.Class, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    if !store.settings.tracking(mut s)? { return }
+    let open = store.sessions.ensure_live(mut s, at)?
+    let before = store.rows.inbox_count(mut s)?
+    let source: Option<rules.Source> = if open is .Some(row) { .Some(row.source) } else { .None }
+    if open is .Some(row) {
+        if row.source == .Auto && is_over(s, at) {
+            s.write(|mut w: store.Store| close_tx(mut w, row, at)?)?
+            source = .None
+        }
+    }
+    match source {
+        .Some(.Manual) => { sample_manual(mut s, class, at)? }
+        .Some(.Auto) => { sample_auto(mut s, class, at)? }
+        .None => { if class.state == .Study { open_auto(mut s, class, at)? } }
+    }
+    store.rows.inbox_changed(mut s, before)?
+}
+
+// Whether the open detected session has gone too long without a STUDY sample.
+priv fn is_over(s: store.Store, at: i64) -> bool { if s.memory.live is .Some(l) { l.engine.due_to_close(at) } else { false } }
+
+// Closes the open detected session where its last STUDY sample was, and lets its memory go.
+priv fn close_tx(mut s: store.Store, row: rules.Session, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let _ = store.sessions.close_auto_tx(mut s, row, .Close, at)?
+    s.memory.live = .None
+}
+
+priv fn sample_manual(mut s: store.Store, class: rules.classify.Class, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let sampled = if s.memory.live is .Some(l) { l.sampled } else { false }
+    if !sampled { return }
+    let active = store.settings.lockin_on(mut s)?
+    s.write(|mut w: store.Store| {
+        let live = store.live.take_live(mut w)?
+        let changes = live.engine.apply(class, at)
+        store.live.write_runs_tx(mut w, mut live, changes)?
+        store.live.tell_sample(mut w, class, .Manual)
+        // The step hides the overlay or shows it, never both: a rule that is in front keeps the one that shows.
+        match w.memory.lockin.on_sample(class, at, active) {
+            .Nothing => {}
+            .Hide(over) => {
+                w.memory.lockin.showing = .Some(over.clone())
+                let _ = store.sessions.hide_lock_tx(mut w, .Ignored, .None)?
+                store.live.tell_lockin(mut w, false, over, at)?
+            }
+            .Show(rule) => {
+                let block_id = w.new_id(at)
+                w.run(
+                    "INSERT INTO blocks (id, session_id, rule_id, at, response, device_id) VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
+                    [store.text(block_id), store.text(live.id), store.text(rule), store.int(at), store.text(w.device_id)],
+                )?
+                let rows = w.rows("SELECT label FROM rules WHERE id = ?1", [store.text(rule)])?
+                let label: str = if rows.is_empty() { "" } else { rows.text(0, 0)? }
+                let over = rules.engine.Showing { block_id, rule_id: rule.clone(), label }
+                w.memory.lockin.shown(over.clone())
+                store.live.tell_lockin(mut w, true, over, at)?
+            }
+        }
+        w.memory.live = .Some(live)
+    })?
+}
+
+priv fn sample_auto(mut s: store.Store, class: rules.classify.Class, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    if s.memory.live.is_none() { return }
+    s.write(|mut w: store.Store| {
+        let live = store.live.take_live(mut w)?
+        let changes = live.engine.apply(class, at)
+        if changes.len() > 0 {
+            store.live.write_runs_tx(mut w, mut live, changes)?
+            persist_auto_tx(mut w, live, at)?
+        }
+        w.memory.live = .Some(live)
+        store.live.tell_sample(mut w, class, .Auto)
+    })?
+}
+
+priv fn open_auto(mut s: store.Store, class: rules.classify.Class, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| {
+        let id = w.new_id(at)
+        if !insert_auto_tx(mut w, id, class.subject_id, at)? { return }
+        let live = store.live.begun(id, .Auto, at, true)
+        let changes = live.engine.apply(class, at)
+        store.live.write_runs_tx(mut w, mut live, changes)?
+        persist_auto_tx(mut w, live, at)?
+        w.memory.live = .Some(live)
+        w.memory.credit = .None
+        store.live.tell_sample(mut w, class, .Auto)
+    })?
+}
+
+// Whether the session could be opened. Another program that opened one first drops this sample.
+priv fn insert_auto_tx(mut s: store.Store, id: str, subject_id: Option<str>, at: i64) -> bool needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.run(
+        "INSERT INTO sessions (id, subject_id, source, started_at, ended_at, status, updated_at, deleted_at, device_id, last_study_at)
+         VALUES (?1, ?2, 'auto', ?3, NULL, 'open', ?3, NULL, ?4, ?3)",
+        [store.text(id), store.opt_text(subject_id), store.int(at), store.text(s.device_id)],
+    ) catch { rules.names.Refused { message } => {
+        if s.present("SELECT 1 FROM sessions WHERE status = 'open'", [])? { return false }
+        fail store.refused(message)
+    } }
+    true
+}
+
+// Writes an open detected session's row, and its open run's end, as the memory has them.
+priv fn persist_auto_tx(mut s: store.Store, live: store.LiveSession, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let e = live.engine
+    s.run(
+        "UPDATE sessions SET subject_id = ?2, focused_s = ?3, idle_s = ?4, distracted_s = ?5, longest_run_s = ?6, last_study_at = ?7, updated_at = ?8, device_id = ?9
+         WHERE id = ?1",
+        [
+            store.text(live.id), store.opt_text(e.subject()), store.int(e.focus_s()), store.int(e.kept_idle_ms() / 1000), store.int(e.kept_distract_ms() / 1000),
+            store.int(e.longest_run_ms() / 1000), store.opt_int(e.last_study_at), store.int(now), store.text(s.device_id),
+        ],
+    )?
+    store.live.touch_run_tx(mut s, live)?
+}
+
+// ---- the save ----
+
+/// The save of a session that samples drive, once a minute. A manual one is credited its focus since the last save, which is told as a tick and the goal it reached,
+/// and is given back. A detected one is closed when it has gone too long without a STUDY sample, else its row and its open run are saved. None for a detected one,
+/// for one that the clock drives (`store.sessions.tick`), and with none open.
+pub fn save(mut s: store.Store, now: i64) -> Option<store.live.Credited> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(open) = store.sessions.ensure_live(mut s, now)? else { return .None }
+    if open.source == .Manual {
+        let sampled = if s.memory.live is .Some(l) { l.sampled } else { false }
+        if !sampled { return .None }
+        return .Some(s.write(|mut w: store.Store| {
+            let done = store.live.credit_tx(mut w, .Samples, now)?
+            store.live.tell_credited(mut w, done)
+            done
+        })?)
+    }
+    let over = is_over(s, now)
+    s.write(|mut w: store.Store| {
+        let before = store.rows.inbox_count(mut w)?
+        if over { close_tx(mut w, open, now)? } else {
+            let live = store.live.take_live(mut w)?
+            persist_auto_tx(mut w, live, now)?
+            w.memory.live = .Some(live)
+        }
+        store.rows.inbox_changed(mut w, before)?
+    })?
+    .None
+}
+
+// ---- lock-in ----
+
+/// The button pressed on the overlay at `at`: Back to work, or Allow 5 min. Takes it down, answers its row, and keeps its rule from bringing it back for a while.
+pub fn lockin_respond(mut s: store.Store, answer: rules.BlockResponse, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    if answer == .Ignored { fail store.refused(rules.engine.BAD_ANSWER) }
+    if s.memory.lockin.showing.is_none() { fail store.refused(rules.engine.NOT_SHOWING) }
+    s.write(|mut w: store.Store| {
+        let hidden = store.sessions.hide_lock_tx(mut w, answer, .Some(at))?
+        w.memory.lockin.showing = hidden
+        if w.memory.lockin.respond(answer, at) is .Some(over) { store.live.tell_lockin(mut w, false, over, at)? }
+    })?
+}
+
+/// The overlay that shows now, as the event that showed it, for a page that opens late.
+pub fn lockin_showing(mut s: store.Store, now: i64) -> Option<rules.LockinEvent> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(over) = s.memory.lockin.showing.clone() else { return .None }
+    let today = store.days.today(mut s, now)?
+    .Some(rules.LockinEvent { show: true, block_id: over.block_id.clone(), label: over.label.clone(), goal_left_s: rules.engine.goal_left_s(today.goal_s, today.focused_s) })
+}

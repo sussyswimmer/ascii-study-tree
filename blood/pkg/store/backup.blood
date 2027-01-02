@@ -1,0 +1,571 @@
+/// The garden's file, safe: backups, and what to do when it will not open.
+///
+/// Backups are whole databases in `backups` in the app's folder, named for why they were made, the local date and the Unix ms:
+/// `tilth-<daily|migration|import>-<YYYY-MM-DD>-<ms>.db`. One is made at the first launch of a day (the newest 7 days are kept), and one before each migration
+/// and each import (the last 3 of each are kept). Nothing else in the folder is ever touched.
+///
+/// How a backup is copied: the open garden takes its write lock (`BEGIN IMMEDIATE`) and its file and the `-wal` beside it are copied byte for byte. While that
+/// lock is held no one can write to the garden or start its `-wal` again, so even if another program folds the `-wal` in meanwhile, the two copies together are
+/// the garden as it stood. The copy is then opened, made one file, read through with `integrity_check`, synced, and only then given its name. A crash at any
+/// moment leaves at most `tilth-backup.part`, which the next backup clears. On Windows the writer also holds one exclusive lock on the garden's file until it
+/// closes. That lock is on a few bytes 1 GiB into the file, where a database keeps nothing, so a second handle still reads the rest and the copy works there
+/// too. It is why nothing here opens the garden's own file as a database while the store has it open. A garden of more than 1 GiB could not be backed up on
+/// Windows.
+///
+/// When the garden cannot be opened, `launch` says why (`rules.Recovery`) and `recover` does what the user chose. The file that would not open is set aside as
+/// `tilth-damaged-<date>-<ms>.db`, with what lay beside it. It is never deleted.
+///
+/// A new garden (a backup being restored, an import) is made whole in `tilth-incoming.db` first and takes its place by one rename. Both are single files by then
+/// (`store.schema.to_one_file`), so a crash at any moment leaves one whole garden.
+namespace store.backup
+
+/// The garden's file, in the app's folder.
+pub const DB_FILE: str = "tilth.db"
+priv const FOLDER: str = "backups"
+priv const PART: str = "tilth-backup.part"
+priv const INCOMING: str = "tilth-incoming.db"
+priv const SET_ASIDE: str = "tilth-damaged-"
+
+/// The error of every command that needs the garden while it cannot be opened.
+pub const SHUT: str = "The garden is not open."
+pub const NOT_SHUT: str = "The garden is open."
+pub const NO_BACKUP: str = "There is no backup to restore."
+pub const NEWER: str = "This garden was made by a newer Tilth. Update Tilth to open it."
+priv const GONE: str = "The garden's file is missing."
+priv const EMPTY: str = "The garden's file is empty."
+priv const NOT_ALLOWED: str = "Tilth is not allowed to change the garden's file."
+priv const DAMAGE: str = "The garden's file is damaged."
+priv const HELD: str = "Another program is using the garden's file."
+priv const FULL: str = "The disk is full."
+priv const BAD_DISK: str = "The disk could not be read or written."
+
+/// What is read and written at a time while a file is copied.
+priv const CHUNK: u64 = 1048576
+
+/// Why a backup was made.
+@derive(Copy, Eq, Show)
+pub enum Why { Daily, Migration, Import }
+
+priv fn Why.word(w: Why) -> str { match w { .Daily => "daily", .Migration => "migration", .Import => "import" } }
+
+/// How many are kept.
+priv fn Why.keep(w: Why) -> u64 { match w { .Daily => 7, _ => 3 } }
+
+/// A backup file, as its name tells it.
+@derive(Eq, Show)
+priv struct Backup {
+    path: str
+    why: Why
+    date: str
+    at: i64
+}
+
+// ---- files ----
+
+/// What the system says went wrong, without the file's path.
+priv fn words_of(e: std.sys.IoError) -> str { e.kind.message() }
+
+priv fn note(words: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("tilth: $words") }
+
+/// Makes a rename in `dir` last through a power cut. Windows keeps its own journal of names, and the system does nothing there.
+priv fn sync_dir(dir: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) catch { e => note("the folder could not be synced: ${words_of(e)}") }
+}
+
+/// Syncs a file's bytes. Opened to write, which Windows asks for.
+priv fn sync_file(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+/// Copies a file's bytes to `to` and syncs them.
+priv fn copy_file(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let src = std.sys.Fs.open(from, .Read)?
+    defer std.sys.Fs.close_quiet(move src)
+    let dst = std.sys.Fs.open(to, .Truncate)?
+    defer std.sys.Fs.close_quiet(move dst)
+    let at: u64 = 0
+    loop {
+        let piece = std.bytes.Bytes.new()
+        let got = std.sys.Fs.read_at(src, at, CHUNK, mut piece)?
+        if got == 0 { break }
+        std.sys.Fs.write_all(dst, piece.view_of())?
+        at = at + got
+    }
+    std.sys.Fs.sync(dst, .Stable)?
+}
+
+/// Removes a file that may not be there.
+priv fn clear(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove(path) catch { e => if !(e.kind is .NotFound) { fail e } }
+}
+
+/// Removes a database file made here and what lies beside it. Only ever called on `tilth-incoming.db` and a backup being written.
+priv fn remove_db(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    clear(path)?
+    clear("$path-wal")?
+    clear("$path-shm")?
+    clear("$path-journal")?
+}
+
+/// Where a new garden is made before it takes the garden's place, cleared of any left behind.
+pub fn incoming(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir, INCOMING)
+    remove_db(path)?
+    path
+}
+
+/// Puts `tilth-incoming.db` in the garden's place with one rename. Both must be closed and in one file each (`store.schema.to_one_file`).
+pub fn swap_in(dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let from = std.path.join(dir, INCOMING)
+    sync_file(from)?
+    std.sys.Fs.rename(from, std.path.join(dir, DB_FILE))?
+    sync_dir(dir)
+}
+
+// ---- names ----
+
+/// The date and the Unix ms at the end of a name: `YYYY-MM-DD-<ms>`.
+priv fn parse_stamp(text: str) -> Option<(str, i64)> {
+    let parts: Vec<str> = []
+    for part in text.split("-") { parts.push(part.clone()) }
+    if parts.len() != 4 { return .None }
+    let date = "${parts[0]}-${parts[1]}-${parts[2]}"
+    if !base.zone.is_date(date) || parts[3].is_empty() || !std.bytes.of_str(parts[3]).all({ b => b >= 48u8 && b <= 57u8 }) { return .None }
+    let at = std.text.parse_i64(parts[3]) ?? -1
+    if at < 0 { .None } else { .Some((date, at)) }
+}
+
+priv fn parse_name(name: str) -> Option<(Why, str, i64)> {
+    let rest = name.strip_prefix("tilth-") catch { _ => return .None }
+    let stem = rest.strip_suffix(".db") catch { _ => return .None }
+    for why: Why in [Why.Daily, .Migration, .Import] {
+        let stamp = stem.strip_prefix("${why.word()}-") catch { _ => continue }
+        return if parse_stamp(stamp) is .Some((date, at)) { .Some((why, date, at)) } else { .None }
+    }
+    .None
+}
+
+/// Every backup in `dir`, newest first.
+priv fn backups(dir: str) -> Vec<Backup> needs { std.sys.Fs } {
+    let folder = std.path.join(dir, FOLDER)
+    let found: Vec<Backup> = []
+    for entry in (std.sys.Fs.list(folder) ?? []) {
+        if parse_name(entry.name) is .Some((why, date, at)) {
+            found.push(Backup { path: std.path.join(folder, entry.name), why, date, at })
+        }
+    }
+    found.sort_by({ a, b => b.at.cmp(a.at).then(b.path.cmp(a.path)) })
+    found
+}
+
+/// The ms from `at` on that no file named `<before><ms>.db` has yet.
+priv fn free_name(at: i64, before: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ms = std.num.max(at, 0)
+    while std.sys.Fs.exists("$before$ms.db")? { ms = ms + 1 }
+    "$before$ms.db"
+}
+
+/// Whether a garden was kept here before: any backup, or any file set aside.
+priv fn has_history(dir: str) -> bool needs { std.sys.Fs } {
+    if !backups(dir).is_empty() { return true }
+    for entry in (std.sys.Fs.list(dir) ?? []) {
+        if entry.name.starts_with(SET_ASIDE) { return true }
+    }
+    false
+}
+
+// ---- making one ----
+
+/// Copies the open garden to a new backup and gives its path, then drops the oldest past what is kept, and any other daily one of the same day. `s` is the
+/// garden in `dir`, with no transaction open. The error is for the log, not for the user.
+pub fn make(mut s: store.Store, dir: str, why: Why, now: i64) -> str needs { std.sys.Fs, std.sys.Stdio } fails { rules.names.Refused } {
+    let folder = std.path.join(dir, FOLDER)
+    let part = std.path.join(folder, PART)
+    let today = s.zone.day(now)
+    let path = try {
+        try { std.sys.Fs.make_dir_all(folder)?; remove_db(part)? } catch { e => fail store.refused(words_of(e)) }
+        copy_garden(mut s, std.path.join(dir, DB_FILE), part)?
+        prove(part)?
+        try {
+            let to = free_name(now, std.path.join(folder, "tilth-${why.word()}-$today-"))?
+            std.sys.Fs.rename(part, to)?
+            to
+        } catch { e => fail store.refused(words_of(e)) }
+    } catch {
+        rules.names.Refused { message } => {
+            remove_db(part) catch { _ => () }
+            fail store.refused(message)
+        }
+    }
+    sync_dir(folder)
+    prune(dir, path, why, today)
+    path
+}
+
+/// A journal left by a crash is rolled back only when something is next written, and until then the file's own bytes are not the garden as it reads. Making a
+/// table and dropping it in one transaction writes the file and leaves it holding what it held.
+priv fn roll_back(mut s: store.Store, path: str) needs { std.sys.Fs } fails { rules.names.Refused } {
+    if !(std.sys.Fs.exists("$path-journal") ?? false) { return }
+    s.script("BEGIN IMMEDIATE; CREATE TABLE tilth_rolled_back (x); DROP TABLE tilth_rolled_back; COMMIT")?
+}
+
+/// Copies the garden's file and its `-wal` while the store holds the write lock.
+priv fn copy_garden(mut s: store.Store, from: str, to: str) needs { std.sys.Fs } fails { rules.names.Refused } {
+    roll_back(mut s, from)?
+    s.script("BEGIN IMMEDIATE")?
+    defer { s.script("ROLLBACK") catch { _ => () } }
+    try {
+        copy_file(from, to)?
+        if std.sys.Fs.exists("$from-wal")? { copy_file("$from-wal", "$to-wal")? }
+    } catch { e => fail store.refused(words_of(e)) }
+}
+
+/// Folds a copy's `-wal` into it, reads it all through, and syncs it. Fails unless it is a whole database in one file.
+priv fn prove(path: str) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let good = try { one_whole_file(path)? } catch { e => fail store.refused("the copy could not be read back: ${bsqlite.error_text(e)}") }
+    if !good { fail store.refused("the copy is not whole") }
+    try { sync_file(path)? } catch { e => fail store.refused(words_of(e)) }
+}
+
+/// The copy is read through right here, so the reading that opening a file to write does first is left out.
+priv fn one_whole_file(path: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw_trusted(path)?
+    defer bsqlite.Database.close(move db)
+    first_text(mut db, "PRAGMA journal_mode = DELETE")? == "delete" && is_sound(mut db)?
+}
+
+priv fn prune(dir: str, made: str, why: Why, today: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let kept: u64 = 1
+    for b in backups(dir) {
+        if b.why != why || b.path == made { continue }
+        let same_day = why is .Daily && b.date == today
+        if !same_day && kept < why.keep() { kept = kept + 1; continue }
+        std.sys.Fs.remove(b.path) catch { e => note("an old backup could not be removed: ${words_of(e)}") }
+    }
+}
+
+// ---- looking at a file ----
+
+priv fn first_text(mut db: bsqlite.Database, sql: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let set = db.query(sql)?
+    if set.cell(0, 0) is .Some(.Text(t)) { std.text.from_utf8(t) ?? "" } else { "" }
+}
+
+priv fn first_int(mut db: bsqlite.Database, sql: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let set = db.query(sql)?
+    if set.cell(0, 0) is .Some(.Int(n)) { n } else { 0 }
+}
+
+/// Whether the whole file holds together. Any answer but "ok" is a fault.
+priv fn is_sound(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } fails { bsqlite.Error } { first_text(mut db, "PRAGMA integrity_check")? == "ok" }
+
+/// What a look at a database file finds.
+priv struct Look {
+    /// The migrations in it. 0: nothing in it yet.
+    version: i64
+    sound: bool
+    /// How many settings it has; 0 unless it is a garden this Tilth can open.
+    settings: i64
+}
+
+/// Opens a database file to read only. On Windows the library lets no reader in while a `-shm` lies beside the file, and another SQLite program leaves one when it
+/// has read a garden that a crash left open. It is only an index, made again from the `-wal`, so it is taken away. Windows deletes no file that such a program
+/// still has open, so a garden in use stays as it is; other systems would delete it all the same, and they need none of this.
+priv fn open_to_read(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    bsqlite.Database.open(path) catch {
+        e => {
+            if !(std.os.target() is .Windows && e is .Busy) { fail e }
+            std.sys.Fs.remove("$path-shm") catch { _ => fail e }
+            bsqlite.Database.open(path)?
+        }
+    }
+}
+
+/// Reads a database file through. Opened to read only, so nothing of it changes and its `-wal` is not folded in: a damaged garden is kept as it was found, and a
+/// newer one left alone.
+priv fn look(path: str) -> Look needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = open_to_read(path)?
+    defer bsqlite.Database.close(move db)
+    let version = first_int(mut db, "PRAGMA user_version")?
+    if version > store.schema.SCHEMA { return Look { version, sound: true, settings: 0 } }
+    let sound = is_sound(mut db)?
+    let settings = if sound && version > 0 { first_int(mut db, "SELECT COUNT(*) FROM settings")? } else { 0 }
+    Look { version, sound, settings }
+}
+
+/// The newest backup this Tilth can open, of any kind. Each is read whole, and none is changed.
+priv fn newest_that_opens(dir: str) -> Option<Backup> needs { std.sys.Fs } {
+    for b in backups(dir) {
+        let seen = look(b.path) catch { _ => continue }
+        if seen.version >= 1 && seen.version <= store.schema.SCHEMA && seen.sound && seen.settings > 0 { return .Some(b.clone()) }
+    }
+    .None
+}
+
+// ---- why a garden will not open ----
+
+/// The garden cannot be opened now, for `reason`, though nothing is wrong with its file.
+priv fn passing(reason: str) -> rules.Recovery { rules.Recovery { kind: .Busy, reason: reason.clone(), backup: .None } }
+
+/// The garden cannot be opened, for `reason`, with the newest backup that opens.
+priv fn damaged(dir: str, reason: str) -> rules.Recovery needs { std.sys.Fs } {
+    rules.Recovery { kind: .Damaged, reason: reason.clone(), backup: newest_that_opens(dir).map({ move b => b.date }) }
+}
+
+/// Why the database could not open or read the file.
+priv fn failed(dir: str, e: bsqlite.Error) -> rules.Recovery needs { std.sys.Fs } {
+    match e {
+        .Busy => passing(HELD)
+        .Full => passing(FULL)
+        .Io => disk_trouble(dir)
+        .Corrupt => damaged(dir, DAMAGE)
+        .InvalidHeader => damaged(dir, DAMAGE)
+        .Truncated => damaged(dir, DAMAGE)
+        _ => damaged(dir, "The garden's file could not be read (${bsqlite.error_text(e)}).")
+    }
+}
+
+/// Why a file that is sound could not be opened, from the store's own message.
+priv fn not_settled(dir: str, words: str) -> rules.Recovery needs { std.sys.Fs } {
+    for e: bsqlite.Error in [bsqlite.Error.Busy, .Full, .Io] {
+        if words.contains(bsqlite.error_text(e)) { return failed(dir, e) }
+    }
+    damaged(dir, words)
+}
+
+/// The database says only that the disk failed it. Whether the file's own bytes cannot be read, or Tilth may not write here, or the disk is full, is asked of
+/// the system: only the first is a fault in the file.
+priv fn disk_trouble(dir: str) -> rules.Recovery needs { std.sys.Fs } {
+    let path = std.path.join(dir, DB_FILE)
+    if std.sys.Fs.exists(path) ?? true {
+        may_write(path) catch { e => return passing(reason_of(e)) }
+        for side in ["", "-wal"] {
+            read_through("$path$side") catch { e => if !(e.kind is .NotFound) { return damaged(dir, BAD_DISK) } }
+        }
+    }
+    try {
+        let probe = incoming(dir)?
+        defer { remove_db(probe) catch { _ => () } }
+        let fd = std.sys.Fs.open(probe, .Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let some: Vec<u8> = [0u8]
+        std.sys.Fs.write_all(fd, some)?
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch { e => return passing(reason_of(e)) }
+    passing(BAD_DISK)
+}
+
+/// A fault that is not in the garden's file, from what the system said.
+priv fn reason_of(e: std.sys.IoError) -> str {
+    match e.kind {
+        .WouldBlock => HELD
+        .Other { code } => {
+            if code == std.os.EBUSY { HELD }
+            else if code == std.os.ENOSPC { FULL }
+            else if code == std.os.EIO { BAD_DISK }
+            else { NOT_ALLOWED }
+        }
+        _ => NOT_ALLOWED
+    }
+}
+
+priv fn may_write(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    std.sys.Fs.close_quiet(move fd)
+}
+
+priv fn read_through(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let at: u64 = 0
+    loop {
+        let piece = std.bytes.Bytes.new()
+        let got = std.sys.Fs.read_at(fd, at, CHUNK, mut piece)?
+        if got == 0 { return }
+        at = at + got
+    }
+}
+
+// ---- opening ----
+
+/// Checks the garden's file as it stands and gives its schema version (0: nothing in it yet). Copies one with migrations to come to the backups first. Changes
+/// nothing the file or its `-wal` holds.
+priv fn check(dir: str, zone: base.zone.Zone, now: i64) -> i64 needs { std.sys.Fs, std.sys.Stdio } fails { rules.Recovery } {
+    let path = std.path.join(dir, DB_FILE)
+    let seen = look(path) catch { e => fail failed(dir, e) }
+    if seen.version > store.schema.SCHEMA { fail rules.Recovery { kind: .Newer, reason: NEWER, backup: .None } }
+    if !seen.sound { fail damaged(dir, DAMAGE) }
+    may_write(path) catch { e => fail passing(reason_of(e)) }
+    if seen.version >= 1 && seen.version < store.schema.SCHEMA {
+        before_migration(dir, zone, now) catch { rules.names.Refused { message } => note("no backup was made before the update: $message") }
+    }
+    seen.version
+}
+
+/// Backs up a garden with migrations to come, before any of them.
+priv fn before_migration(dir: str, zone: base.zone.Zone, now: i64) needs { std.sys.Fs, std.sys.Stdio } fails { rules.names.Refused } {
+    let db = bsqlite.Database.open_rw_trusted(std.path.join(dir, DB_FILE)) catch { e => fail store.db_failed(e) }
+    // Never read for an id or a seed: it is only copied.
+    let s = store.over(move db, zone, 0)
+    defer store.Store.close(move s)
+    let _ = make(mut s, dir, .Migration, now)?
+}
+
+/// Looks at what is in `dir` before anything is opened to write. True: there is no garden here and never was one, so the one to be made is the first.
+priv fn is_new(dir: str, zone: base.zone.Zone, now: i64) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.Recovery } {
+    let there = std.sys.Fs.exists(std.path.join(dir, DB_FILE)) catch { e => fail passing("The garden's file could not be read (${words_of(e)}).") }
+    let version = if there { check(dir, zone, now)? } else { 0 }
+    if version == 0 && has_history(dir) { fail damaged(dir, if there { EMPTY } else { GONE }) }
+    version == 0
+}
+
+/// Opens a file known to be good (or makes it) as a launch does: a session left open by a quit or a crash ends with the points it had earned, and plants its
+/// plant if it counted.
+priv fn settle(path: str, zone: base.zone.Zone, now: i64) -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = store.schema.open(path, zone, now)?
+    try { let _ = store.sessions.close_open_sessions(mut s, now)? } catch {
+        rules.names.Refused { message } => {
+            let said = message.clone()
+            store.Store.close(move s)
+            fail store.refused(said)
+        }
+    }
+    s
+}
+
+/// Opens the garden in `dir`, or makes the first one. Gives the day's backup too, unless it is new.
+priv fn open(dir: str, zone: base.zone.Zone, now: i64, back_up: bool) -> store.Store needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.Recovery } {
+    let new = is_new(dir, zone, now)?
+    let s = settle(std.path.join(dir, DB_FILE), zone, now) catch { rules.names.Refused { message } => fail not_settled(dir, message) }
+    if back_up && !new { daily(mut s, dir, now) }
+    s
+}
+
+/// The launch: opens the garden and makes the day's backup. The app's folder is `dir`.
+pub fn launch(dir: str, zone: base.zone.Zone, now: i64) -> store.Store needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.Recovery } {
+    let _ = incoming(dir) catch { e => { note("a half-made garden could not be cleared away: ${words_of(e)}"); "" } }
+    open(dir, zone, now, true)?
+}
+
+/// Makes the day's backup of a garden just opened, if the day has none yet.
+priv fn daily(mut s: store.Store, dir: str, now: i64) needs { std.sys.Fs, std.sys.Stdio } {
+    let today = s.zone.day(now)
+    if backups(dir).any({ b => b.why is .Daily && b.date == today }) { return }
+    let _ = make(mut s, dir, .Daily, now) catch { rules.names.Refused { message } => { note("today's backup was not made: $message"); "" } }
+}
+
+/// How the garden stands after a `recover` or an import that failed partway.
+pub fn look_again(dir: str, zone: base.zone.Zone, now: i64) -> store.Store needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.Recovery } {
+    open(dir, zone, now, false)?
+}
+
+// ---- recovering ----
+
+/// Sets the garden's file aside under a name of its own, with what lies beside it. Nothing to do when there is none.
+priv fn set_aside(dir: str, zone: base.zone.Zone, now: i64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let from = std.path.join(dir, DB_FILE)
+    let to = free_name(now, std.path.join(dir, "$SET_ASIDE${zone.day(now)}-"))?
+    // The garden's own file first: were the -wal to go first and the power with it, the file left could open, as it was some time ago.
+    for side in ["", "-wal", "-shm", "-journal"] {
+        std.sys.Fs.rename("$from$side", "$to$side") catch { e => if !(e.kind is .NotFound) { fail e } }
+    }
+    sync_dir(dir)
+}
+
+priv fn not_restored(why: str) -> rules.names.Refused {
+    let said = why.clone()
+    while said.ends_with(".") { said = said.strip_suffix(".") ?? "" }
+    store.refused("The backup could not be restored ($said).")
+}
+
+/// Makes `tilth-incoming.db` of a backup. It is opened whole, migrations and all, before anything else is moved.
+priv fn bring_back(dir: str, backup: Backup, zone: base.zone.Zone, now: i64) needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let to = try { let path = incoming(dir)?; copy_file(backup.path, path)?; path } catch { e => fail store.refused(words_of(e)) }
+    let s = settle(to, zone, now)?
+    defer store.Store.close(move s)
+    store.schema.to_one_file(mut s)?
+}
+
+/// Opens the garden again, from its newest good backup or as a new one, with the file that would not open set aside. If the file opens after all, it is used and
+/// nothing else is done; if the fault is not in it, nothing is done at all.
+pub fn recover(dir: str, choice: rules.Recover, zone: base.zone.Zone, now: i64) -> store.Store
+    needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.names.Refused } {
+    match move (try open(dir, zone, now, true)) {
+        .Ok(s) => { return s }
+        .Err(r) => if !(r.kind is .Damaged) || choice is .Again { fail store.refused(r.reason) }
+    }
+    if choice is .Restore {
+        let .Some(backup) = newest_that_opens(dir) else { fail store.refused(NO_BACKUP) }
+        bring_back(dir, backup, zone, now) catch {
+            rules.names.Refused { message } => {
+                let _ = incoming(dir) catch { _ => "" }
+                fail not_restored(message)
+            }
+        }
+    }
+    set_aside(dir, zone, now) catch { e => fail store.refused("The garden's file could not be set aside (${words_of(e)}).") }
+    if choice is .Restore { swap_in(dir) catch { e => fail not_restored(words_of(e)) } }
+    let s = settle(std.path.join(dir, DB_FILE), zone, now)?
+    if choice is .Restore { daily(mut s, dir, now) }
+    s
+}
+
+// ---- the app's garden ----
+
+/// The garden the app works on, for as long as it runs. An import or a recovery puts another one in its place.
+pub linear struct Home {
+    /// The app's folder.
+    dir: str
+    /// The garden, or an empty one in memory while `shut` says why there is none. Ask `Home.ready` before a command.
+    garden: store.Store
+    shut: Option<rules.Recovery>
+}
+
+/// The launch, with a garden that cannot be opened left shut. Fails only when not even an empty one can be made in memory.
+pub fn Home.open(dir: str, zone: base.zone.Zone, now: i64) -> store.backup.Home needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.names.Refused } {
+    match move (try launch(dir, zone, now)) {
+        .Ok(s) => Home { dir: dir.clone(), garden: move s, shut: .None }
+        .Err(why) => {
+            note("the garden could not be opened: ${why.reason}")
+            Home { dir: dir.clone(), garden: store.schema.open_in_memory(zone, now)?, shut: .Some(why) }
+        }
+    }
+}
+
+/// Makes sure of the garden before a command: fails with "The garden is not open." while there is none, and opens its file again when the last save broke the
+/// connection to it (`store.schema.mend`).
+pub fn Home.ready(mut h: store.backup.Home) needs { std.sys.Fs } fails { rules.names.Refused } {
+    if h.shut is .Some(_) { fail store.refused(SHUT) }
+    store.schema.mend(mut h.garden)?
+}
+
+/// Puts `new` in the garden's place, tells it what the system told the old one, closes the old one, and says that another garden is open.
+pub fn Home.replace(mut h: store.backup.Home, move new: store.Store) needs { std.sys.Fs } {
+    let s = move new
+    s.take_over(h.garden)
+    s.tell(.Changed)
+    let old = std.mem.replace(mut h.garden, move s)
+    store.Store.close(move old)
+    h.shut = .None
+}
+
+/// Does what the user chose on the recovery page. When it fails the garden stays shut, for the reason there is then.
+pub fn Home.recover(mut h: store.backup.Home, choice: rules.Recover, now: i64) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.names.Refused } {
+    if h.shut is .None { fail store.refused(NOT_SHUT) }
+    let zone = h.garden.zone.clone()
+    let failed_for = match move (try recover(h.dir, choice, zone, now)) {
+        .Ok(s) => { h.replace(move s); return }
+        .Err(e) => e.message
+    }
+    match move (try look_again(h.dir, zone, now)) {
+        .Ok(s) => h.replace(move s)
+        .Err(why) => { h.shut = .Some(why); fail store.refused(failed_for) }
+    }
+}
+
+pub fn Home.close(move h: store.backup.Home) needs { std.sys.Fs } {
+    let Home { garden, .. } = move h
+    store.Store.close(move garden)
+}

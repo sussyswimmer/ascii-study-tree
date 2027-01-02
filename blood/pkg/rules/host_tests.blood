@@ -1,0 +1,42 @@
+namespace rules.host
+
+priv fn desktop(mac: bool, tray: bool) -> rules.Desktop {
+    rules.Desktop {
+        tray,
+        autostart: rules.Autostart { on: false, available: true },
+        hotkeys: [],
+        widget_on: false,
+        close_to_tray: true,
+        notify: rules.Notify { plant: true, goal: true, streak: true, quiet: "" },
+        mac,
+    }
+}
+
+priv fn tray_of(s: DesktopSeen) -> str {
+    let .Some(d) = s.desktop else { return "none" }
+    "${d.tray}"
+}
+
+test "the shell's place in the opening has the page's words" {
+    let states: [OpeningState; 3] = [.Wait, .In, .Done]
+    let words: [str; 3] = ["wait", "in", "done"]
+    for i in 0..3 { assert states[i].word() == words[i] }
+}
+
+test "a Mac is guessed until the desktop says, and a heard change outlives the first read" {
+    let s = DesktopSeen.new(true)
+    assert s.mac && tray_of(s) == "none" && s.failed == ""
+    s.first(desktop(false, true))
+    assert !s.mac && tray_of(s) == "true"
+    // A change heard while the first read is on its way stands.
+    let t = DesktopSeen.new(false)
+    t.hear(desktop(true, false))
+    assert t.mac && tray_of(t) == "false"
+    t.first(desktop(true, true))
+    assert t.mac && tray_of(t) == "false"
+    t.set(desktop(true, true))
+    assert tray_of(t) == "true"
+    let u = DesktopSeen.new(false)
+    u.failed_read("The desktop cannot be read.")
+    assert u.failed == "The desktop cannot be read." && tray_of(u) == "none"
+}

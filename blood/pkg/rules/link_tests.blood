@@ -1,0 +1,431 @@
+namespace rules.link
+
+const T0: i64 = 1_800_000_000_000
+const LINK: str = "https://docs.example.com/essay?key=marker-xyzzy"
+const PAGE: str = "https://www.example.com/ib/math/"
+const DOC: str = "https://docs.google.com/document/d/1AbC/edit?tab=t.0"
+const VIDEO: str = "https://www.youtube.com/watch?v=aaa&t=30s"
+const NOTE: str = "1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d"
+const BRING: str = "raise 70; tell 1 {\"do\":\"back\"}"
+
+// What is to be done, in words, so that an order of things is one line to compare.
+priv fn words(todo: Vec<Do>) -> str {
+    let out: Vec<str> = []
+    for one in todo {
+        out.push(match one {
+            .Tell(id, text) => "tell $id $text",
+            .Raise(pid) => "raise $pid",
+            .Cover(up) => "cover $up",
+            .Locked(on) => "locked $on",
+        })
+    }
+    std.text.join(out, "; ")
+}
+
+priv fn hello(name: str) -> Said { .Hello { browser: name.clone(), version: "1" } }
+priv fn told(phase: rules.LinkPhase, here: bool) -> Said { .State { phase, here, stuck: false } }
+priv fn here_at(mut l: Lock, here: bool, now: i64) -> str { words(l.heard(1, told(.On, here), "1", now)) }
+priv fn look_at(mut l: Lock, front: Place, now: i64) -> str { words(l.look(front, now)) }
+priv fn elsewhere(mut l: Lock, now: i64) -> str { words(l.look(.Elsewhere, now)) }
+
+// A lock with one browser that has said hello.
+priv fn ready() -> Lock {
+    let l = Lock.new()
+    l.opened(1)
+    let _ = l.heard(1, .Host { pid: 70 }, "1", T0)
+    let _ = l.heard(1, hello("Google Chrome"), "1", T0)
+    l
+}
+// And a session locked to the link, which shows.
+priv fn on() -> Lock {
+    let l = ready()
+    let _ = l.begin("s1", LINK, false, "Ctrl+Alt+Shift+U")
+    let _ = here_at(mut l, true, T0)
+    l
+}
+// Away for so long that the overlay is up.
+priv fn covered() -> Lock {
+    let l = on()
+    let _ = here_at(mut l, false, T0)
+    for after in [0i64, 800i64, 2100i64] { let _ = elsewhere(mut l, T0 + after) }
+    l
+}
+
+// ---- what is a link ----
+
+test "a link is read from what was pasted" {
+    let same: Vec<(str, str)> = [
+        ("https://example.com/a", "https://example.com/a"),
+        ("  https://example.com/a?b=1#c \n", "https://example.com/a?b=1#c"),
+        ("example.com/essay", "https://example.com/essay"),
+        ("HTTP://Example.com", "http://example.com/"),
+        ("localhost:3000/x", "http://localhost:3000/x"),
+        ("https://user:secret@example.com/a", "https://example.com/a"),
+        ("https://youtu.be/dQw4w9WgXcQ?si=abc", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+        ("https://vi.example.vn/bài-học", "https://vi.example.vn/b%C3%A0i-h%E1%BB%8Dc"),
+    ]
+    for (text, link) in same { assert (read_link(text) ?? "none") == link }
+    let long = "https://example.com/${std.text.repeat("a", LINK_MAX)}"
+    let none: Vec<str> = ["", "essay", "two words.com", "https://a.com https://b.com", "chrome://settings", "file:///home/a.pdf", "javascript:alert(1)", "mailto:a@example.com", "https://", "https://example.", long]
+    for text in none { assert read_link(text) is .None }
+}
+
+// The URL standard encodes "^" in a path; an engine from before that leaves it. Both are read the same way here, so a link is on its page either way it is typed.
+test "a caret in a path is encoded" {
+    assert read_link("https://a.example/x^2") == .Some("https://a.example/x%5E2")
+    assert on_link("https://a.example/x^2", "https://a.example/x%5E2", false)
+}
+
+test "what counts as on the link" {
+    let yes: Vec<(str, str)> = [
+        (PAGE, "https://www.example.com/ib/math"),
+        (PAGE, "http://example.com/ib/math?sort=new#top"),
+        (PAGE, "https://example.com/ib/math/questions/12"),
+        (DOC, "https://docs.google.com/document/d/1AbC/edit?tab=t.7#heading=h.1"),
+        (DOC, "https://docs.google.com/document/u/1/d/1AbC/preview"),
+        ("https://drive.google.com/file/d/9Z/view?usp=sharing", "https://drive.google.com/file/d/9Z/edit"),
+        (VIDEO, "https://youtube.com/watch?v=aaa&list=PL1"),
+        ("https://example.com/", "https://example.com/anything/at/all"),
+        ("https://example.com/a?view=1", "https://example.com/a?view=2"),
+        ("https://example.com/a?v=1", "https://example.com/a?v=2"),
+        ("https://docs.google.com/forms/d/e/1FaI/viewform?usp=header", "https://docs.google.com/forms/d/e/1FaI/formResponse"),
+        ("https://www.notion.so/team/Essay-plan-$NOTE", "https://www.notion.so/team/Essay-plan-two-$NOTE?pvs=4"),
+        ("https://www.notion.so/$NOTE", "https://www.notion.so/Essay-$NOTE"),
+    ]
+    for (link, at) in yes { assert on_link(at, link, false) }
+    let no: Vec<(str, str)> = [
+        (PAGE, "https://www.example.com/ib/mathematics"), (PAGE, "https://www.example.com/ib"), (PAGE, "https://www.example.com/"),
+        (PAGE, "https://shop.example.com/ib/math"), (PAGE, "https://example.com.evil.net/ib/math"), (PAGE, "https://example.com:8443/ib/math"),
+        (PAGE, "chrome://newtab/"), (PAGE, "about:blank"), (PAGE, ""),
+        (DOC, "https://docs.google.com/document/d/2XyZ/edit"), (DOC, "https://docs.google.com/document/u/0/"),
+        (DOC, "https://accounts.google.com/signin?continue=https://docs.google.com/document/d/1AbC/edit"),
+        (VIDEO, "https://www.youtube.com/watch?v=bbb"), (VIDEO, "https://www.youtube.com/watch"), (VIDEO, "https://www.youtube.com/"),
+        ("https://docs.google.com/forms/d/e/1FaI/viewform", "https://docs.google.com/forms/d/e/2XyZ/viewform"),
+        ("https://www.notion.so/Essay-$NOTE", "https://www.notion.so/Essay-${std.text.repeat("0", 32)}"),
+    ]
+    for (link, at) in no { assert !on_link(at, link, false) }
+}
+
+test "the whole site takes the sites under it" {
+    let link = "https://www.example.com/ib/math"
+    let yes: Vec<str> = ["https://example.com/", "http://www.example.com/shop", "https://help.example.com/x"]
+    for at in yes { assert on_link(at, link, true) }
+    let no: Vec<str> = ["https://example.org/ib/math", "https://notexample.com/ib/math", "chrome://newtab/"]
+    for at in no { assert !on_link(at, link, true) }
+    assert !on_link("https://www.youtube.com/watch?v=a", "https://music.youtube.com/", true)
+}
+
+test "a link is on itself" {
+    let links: Vec<str> = [
+        "https://docs.google.com/spreadsheets/d/e/2PACX/pubhtml", "https://a.com/?id=", "https://a.com/x?id=1&id=2", "https://a.com//b//", "https://docs.google.com/",
+        "https://drive.google.com/drive/u/0/folders/F1", "https://docs.google.com/forms/d/e/1FaI", "https://www.notion.so/team",
+    ]
+    for text in links {
+        let .Some(link) = read_link(text) else { assert false }
+        assert on_link(link, link, false) && on_link(link, link, true)
+    }
+}
+
+@derive(std.Json)
+priv struct TypedRow { text: str, link: Option<str> }
+@derive(std.Json)
+priv struct Want { typed: Vec<TypedRow>, addresses: Vec<str>, on: Vec<Vec<Vec<u64>>> }
+
+test "many addresses are read and compared as the extension does" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/link.json")?)?
+        let wrong: Vec<str> = []
+        for row in want.typed {
+            let got = read_link(row.text)
+            if got != row.link { wrong.push("${std.json.encode(row.text)}: ${got ?? "none"} for ${row.link ?? "none"}") }
+        }
+        for i in 0..want.addresses.len() {
+            for whole in [false, true] {
+                let should: Set<u64> = Set.new()
+                for at in want.on[i][if whole { 1u64 } else { 0u64 }] { should.insert(at) }
+                for j in 0..want.addresses.len() {
+                    if on_link(want.addresses[j], want.addresses[i], whole) != should.contains(j) { wrong.push("${want.addresses[j]} on ${want.addresses[i]}, whole $whole") }
+                }
+            }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
+
+test "a session is locked to an address of the web alone" {
+    assert clean_link("  https://a.example/b \n")? == "https://a.example/b"
+    assert clean_link("http://a.example/")? == "http://a.example/"
+    let none: Vec<str> = ["", "a.example", "ftp://a.example/", "HTTPS://a.example/", "https://a.example/b c", "https://a.example/b\u{a0}c", "https://a.example/${std.text.repeat("a", LINK_MAX)}"]
+    for text in none {
+        let said = try { clean_link(text)? } catch { rules.names.Refused { message } => message }
+        assert said == NOT_A_LINK
+    }
+    // 4,000 bytes are still a link.
+    let full = "https://a.example/${std.text.repeat("a", LINK_MAX - 18)}"
+    assert full.len() == LINK_MAX && clean_link(full)? == full
+}
+
+// ---- the lock ----
+
+@derive(std.Json)
+priv struct Asked { @std.Json(rename: "do") what: str, link: str, whole: bool }
+
+priv fn refusal(l: Lock) -> str {
+    try { l.check_ready()? } catch { rules.names.Refused { message } => { return message } }
+    "ready"
+}
+
+test "a session is locked once its link shows" {
+    let l = Lock.new()
+    l.opened(1)
+    let _ = l.heard(1, .Host { pid: 70 }, "1", T0)
+    // A program a browser started is no browser until it says hello.
+    assert l.state().browser is .None
+    assert refusal(l) == NOT_READY
+    assert words(l.heard(1, hello("Google Chrome"), "1", T0)) == ""
+    assert l.state().browser == .Some("Google Chrome")
+    assert refusal(l) == "ready"
+    let todo = l.begin("s1", LINK, true, "F9")
+    assert todo.len() == 3
+    assert todo[0] == .Locked(true) && todo[2] == .Raise(70)
+    let .Tell(id, text) = todo[1] else { assert false }
+    let asked = std.json.decode<Asked>(text)?
+    assert id == 1 && asked.what == "lock" && asked.link == LINK && asked.whole
+    // Until then nobody is held: the page may still be loading, or ask for a sign-in.
+    assert l.state().phase == .Waiting && l.where_is() is .None
+    assert l.look_every() == .Some(OPEN_EVERY_MS)
+    assert elsewhere(mut l, T0 + 60_000) == ""
+    assert here_at(mut l, true, T0) == ""
+    let state = l.state()
+    assert state.phase == .On && state.keys == "F9"
+    assert l.where_is() == .Some(true) && l.session_id() == .Some("s1")
+    // No page is ever told the link.
+    assert !"$state".contains("marker")
+    l.keys_changed("F10")
+    assert l.state().keys == "F10"
+}
+
+test "another app is left after a moment and covered when it stays" {
+    let l = on()
+    assert here_at(mut l, false, T0) == ""
+    assert l.look_every() == .Some(AWAY_EVERY_MS)
+    assert elsewhere(mut l, T0) == ""
+    assert elsewhere(mut l, T0 + GRACE_MS - 1) == ""
+    // Nothing has come of it yet, so it is still time on the link.
+    assert l.where_is() == .Some(true)
+    let at = T0 + GRACE_MS
+    assert elsewhere(mut l, at) == BRING
+    assert l.where_is() == .Some(false)
+    assert elsewhere(mut l, at + GIVE_UP_MS - 1) == ""
+    let over = at + GIVE_UP_MS
+    assert elsewhere(mut l, over) == "cover true"
+    assert l.state().away
+    assert elsewhere(mut l, over + 60_000) == ""
+    // A click on the overlay brings it to the front, and its button is pressed.
+    assert look_at(mut l, .Overlay, over + 61_000) == ""
+    let press = over + 62_000
+    assert words(l.act(.Back, press)?) == BRING
+    assert l.state().returns == 0
+    assert here_at(mut l, true, press + 200) == "cover false"
+    assert l.state().returns == 1 && l.where_is() == .Some(true) && !l.state().away
+}
+
+test "one brought back in time is never covered and counts once" {
+    let l = on()
+    let _ = here_at(mut l, false, T0)
+    let _ = elsewhere(mut l, T0)
+    assert elsewhere(mut l, T0 + 750) == BRING
+    assert here_at(mut l, true, T0 + 900) == ""
+    assert l.state().returns == 1
+    // The extension put the tab right at the same time: that is the same once.
+    let _ = l.heard(1, .Returned, "1", T0 + 950)
+    assert l.state().returns == 1
+    let _ = l.heard(1, .Returned, "1", T0 + 9000)
+    assert l.state().returns == 2
+}
+
+test "a look past the window is forgiven" {
+    let l = on()
+    let _ = here_at(mut l, false, T0)
+    let _ = elsewhere(mut l, T0)
+    let _ = here_at(mut l, true, T0 + 500)
+    let _ = here_at(mut l, false, T0 + 600)
+    // The moment is counted from the second time.
+    assert elsewhere(mut l, T0 + 800) == ""
+    assert elsewhere(mut l, T0 + 600 + GRACE_MS - 1) == ""
+    assert l.state().returns == 0
+}
+
+test "the garden is free to use and a locked screen is no leaving" {
+    let l = covered()
+    assert l.state().away
+    assert look_at(mut l, .Tilth, T0 + 3000) == "cover false"
+    assert l.where_is() is .None
+    for at in 0i64..20i64 { assert look_at(mut l, .Tilth, T0 + 4000 + at * 250) == "" }
+    // Leaving the garden for another app starts over.
+    assert elsewhere(mut l, T0 + 10_000) == ""
+    assert look_at(mut l, .Nowhere, T0 + 10_250) == ""
+    assert elsewhere(mut l, T0 + 3_600_000) == ""
+}
+
+test "the browser without the link is sent back to it and never covered" {
+    let l = on()
+    let _ = here_at(mut l, false, T0)
+    assert look_at(mut l, .Browser, T0) == ""
+    assert look_at(mut l, .Browser, T0 + GRACE_MS) == BRING
+    for at in 1i64..40i64 { assert look_at(mut l, .Browser, T0 + GRACE_MS + at * 250) == "" }
+    // From there to another app, which is covered: the browser was asked already.
+    assert elsewhere(mut l, T0 + 60_000) == "cover true"
+}
+
+test "from another app into a window of the browser it cannot see" {
+    let l = on()
+    let _ = here_at(mut l, false, T0)
+    let raised = T0 + GRACE_MS
+    assert elsewhere(mut l, raised) == BRING
+    let todo: Vec<str> = []
+    for at in 1i64..240i64 {
+        let said = look_at(mut l, .Browser, raised + at * 250)
+        if said != "" { todo.push(said) }
+    }
+    assert todo.len() == 1 && todo[0] == BRING
+    assert l.where_is() == .Some(false)
+}
+
+test "the hotkey lets go and takes hold again" {
+    let l = covered()
+    assert words(l.turn()) == "tell 1 {\"do\":\"unlock\"}; cover false"
+    assert l.state().phase == .Unlocked
+    // What the extension said before it heard of it is late.
+    let _ = here_at(mut l, false, T0 + 2200)
+    assert l.state().phase == .Unlocked
+    assert elsewhere(mut l, T0 + 60_000) == "" && l.where_is() is .None
+    assert words(l.back(T0 + 60_000)) == ""
+    assert words(l.act(.Relock, T0 + 60_000)?) == "tell 1 {\"do\":\"relock\"}; raise 70"
+    let _ = l.heard(1, told(.Unlocked, false), "1", T0 + 61_000)
+    assert l.state().phase == .Waiting
+    // No button unlocks.
+    assert words(l.act(.Relock, T0 + 61_050)?) == ""
+    assert l.state().phase == .Waiting
+    let _ = here_at(mut l, true, T0 + 61_100)
+    assert l.state().phase == .On
+}
+
+test "the browser quits and comes back" {
+    let l = covered()
+    assert words(l.closed(1)) == "cover false"
+    let gone = l.state()
+    assert gone.phase == .Waiting && gone.lost
+    assert gone.browser is .None && l.where_is() is .None
+    assert elsewhere(mut l, T0 + 60_000) == ""
+    l.opened(2)
+    let _ = l.heard(2, .Host { pid: 71 }, "1", T0)
+    assert l.state().lost
+    let todo = l.heard(2, hello("Google Chrome"), "1", T0)
+    assert todo.len() == 2 && todo[1] == .Raise(71)
+    let .Tell(id, text) = todo[0] else { assert false }
+    assert id == 2 && text.contains(LINK)
+    assert !l.state().lost
+    // Unlocked meanwhile, it stays so, and the next lock goes to the new one.
+    let _ = l.turn()
+    let _ = l.closed(2)
+    l.opened(3)
+    assert words(l.heard(3, hello("Brave"), "1", T0)) == ""
+    assert l.state().phase == .Unlocked
+    let again = l.turn()
+    assert again.len() == 2 && again[1] == .Raise(0)
+    let .Tell(to, _) = again[0] else { assert false }
+    assert to == 3
+}
+
+test "the session ends and the link is forgotten" {
+    let l = covered()
+    assert words(l.end()) == "tell 1 {\"do\":\"end\"}; cover false; locked false"
+    assert l.link is .None && l.session_id() is .None && l.look_every() is .None
+    let state = l.state()
+    assert state.phase == .Off && !state.lost
+    assert state.browser == .Some("Google Chrome")
+    assert words(l.end()) == "" && words(l.turn()) == ""
+    let said = try { words(l.act(.Back, T0)?) } catch { rules.names.Refused { message } => message }
+    assert said == NO_LOCK
+    let _ = here_at(mut l, true, T0)
+    assert l.state().phase == .Off
+    // A new session counts from nothing.
+    let _ = l.begin("s2", LINK, false, "")
+    assert l.state().returns == 0
+}
+
+test "the browser used last has the link" {
+    let l = ready()
+    l.opened(2)
+    let _ = l.heard(2, hello("Microsoft Edge"), "1", T0)
+    assert l.state().browser == .Some("Microsoft Edge")
+    let _ = l.heard(1, .Seen, "1", T0)
+    assert l.state().browser == .Some("Google Chrome")
+    let todo = l.begin("s1", LINK, false, "")
+    let .Tell(id, _) = todo[1] else { assert false }
+    assert id == 1
+    // The other one has no say, whatever it is used for.
+    let _ = l.heard(2, .Seen, "1", T0)
+    let _ = l.heard(2, told(.On, true), "1", T0)
+    assert l.state().phase == .Waiting && l.state().browser == .Some("Google Chrome")
+    assert words(l.closed(2)) == ""
+    assert !l.state().lost
+}
+
+test "a link that leads somewhere else waits" {
+    let l = ready()
+    let _ = l.begin("s1", LINK, false, "")
+    let _ = l.heard(1, .State { phase: .Waiting, here: false, stuck: true }, "1", T0)
+    assert l.state().stuck
+    assert elsewhere(mut l, T0 + 60_000) == ""
+    assert words(l.act(.Here, T0)?) == "tell 1 {\"do\":\"here\"}; raise 70"
+    let _ = here_at(mut l, true, T0)
+    assert !l.state().stuck
+    assert words(l.take_page()) == ""
+}
+
+test "an older extension is told once to take its new files" {
+    let l = Lock.new()
+    l.opened(1)
+    assert words(l.heard(1, hello("Brave"), "2", T0)) == "tell 1 {\"do\":\"reload\"}"
+    let _ = l.closed(1)
+    l.opened(2)
+    assert words(l.heard(2, hello("Brave"), "2", T0)) == ""
+    let _ = l.closed(2)
+}
+
+test "a browser's name is short and has no control characters" {
+    let l = Lock.new()
+    l.opened(1)
+    let _ = l.heard(1, hello("A\n\u{9b}B${std.text.repeat("é", 50)}"), "1", T0)
+    assert l.state().browser == .Some("AB${std.text.repeat("é", 38)}")
+}
+
+test "what the extension says is read and nothing else" {
+    assert read_said("{\"is\":\"host\",\"pid\":70}") == .Some(.Host { pid: 70 })
+    assert read_said("{\"is\":\"hello\",\"browser\":\"Brave\",\"version\":\"1\"}") == .Some(hello("Brave"))
+    assert read_said("{\"is\":\"seen\"}") == .Some(.Seen)
+    assert read_said("{\"is\":\"returned\"}") == .Some(.Returned)
+    assert read_said("{\"is\":\"state\",\"phase\":\"unlocked\",\"here\":false,\"stuck\":false}") == .Some(told(.Unlocked, false))
+    // In any order, and with more in it than is asked for.
+    assert read_said("{\"stuck\":false,\"more\":[1],\"here\":true,\"phase\":\"on\",\"is\":\"state\"}") == .Some(told(.On, true))
+    let none: Vec<str> = ["", "{}", "{\"is\":\"open\"}", "{\"is\":\"state\",\"phase\":\"mine\"}", "{\"is\":\"state\",\"phase\":\"mine\",\"here\":false,\"stuck\":false}", "{\"is\":\"state\",\"phase\":\"on\"}"]
+    for text in none { assert read_said(text) is .None }
+}
+
+priv fn other(pid: i64, app: str) -> Front { .Other { pid, app: rules.classify.normalize_app(app) } }
+
+test "the browser is known by its process or its program's name" {
+    assert place(other(70, "chrome"), false, 70, "Google Chrome") == .Browser
+    assert place(other(71, "chrome"), false, 70, "Google Chrome") == .Elsewhere
+    assert place(other(9, "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"), false, 0, "Google Chrome") == .Browser
+    assert place(other(9, "C:\\x\\msedge.exe"), false, 0, "Microsoft Edge") == .Browser
+    assert place(other(9, "C:\\x\\msedge.exe"), false, 0, "Google Chrome") == .Elsewhere
+    assert place(other(9, ""), false, 0, "The browser") == .Elsewhere
+    assert place(.Own, false, 70, "Google Chrome") == .Tilth
+    assert place(.Own, true, 70, "Google Chrome") == .Overlay
+    assert place(.Nobody, false, 70, "Google Chrome") == .Nowhere
+    let (pid, name) = on().browser()
+    assert pid == 70 && name == "Google Chrome"
+}

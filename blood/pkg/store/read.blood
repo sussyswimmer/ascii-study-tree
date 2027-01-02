@@ -1,0 +1,37 @@
+/// The garden as the screen shows it.
+namespace store.read
+
+/// Everything about the garden that is on screen. Brings it up to date first: plants still owed, the tree's row, and the week's freeze.
+pub fn get_garden(mut s: store.Store, legacy_seed: Option<f64>, now: i64) -> rules.Garden needs { std.sys.Fs } fails { rules.names.Refused } {
+    let today = s.zone.day(now)
+    let streak = s.write(|mut w: store.Store| {
+        let _ = store.days.catch_up_tx(mut w, now)?
+        let _ = store.live.ensure_tree_tx(mut w, legacy_seed, now)?
+        store.days.apply_freezes_tx(mut w, today, now)?
+    })?
+    let tree = store.live.ensure_tree_tx(mut s, .None, now)?
+    let titles = store.settings.titles(mut s, now)?
+    let settings = store.settings.all(mut s)?
+    let animals_max = rules.plants.animals_max_from(rules.plants.animal_catalog(), settings.get_cloned_str(rules.plants.ANIMALS_MAX_KEY))
+    let start: Option<str> = .None
+    if store.rows.start_subject(mut s)? is .Some(named) { start = .Some(named.id.clone()) }
+    rules.Garden {
+        seed: tree.seed.to_u32(),
+        total_points: tree.total_points,
+        sections: store.rows.sections(mut s)?,
+        subjects: store.rows.subjects(mut s, now)?,
+        open_session: store.live.open_session(mut s)?,
+        start_subject_id: start,
+        settings,
+        today: store.days.today(mut s, now)?,
+        streak,
+        goals: store.days.goals_of(mut s)?,
+        plants: store.rows.plants(mut s)?,
+        unlocks: store.rows.unlocks(mut s)?,
+        animals_max,
+        visit: store.days.visit(mut s, now)?,
+        stretch_s: store.days.stretch_s(mut s, now)?,
+        inbox_count: store.rows.inbox_count(mut s)?,
+        tracker: rules.Tracker { on: store.settings.tracker_on(mut s)?, available: s.tracker_available, titles },
+    }
+}

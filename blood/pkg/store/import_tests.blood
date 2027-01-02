@@ -1,0 +1,596 @@
+/// Imports: a real garden there and back, every bad file refused whole, older exports, and the swap.
+namespace store.import
+
+/// Friday 2027-01-15, 08:00 UTC.
+const T0: i64 = 1800000000000
+const MIN: i64 = 60000
+const HOUR: i64 = 3600000
+const DAY: i64 = 86400000
+
+priv fn utc() -> base.zone.Zone { base.zone.Zone.utc() }
+
+// The fixture that the other halves of Tilth share.
+priv fn shared() -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.Value.parse(std.sys.Fs.read_text("../scripts/fixtures/p7-import.json")?)?
+}
+
+// Its good export, as text.
+priv fn good() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } { shared()?.get("export")?.encode() }
+
+// One step into a document: a key, or a place in a list.
+priv enum Step { Key(str), At(u64) }
+
+priv fn in_row(table: str, row: u64, column: str) -> Vec<Step> { [.Key("tables"), .Key(table.clone()), .At(row), .Key(column.clone())] }
+
+// A document's text with the value at a path set to `to`, or taken out. A place past the end of a list puts one more there.
+priv fn edited(v: std.json.Value, path: Vec<Step>, i: u64, to: Option<str>) -> str {
+    let last = i + 1 == path.len()
+    let parts: Vec<str> = []
+    match v {
+        .Object { keys, values } => {
+            let done = false
+            for k in 0..keys.len() {
+                let here = if i < path.len() && path[i] is .Key(want) { want == keys[k] } else { false }
+                let name: str = std.json.encode(keys[k])
+                if !here { parts.push("$name:${values[k].encode()}") } else if !last { parts.push("$name:${edited(values[k], path, i + 1, to)}") } else if to is .Some(t) { parts.push("$name:$t") }
+                done = done || here
+            }
+            if !done && last && path[i] is .Key(name) { if to is .Some(t) { parts.push("${std.json.encode(name)}:$t") } }
+            "{${std.text.join(parts, ",")}}"
+        },
+        .List { items } => {
+            for k in 0..items.len() {
+                let here = if i < path.len() && path[i] is .At(want) { want == k } else { false }
+                if !here { parts.push(items[k].encode()) } else if !last { parts.push(edited(items[k], path, i + 1, to)) } else if to is .Some(t) { parts.push(t.clone()) }
+            }
+            if last && path[i] is .At(want) && want == items.len() { if to is .Some(t) { parts.push(t.clone()) } }
+            "[${std.text.join(parts, ",")}]"
+        },
+        _ => v.encode(),
+    }
+}
+
+priv fn path_of(list: view std.json.Value) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(step) { if step.as_str() is .Some(k) { out.push(.Key(k)) } else { out.push(.At((step.as_i64() ?? 0).to_u64())) } }
+    }
+    out
+}
+
+// A file with one more row in a table's front.
+priv fn with_rows(text: str, table: str, rows: str) -> str { replaced(text, "\"$table\":[]", "\"$table\":[$rows]") }
+
+priv fn replaced(text: str, from: str, to: str) -> str {
+    let halves = try { std.text.split_once(text, from)? } catch { NotFound { .. } => return "nothing like $from" }
+    "${halves.before}$to${halves.after}"
+}
+
+// What is said of a file: what is in it, on one line, or why it is refused.
+priv fn said(text: str) -> str needs { std.sys.Fs, std.sys.Random } {
+    let s = look(text, utc(), T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    "${s.exported_on} ${s.subjects} ${s.sessions} ${s.focused_s}"
+}
+
+// What an import says: "done", or why it is refused.
+priv fn told(mut h: store.backup.Home, text: str, now: i64) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    import(mut h, text, now) catch { rules.names.Refused { message } => { return message.clone() } }
+    "done"
+}
+
+priv fn exported(mut s: store.Store, now: i64) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    std.text.from_utf8(store.stats.export(mut s, now)?) ?? "not text"
+}
+
+// One column of an answer, joined by bars.
+priv fn words(mut s: store.Store, sql: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows(sql, [])?
+    let out: Vec<str> = []
+    for i in 0..rows.len() { out.push(rows.text(i, 0)?) }
+    std.text.join(out, " | ")
+}
+
+priv fn setting(mut s: store.Store, key: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } { store.settings.value(mut s, key)? ?? "unset" }
+
+// The names of the files in a garden's folder and in its backups.
+priv fn names(dir: str) -> str needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for d in [dir.clone(), std.path.join(dir, "backups")] { for e in (std.sys.Fs.list(d) ?? []) { out.push(e.name.clone()) } }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+priv fn copies(dir: str, why: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let folder = std.path.join(dir, "backups")
+    for e in (std.sys.Fs.list(folder) ?? []) { if e.name.starts_with("tilth-$why-") { out.push(std.path.join(folder, e.name)) } }
+    out
+}
+
+// The garden of an export, made in memory for the device "here".
+priv fn built(text: str) -> store.Store needs { std.sys.Fs } fails { rules.names.Refused, bsqlite.Error } {
+    let file = rules.portable.read_import(text, store.schema.SCHEMA)?
+    let s = store.over(move bsqlite.Database.open_memory_rw()?, utc(), 1)
+    errdefer store.Store.close(move s)
+    build(mut s, mut file, "here", T0)?
+    s
+}
+
+// One sample, as the tracker takes it. `rule` is the rule that decided.
+priv fn sample(mut s: store.Store, state: rules.SampleState, rule: Option<str>, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    store.detect.apply_sample(mut s, rules.classify.Class { state, subject_id: .None, rule_id: rule.clone() }, at)?
+}
+
+// A garden with something in every table: sections, subjects (one removed), rules, planted, inbox and discarded sessions, a blocked attempt, plants, an animal,
+// settings.
+priv fn busy(mut s: store.Store) needs { std.sys.Fs } fails { rules.names.Refused } {
+    store.settings.set_tracker_available(mut s, true)
+    let ib = store.subjects.create_section(mut s, "IB", T0)?.id.clone()
+    let econ = store.subjects.create_subject(mut s, "经济", .Some(ib), .None, T0)?.id.clone()
+    let art = store.subjects.create_subject(mut s, "Art", .None, .None, T0)?.id.clone()
+    let youtube = words(mut s, "SELECT id FROM rules WHERE label = 'YouTube'")?
+    let _ = store.sessions.start_session(mut s, econ, T0)?
+    for i: i64 in 1..=900 {
+        if i % 200 == 0 { sample(mut s, .Distract, .Some(youtube.clone()), T0 + i * 5000)? } else { sample(mut s, .Study, .None, T0 + i * 5000)? }
+        if i % 12 == 0 { let _ = store.detect.save(mut s, T0 + i * 5000)? }
+    }
+    let _ = store.sessions.stop_session(mut s, 0, T0 + 75 * MIN)?
+    let _ = store.sessions.start_session(mut s, art, T0 + 2 * HOUR)?
+    let _ = store.sessions.stop_session(mut s, 0, T0 + 2 * HOUR + MIN)?
+    for i: i64 in 1..=200 {
+        sample(mut s, .Study, .None, T0 + 3 * HOUR + i * 5000)?
+        if i % 12 == 0 { let _ = store.detect.save(mut s, T0 + 3 * HOUR + i * 5000)? }
+    }
+    let _ = store.sessions.close_open_sessions(mut s, T0 + 4 * HOUR)?
+    store.subjects.delete_subject(mut s, art, T0 + 4 * HOUR)?
+    let _ = store.settings.set_setting(mut s, "goal.5", "45", T0)?
+    let _ = store.settings.set_setting(mut s, "motion", "off", T0)?
+    let _ = store.read.get_garden(mut s, .None, T0 + 4 * HOUR)?
+    store.seen.mark(mut s, T0 + 4 * HOUR)?
+}
+
+test "the shared export is taken and every change to it refused" {
+    provide { std.sys.Host } {
+        let all = shared()?
+        let export = all.get("export")?
+        let want = all.get("summary")?
+        let day = want.get("exportedOn")?.as_str() ?? ""
+        assert said(export.encode()) == "$day ${want.get("subjects")?.encode()} ${want.get("sessions")?.encode()} ${want.get("focusedS")?.encode()}"
+        let list = all.get("refused")?
+        assert list.len() > 60
+        for i in 0..list.len() {
+            let case = list.at(i)?
+            let what: str = case.get("what")?.as_str() ?? ""
+            let to: Option<str> = .None
+            let path: Vec<Step> = []
+            if case.get_view("set") is .Some(p) {
+                path = path_of(p)
+                to = .Some(case.get("to")?.encode())
+            } else if case.get_view("drop") is .Some(p) { path = path_of(p) }
+            assert "$what: ${said(edited(export, path, 0, to))}" == "$what: ${case.get("error")?.as_str() ?? ""}"
+        }
+    }
+}
+
+// What the garden itself keeps passes: a setting's edges, a term that began where it is already tomorrow, a key this Tilth does not know, and whatever a setting
+// that is not taken holds.
+test "good settings are taken" {
+    provide { std.sys.Host } {
+        let export = shared()?.get("export")?
+        for (key, value) in [
+            ("notify.quiet", ""),
+            ("notify.quiet", "23:59-00:00"),
+            ("close.tray", "0"),
+            ("notify.goal", "1"),
+            ("goal.7", "1440"),
+            ("stats.term", ""),
+            ("stats.term", "2100-01-01"),
+            ("later.key", "banana"),
+            ("hotkey.open", "banana"),
+            ("notify.streak.day", "banana"),
+        ] {
+            let file = edited(export, [.Key("tables"), .Key("settings"), .At(7)], 0, .Some("{\"key\":\"$key\",\"value\":\"$value\",\"updated_at\":0}"))
+            let temp = std.test.TempDir.with_prefix("import")?
+            defer { std.r#test.TempDir.close_quiet(move temp) }
+            let h = store.backup.Home.open(temp.path(), utc(), T0)?
+            defer store.backup.Home.close(move h)
+            import(mut h, file, T0)?
+            let want = if rules.portable.is_device_setting(key) { "unset" } else { value.clone() }
+            assert "$key ${setting(mut h.garden, key)?}" == "$key $want"
+        }
+    }
+}
+
+// An export from before the web's Discord and Reddit's posts were seeds gets the two as it is taken; one made since says it has had them.
+test "an export with the first seeds gets the later ones" {
+    provide { std.sys.Host } {
+        let file = shared()?.get("export")?
+        for (n, match_on, pattern, label) in [(0u64, "app", "discord", "Discord"), (1u64, "title", "reddit", "Reddit")] {
+            let row = "{\"id\":\"019b4a00-0000-7000-8000-0000000000a$n\",\"kind\":\"block\",\"match_on\":\"$match_on\",\"pattern\":\"$pattern\",\"label\":\"$label\",\"subject_id\":null,\"enabled\":1,\"updated_at\":0,\"deleted_at\":null,\"device_id\":\"d\",\"flag\":null,\"sort\":${4 + n}}"
+            file = std.json.Value.parse(edited(file, [.Key("tables"), .Key("rules"), .At(4 + n)], 0, .Some(row)))?
+        }
+        let later = "SELECT label || ': ' || pattern FROM rules WHERE sort > 3 AND deleted_at IS NULL ORDER BY sort, id"
+        let here = built(file.encode())?
+        defer store.Store.close(move here)
+        assert words(mut here, later)? == "Discord: discord | Reddit: reddit|: r/ | Discord website: - Discord|\u{2022} Discord"
+        here.run("UPDATE rules SET deleted_at = ?1 WHERE label = 'Discord website'", [store.int(T0)])?
+        let there = built(exported(mut here, T0)?)?
+        defer store.Store.close(move there)
+        assert words(mut there, later)? == "Discord: discord | Reddit: reddit|: r/"
+    }
+}
+
+test "what is no export at all is said to be none" {
+    provide { std.sys.Host } {
+        let export = good()?
+        let cut = export.strip_suffix("}}") ?? ""
+        assert cut != ""
+        for text in ["", "[]", "null", "tilth", "{", "{\"app\":\"tilth\"}", cut.clone(), "$export x"] { assert said(text) == rules.portable.NOT_EXPORT }
+        // A mark of UTF-8 in front is let pass.
+        assert said("\u{FEFF}$export") == said(export)
+    }
+}
+
+test "a garden goes out and comes back whole" {
+    provide { std.sys.Host } {
+        let there = store.schema.open_in_memory(utc(), T0)?
+        defer store.Store.close(move there)
+        busy(mut there)?
+        let text = exported(mut there, T0 + 5 * HOUR)?
+
+        let temp = std.test.TempDir.with_prefix("import")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let dir = temp.path()
+        let now = T0 + 6 * HOUR
+        let old: str = ""
+        {
+            let h = store.backup.Home.open(dir, utc(), now)?
+            defer store.backup.Home.close(move h)
+            let _ = store.subjects.create_subject(mut h.garden, "Mine", .None, .None, now)?
+            // Kept by name: what the desktop keeps.
+            let own = [("hotkey.toggle", "Ctrl+Alt+J"), ("widget.on", "1"), ("tour.done", "1"), ("close.told", "1"), ("notify.streak.day", "2027-01-15"), ("titles.had", "1")]
+            for (key, value) in own { store.settings.put_tx(mut h.garden, key, value, 0)? }
+            store.settings.set_tracker_available(mut h.garden, true)
+            old = h.garden.device_id.clone()
+            let inside = check_import(mut h, text, now)?
+            assert inside.subjects == 1 && inside.sessions == 1
+            // Checking changed nothing.
+            assert words(mut h.garden, "SELECT name FROM subjects")? == "Mine"
+            assert !names(dir).contains("incoming") && !names(dir).contains("import")
+
+            import(mut h, text, now)?
+            let back = std.json.Value.parse(exported(mut h.garden, now)?)?.get("tables")?
+            let sent = std.json.Value.parse(text)?.get("tables")?
+            for table in ["sections", "subjects", "rules", "sessions", "runs", "blocks", "plants", "unlocks", "tree", "daily", "session_days"] {
+                assert sent.get(table)?.len() > 0
+                assert "$table ${back.get(table)?.encode()}" == "$table ${sent.get(table)?.encode()}"
+            }
+            // This device keeps what is its own, and takes the rest.
+            assert setting(mut h.garden, store.DEVICE_KEY)? == old && h.garden.device_id == old
+            for (key, value) in own { assert "$key ${setting(mut h.garden, key)?}" == "$key $value" }
+            assert setting(mut h.garden, "goal.5")? == "45" && setting(mut h.garden, "motion")? == "off"
+            assert h.garden.tracker_available
+            // Seen now, so its plants are not news.
+            assert store.seen.whats_new(mut h.garden, now + 10 * HOUR)? is .None
+        }
+        // The garden that was here is in a backup.
+        let kept = copies(dir, "import")
+        assert kept.len() == 1
+        let copy = store.over(move bsqlite.Database.open(kept[0])?, utc(), 1)
+        defer store.Store.close(move copy)
+        assert words(mut copy, "SELECT name FROM subjects")? == "Mine"
+        // The next launch opens the new one, nothing of the old one left beside it.
+        let again = store.backup.launch(dir, utc(), now + 1)?
+        defer store.Store.close(move again)
+        assert words(mut again, "SELECT name FROM subjects WHERE deleted_at IS NULL")? == "经济"
+    }
+}
+
+test "a file brings no settings of its device's own" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("import")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let h = store.backup.Home.open(temp.path(), utc(), T0)?
+        defer store.backup.Home.close(move h)
+        let _ = store.take_events(mut h.garden)
+        import(mut h, good()?, T0)?
+        // Another garden is here, and its inbox.
+        assert store.take_events(mut h.garden) == [store.Event.Changed, store.Event.Inbox(rules.InboxEvent { count: 1 })]
+        for key in ["hotkey.toggle", "widget.on", "tour.done"] { assert "$key ${setting(mut h.garden, key)?}" == "$key unset" }
+        assert setting(mut h.garden, store.DEVICE_KEY)? != "0197-other-device"
+        assert setting(mut h.garden, "goal.2")? == "20"
+        // The row that says when it was seen is this device's; other events come along.
+        assert words(mut h.garden, "SELECT type FROM events ORDER BY type")? == "goal | seen"
+        assert h.garden.number("SELECT at FROM events WHERE type = 'seen'", [])? == T0
+    }
+}
+
+test "a bad file leaves the garden as it was" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("import")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let dir = temp.path()
+        let h = store.backup.Home.open(dir, utc(), T0)?
+        defer store.backup.Home.close(move h)
+        busy(mut h.garden)?
+        let now = T0 + 5 * HOUR
+        let before = exported(mut h.garden, now)?
+        let files = names(dir)
+        let all = shared()?
+        let export = all.get("export")?
+        let list = all.get("refused")?
+        let tried: u64 = 0
+        for i in 0..list.len() {
+            let case = list.at(i)?
+            let .Some(p) = case.get_view("set") else { continue }
+            tried = tried + 1
+            if tried % 7 != 1 { continue }
+            assert told(mut h, edited(export, path_of(p), 0, .Some(case.get("to")?.encode())), now) == (case.get("error")?.as_str() ?? "")
+        }
+        assert tried > 50
+        // One that only the database finds: an id twice in a table that the checks before it do not look at.
+        let twice = edited(export, in_row("events", 1, "id"), 0, .Some(export.get("tables")?.get("events")?.at(0)?.get("id")?.encode()))
+        assert told(mut h, twice, now) == rules.portable.bad_row("events")
+        assert exported(mut h.garden, now)? == before
+        assert names(dir) == files
+    }
+}
+
+test "an open session stands in the way" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("import")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let h = store.backup.Home.open(temp.path(), utc(), T0)?
+        defer store.backup.Home.close(move h)
+        let econ = store.subjects.create_subject(mut h.garden, "Econ", .None, .None, T0)?.id.clone()
+        let text = good()?
+        let _ = store.sessions.start_session(mut h.garden, econ, T0)?
+        assert told(mut h, text, T0) == "Stop the session first."
+        // Checking it is no harm.
+        let _ = check_import(mut h, text, T0)?
+        let _ = store.sessions.stop_session(mut h.garden, 0, T0)?
+        store.settings.set_tracker_available(mut h.garden, true)
+        sample(mut h.garden, .Study, .None, T0 + 1000)?
+        assert told(mut h, text, T0 + 2000) == "Wait for the tracked session to end."
+        let _ = store.sessions.close_open_sessions(mut h.garden, T0 + 2000)?
+        assert told(mut h, text, T0 + 2000) == "done"
+    }
+}
+
+test "without a backup nothing is imported" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("import")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let dir = temp.path()
+        let h = store.backup.Home.open(dir, utc(), T0)?
+        defer store.backup.Home.close(move h)
+        let _ = store.subjects.create_subject(mut h.garden, "Mine", .None, .None, T0)?
+        std.sys.Fs.write(std.path.join(dir, "backups"), std.bytes.of_str("a file where the folder goes"))?
+        assert told(mut h, good()?, T0) == "The backup failed, so nothing was changed."
+        assert words(mut h.garden, "SELECT name FROM subjects")? == "Mine"
+        assert !names(dir).contains("incoming")
+    }
+}
+
+// The garden damaged after an import: the imported one comes back, not the one it replaced.
+test "an imported garden has a backup of its own" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("import")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let dir = temp.path()
+        {
+            let s = store.backup.launch(dir, utc(), T0)?
+            defer store.Store.close(move s)
+            let _ = store.subjects.create_subject(mut s, "Replaced", .None, .None, T0)?
+        }
+        // The day's backup is of the garden to be replaced.
+        let now = T0 + HOUR
+        {
+            let h = store.backup.Home.open(dir, utc(), now)?
+            defer store.backup.Home.close(move h)
+            import(mut h, good()?, now)?
+        }
+        assert copies(dir, "daily").len() == 1 && copies(dir, "import").len() == 1
+
+        let file = std.path.join(dir, store.backup.DB_FILE)
+        let bytes = std.sys.Fs.read(file)?
+        let bad: Vec<u8> = []
+        for i in 0..bytes.len() { bad.push(if i < 4096 { bytes[i] } else { 0x5au8 }) }
+        std.sys.Fs.write(file, bad)?
+        let later = now + HOUR
+        let h = store.backup.Home.open(dir, utc(), later)?
+        defer store.backup.Home.close(move h)
+        h.recover(.Restore, later)?
+        let garden = store.read.get_garden(mut h.garden, .None, later)?
+        assert garden.seed == 424242
+        for s in garden.subjects { assert s.name != "Replaced" }
+    }
+}
+
+// Another program with the garden open: its file cannot be made whole, so it is not replaced.
+test "a garden open elsewhere is not replaced" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("import")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let dir = temp.path()
+        let h = store.backup.Home.open(dir, utc(), T0)?
+        defer store.backup.Home.close(move h)
+        let _ = store.subjects.create_subject(mut h.garden, "Mine", .None, .None, T0)?
+        let text = good()?
+        let second = try bsqlite.Database.open_rw(std.path.join(dir, store.backup.DB_FILE))
+        match move second {
+            .Ok(other) => {
+                defer bsqlite.Database.close(move other)
+                let _ = other.query("SELECT COUNT(*) FROM subjects")?
+                assert told(mut h, text, T0) != "done"
+            }
+            // On Windows the garden's lock keeps everyone else out of the file while it is open here, so there is no one to import around.
+            .Err(e) => assert std.path.host_flavor() is .Windows && e is .Busy
+        }
+        assert words(mut h.garden, "SELECT name FROM subjects")? == "Mine"
+        assert !names(dir).contains("incoming")
+        // And it still saves.
+        let _ = store.subjects.create_section(mut h.garden, "Still", T0)?
+        assert told(mut h, text, T0) == "done"
+        assert words(mut h.garden, "SELECT name FROM subjects WHERE deleted_at IS NULL AND archived = 0")? == "经济"
+    }
+}
+
+// A disk on which no garden can be put in another's place.
+priv layer NoSwapFs: std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if from.contains("incoming") { fail std.sys.io(.Denied, from) }
+        std.sys.Fs.rename(from, to)?
+    }
+    ..
+}
+
+test "a garden that cannot be put in place leaves the one there" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("import")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let dir = temp.path()
+        let h = store.backup.Home.open(dir, utc(), T0)?
+        defer store.backup.Home.close(move h)
+        let _ = store.subjects.create_subject(mut h.garden, "Mine", .None, .None, T0)?
+        let device = h.garden.device_id.clone()
+        let text = good()?
+        let _ = store.take_events(mut h.garden)
+        provide { NoSwapFs } { assert told(mut h, text, T0).starts_with("The file could not be imported (") }
+        // The garden that was there is open again, and the app hears of it and of its inbox.
+        let news = store.take_events(mut h.garden)
+        assert news.any({ e => e is .Changed }) && news.any({ e => e is .Inbox(_) })
+        assert h.shut is .None
+        assert words(mut h.garden, "SELECT name FROM subjects")? == "Mine" && h.garden.device_id == device
+        assert !names(dir).contains("incoming")
+        assert told(mut h, text, T0) == "done"
+    }
+}
+
+test "while the garden is shut nothing is checked or imported" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("import")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let dir = temp.path()
+        std.sys.Fs.write(std.path.join(dir, store.backup.DB_FILE), std.bytes.of_str("this is no garden at all, only words in a file"))?
+        let h = store.backup.Home.open(dir, utc(), T0)?
+        defer store.backup.Home.close(move h)
+        assert h.shut is .Some(_)
+        assert told(mut h, "{}", T0) == store.backup.SHUT
+        let refused = try { let _ = check_import(mut h, good()?, T0)?; "done" } catch { rules.names.Refused { message } => message.clone(), _ => ? }
+        assert refused == store.backup.SHUT
+    }
+}
+
+test "an older schema's export is brought up" {
+    provide { std.sys.Host } {
+        for version: i64 in 1..=store.schema.SCHEMA {
+            let old = store.over(move bsqlite.Database.open_memory_rw()?, utc(), 1)
+            defer store.Store.close(move old)
+            store.schema.migrate_to(mut old, version)?
+            old.script(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('device_id', 'old', 0);
+                 INSERT INTO subjects (id, name, color, sort, points, updated_at, device_id) VALUES ('s', 'Econ', '#A63A2B', 0, 30, 0, 'old');
+                 INSERT INTO sessions (id, subject_id, source, started_at, ended_at, focused_s, longest_run_s, points, status, updated_at, device_id)
+                   VALUES ('a', 's', 'manual', 1799000000000, 1799001800000, 1800, 1800, 30, 'planted', 0, 'old');
+                 INSERT INTO tree (id, seed, total_points, updated_at, device_id) VALUES ('t', 9, 30, 0, 'old');",
+            )?
+            let text = exported(mut old, T0)?
+            assert text.contains("\"schema\":$version,")
+            {
+                let s = built(text)?
+                defer store.Store.close(move s)
+                assert s.device_id == "here" && setting(mut s, store.DEVICE_KEY)? == "here"
+                assert store.schema.version(mut s)? == store.schema.SCHEMA
+                // Its session gets the plant it never had.
+                assert s.number("SELECT COUNT(*) FROM plants", [])? == 1
+            }
+            // What a later migration refuses is told as a row Tilth can't use, whatever the schema.
+            let plants: Vec<str> = []
+            let unlocks: Vec<str> = []
+            for n in 0..2 {
+                plants.push("{\"id\":\"p$n\",\"session_id\":\"a\",\"species\":\"daisy\",\"rarity\":\"common\",\"slot\":$n,\"planted_at\":0,\"updated_at\":0,\"deleted_at\":null,\"device_id\":\"old\"}")
+                unlocks.push("{\"id\":\"u$n\",\"kind\":\"animal\",\"ref\":\"snail\",\"at\":0,\"device_id\":\"old\"}")
+            }
+            assert said(with_rows(text, "plants", std.text.join(plants, ","))) == "Tilth can't use a row of plants in that file."
+            assert said(with_rows(text, "unlocks", std.text.join(unlocks, ","))) == "Tilth can't use a row of unlocks in that file."
+            // The same rows said to be of another schema are not whole.
+            if version == 2 { assert said(replaced(text, "\"schema\":2", "\"schema\":6")) == rules.portable.NOT_WHOLE }
+        }
+    }
+}
+
+// Decorations come as animals do: a row is taken whatever it names, and the hours in the file bring what it has no row for, once, at the import.
+test "an imported garden keeps its decorations and gets those it has the hours for" {
+    provide { std.sys.Host } {
+        let later = "{\"id\":\"u9\",\"kind\":\"decor\",\"ref\":\"statue\",\"at\":1766376000000,\"device_id\":\"x\"}"
+        let file = std.json.Value.parse(edited(shared()?.get("export")?, [.Key("tables"), .Key("unlocks"), .At(4)], 0, .Some(later)))?
+        let s = built(edited(file, in_row("daily", 0, "focused_s"), 0, .Some("216000")))?
+        defer store.Store.close(move s)
+        for at in [T0, T0 + HOUR] {
+            let all: Vec<str> = []
+            for u in store.rows.unlocks(mut s)? { if u.kind == .Decor { all.push("${u.ref_id} ${u.at}") } }
+            assert std.text.join(all, ", ") == "bench 1766376000000, statue 1766376000000, fence $T0, lantern $T0"
+            let _ = store.read.get_garden(mut s, .None, at + HOUR)?
+        }
+    }
+}
+
+test "an open session in the file is closed as a launch does" {
+    provide { std.sys.Host } {
+        let export = shared()?.get("export")?
+        let open = std.json.Value.parse(edited(export, in_row("sessions", 3, "status"), 0, .Some("\"open\"")))?
+        let s = built(edited(open, in_row("sessions", 3, "ended_at"), 0, .Some("null")))?
+        defer store.Store.close(move s)
+        assert store.live.open_session(mut s)? is .None
+        assert words(mut s, "SELECT status FROM sessions ORDER BY id")?.ends_with("discarded")
+    }
+}
+
+// The fixture with 1,600 sessions more, 8,000 runs and a day for each.
+priv fn busy_year() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let export = shared()?.get("export")?
+    let all = export.get("tables")?
+    let sessions: Vec<str> = []
+    let runs: Vec<str> = []
+    let days: Vec<str> = []
+    let session = all.get("sessions")?.at(3)?
+    let run = all.get("runs")?.at(0)?
+    let day = all.get("session_days")?.at(0)?
+    let session_text = edited(session, [.Key("id")], 0, .Some("\"@\""))
+    let run_text = edited(std.json.Value.parse(edited(run, [.Key("id")], 0, .Some("\"#\"")))?, [.Key("session_id")], 0, .Some("\"@\""))
+    let day_text = edited(std.json.Value.parse(edited(day, [.Key("id")], 0, .Some("\"#\"")))?, [.Key("session_id")], 0, .Some("\"@\""))
+    for i in 0..1600 {
+        let id = "019b4a00-aaaa-7000-8000-$i"
+        sessions.push(std.text.replace(session_text, "@", id))
+        let of_it = std.text.replace(run_text, "@", id)
+        for r in 0..5 { runs.push(std.text.replace(of_it, "#", "019b4a00-bbbb-7000-8000-${i * 5 + r}")) }
+        days.push(std.text.replace(std.text.replace(day_text, "@", id), "#", "019b4a00-cccc-7000-8000-$i"))
+    }
+    let text = export.encode()
+    for (table, more) in [("sessions", sessions), ("runs", runs), ("session_days", days)] {
+        text = replaced(text, "\"$table\":[", "\"$table\":[${std.text.join(more, ",")},")
+    }
+    text
+}
+
+// A test build is about seven times slower than the app's: five such years take 2 s in a release build.
+test "a busy year is imported in good time" {
+    provide { std.sys.Host } {
+        let text = busy_year()?
+        let temp = std.test.TempDir.with_prefix("import")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let h = store.backup.Home.open(temp.path(), utc(), T0)?
+        defer store.backup.Home.close(move h)
+        let slow = base.yardstick.slowness_now()
+        let t0 = std.sys.Clock.now()
+        let inside = check_import(mut h, text, T0)?
+        assert inside.sessions == 2
+        let t1 = std.sys.Clock.now()
+        import(mut h, text, T0)?
+        let t2 = std.sys.Clock.now()
+        std.sys.Stdio.eprintln("${text.len() / 1024} KB: checked in ${(t1 - t0) / 1000000} ms, imported in ${(t2 - t1) / 1000000} ms, slowness $slow")
+        assert h.garden.number("SELECT COUNT(*) FROM runs", [])? == 8004
+        assert ((t2 - t0) / 1000000).to_f64() < 2500.0 * slow
+    }
+}

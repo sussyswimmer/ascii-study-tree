@@ -1,0 +1,53 @@
+namespace scene.ink
+
+/// A picture 20 by 20 with a block of ink from (4, 2) to (12, 14), 16 pixels to the em, its pen at 2 and its baseline at 12.
+priv fn block() -> Ink {
+    let mask: Vec<u8> = Vec.filled(400, 0u8)
+    for y in 2u64..14 { for x in 4u64..12 { mask[y * 20 + x] = 255 } }
+    Ink.of(mask, 20, 20, 16, 2, 12, 12.0)
+}
+
+test "ink: a picture is measured by its ink, in ems" {
+    let i = block()
+    assert i.width == 0.75
+    assert i.up == 10.0 / 16.0
+    assert i.down == 2.0 / 16.0
+    let none = Ink.of([0, 0, 0, 0], 2, 2, 16, 0, 1, 2.0)
+    assert none.width == 0.125
+    assert none.up == 0.0
+    for v in none.mask_wide(16.0, 1.0, 4, 4, 0.0, 3.0) { assert v == 0 }
+}
+
+test "ink: laid at a size, a run covers what its ink does there, and the rest is cut" {
+    let i = block()
+    // At the size it was drawn it is itself.
+    let same = i.mask_wide(16.0, 1.0, 20, 20, 2.0, 12.0)
+    for y in 0u64..20 { for x in 0u64..20 { assert same[y * 20 + x] == (if x >= 4 && x < 12 && y >= 2 && y < 14 { 255 } else { 0 }) } }
+    // Half as tall and a quarter as wide: 2 columns by 6 rows from (1, 1).
+    let small = i.mask_wide(8.0, 0.5, 5, 10, 0.5, 6.0)
+    for y in 0u64..10 { for x in 0u64..5 { assert small[y * 5 + x] == (if x >= 1 && x < 3 && y >= 1 && y < 7 { 255 } else { 0 }) } }
+    // Between two pixels each has its share.
+    let between = i.mask_wide(8.0, 0.5, 5, 10, 1.0, 6.0)
+    assert between[10 + 1] == 128
+    assert between[10 + 2] == 255
+    assert between[10 + 3] == 128
+    // Past the room's edges nothing is written, and what lies inside is whole.
+    let cut = i.mask_wide(16.0, 1.0, 4, 4, -4.0, 6.0)
+    for v in cut { assert v == 255 }
+    assert i.mask_wide(0.0, 1.0, 2, 2, 0.0, 0.0)[0] == 0
+}
+
+test "ink: a book keeps each answer, and never grows without end" {
+    let b = Book.empty()
+    assert !b.has("中")
+    b.put("中", move .Some(block()))
+    b.put("文", move .None)
+    assert b.has("中")
+    assert b.has("文")
+    assert b.kept.get_view("中") is .Some(_)
+    b.bytes = ROOM + 1
+    b.put("字", move .Some(block()))
+    assert b.has("字")
+    assert !b.has("中")
+    assert b.bytes == 96
+}

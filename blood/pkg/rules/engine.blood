@@ -1,0 +1,665 @@
+/// The open session as the tracker drives it, and what the store works out from it: samples into focused, idle and distracted time, runs and their bonus, a
+/// detected session's subject and its close, the lock-in overlay's appearances, rules and seeds as they may be kept, and an inbox session's minutes, days and
+/// split. Pure: times come in as Unix ms, ids are the caller's, and no title reaches it, only a sample's class.
+///
+/// Time:
+/// - A sample stands for the time since the one before, 10 s at most. A session's first sample stands for none.
+/// - A gap over 30 s is a sleep. It counts nothing and ends the run at the sample before it. With no run open it leaves a mark there, a run of no length, and a
+///   second mark where idle or distracted time after it began, so that the time asleep can be told from time lost.
+/// - The focus axis is the session's focused ms laid end to end. A run starts on it where the runs before it end, and its length on the clock is its focus.
+namespace rules.engine
+
+/// How often the tracker looks.
+pub const SAMPLE_MS: i64 = 5000
+/// The most one sample may stand for.
+pub const SAMPLE_CAP_MS: i64 = 10000
+/// A longer gap between samples is a sleep.
+pub const SLEEP_GAP_MS: i64 = 30000
+/// A detected session closes this long after its last study sample.
+pub const AUTO_CLOSE_MS: i64 = 300000
+/// A minute earns the run bonus when it ends further than this into its run.
+pub const RUN_BONUS_AFTER_MS: i64 = 1500000
+/// How long a rule starts no new appearance after "Back to work", and after "Allow 5 min".
+pub const BACK_QUIET_MS: i64 = 10000
+pub const ALLOW5_QUIET_MS: i64 = 300000
+pub const MINUTE_MS: i64 = 60000
+
+priv fn bad(words: str) -> rules.names.Refused { rules.names.Refused { message: words.clone() } }
+
+/// What ended a run.
+@derive(Copy, Eq, Show)
+pub enum RunEnd { Idle, Distract, Neutral, Sleep, Stop, Restart, Close, Manual, Split }
+
+pub fn RunEnd.word(e: RunEnd) -> str {
+    match e {
+        .Idle => "idle",
+        .Distract => "distract",
+        .Neutral => "neutral",
+        .Sleep => "sleep",
+        .Stop => "stop",
+        .Restart => "restart",
+        .Close => "close",
+        .Manual => "manual",
+        .Split => "split",
+    }
+}
+pub fn parse_run_end(text: str) -> Option<RunEnd> {
+    match text {
+        "idle" => .Some(.Idle),
+        "distract" => .Some(.Distract),
+        "neutral" => .Some(.Neutral),
+        "sleep" => .Some(.Sleep),
+        "stop" => .Some(.Stop),
+        "restart" => .Some(.Restart),
+        "close" => .Some(.Close),
+        "manual" => .Some(.Manual),
+        "split" => .Some(.Split),
+        _ => .None,
+    }
+}
+
+/// One unbroken run of the open session.
+@derive(Copy, Eq, Show)
+pub struct LiveRun {
+    started_at: i64
+    /// The session's focused ms before it: where it starts on the focus axis.
+    axis_ms: i64
+    focus_ms: i64
+    /// None while it goes on.
+    ended_by: Option<RunEnd>
+}
+
+pub fn LiveRun.ended_at(r: LiveRun) -> i64 { r.started_at + r.focus_ms }
+
+/// What happened to the runs, by their place in `Live.runs`, in order: for the caller to write.
+@derive(Copy, Eq, Show)
+pub enum Change { Started(u64), Ended(u64) }
+
+/// A mapped subject's study time in a detected session.
+@derive(Eq, Show)
+pub struct Studied { subject_id: str, ms: i64 }
+
+/// The ms a sample stands for, and whether a sleep came before it.
+@derive(Copy, Eq, Show)
+pub struct Covered { ms: i64, slept: bool }
+
+/// The open session's state beside its row.
+@derive(Eq, Show)
+pub struct Live {
+    source: rules.Source
+    started_at: i64
+    /// The sample before; none before the first.
+    last_at: Option<i64> = .None
+    focus_ms: i64 = 0
+    idle_ms: i64 = 0
+    distract_ms: i64 = 0
+    /// In order. Only the last can still be going on.
+    runs: Vec<LiveRun> = []
+    state: Option<rules.SampleState> = .None
+    /// A detected session ends at its last study sample, and keeps the idle and distracted time it had then.
+    last_study_at: Option<i64> = .None
+    idle_at_study_ms: i64 = 0
+    distract_at_study_ms: i64 = 0
+    /// In the order first seen.
+    study: Vec<Studied> = []
+}
+
+pub fn Live.new(source: rules.Source, started_at: i64) -> Live { Live { source, started_at } }
+
+/// A manual session as its row gives it, for a launch that finds one open: its focus so far is one run.
+pub fn Live.resume_manual(started_at: i64, focused_s: i64, idle_s: i64, distracted_s: i64) -> Live {
+    let live = Live {
+        source: .Manual,
+        started_at,
+        focus_ms: std.num.max(0, focused_s) * 1000,
+        idle_ms: std.num.max(0, idle_s) * 1000,
+        distract_ms: std.num.max(0, distracted_s) * 1000,
+    }
+    if live.focus_ms > 0 { live.runs.push(LiveRun { started_at, axis_ms: 0, focus_ms: live.focus_ms, ended_by: .None }) }
+    live
+}
+
+/// The run going on, by its place.
+pub fn Live.open_run(live: Live) -> Option<u64> {
+    let n = live.runs.len()
+    if n > 0 && live.runs[n - 1].ended_by is .None { .Some(n - 1) } else { .None }
+}
+
+/// Ends the run going on, if there is one.
+pub fn Live.end_run(mut live: Live, by: RunEnd) -> Option<Change> {
+    let .Some(i) = live.open_run() else { return .None }
+    live.runs[i].ended_by = .Some(by)
+    .Some(.Ended(i))
+}
+
+// Adds focused ms that end at `at`, to the run going on or to a new one.
+priv fn focus(mut live: Live, ms: i64, at: i64, mut changes: Vec<Change>) {
+    if live.open_run() is .Some(i) { live.runs[i].focus_ms = live.runs[i].focus_ms + ms } else {
+        changes.push(.Started(live.runs.len()))
+        live.runs.push(LiveRun { started_at: at - ms, axis_ms: live.focus_ms, focus_ms: ms, ended_by: .None })
+    }
+    live.focus_ms = live.focus_ms + ms
+}
+
+/// Takes the time up to a sample at `at`. The next gap is measured from it, also when the clock was set back.
+pub fn Live.cover(mut live: Live, at: i64) -> Covered {
+    let gap = if live.last_at is .Some(before) { at - before } else { 0 }
+    live.last_at = .Some(at)
+    if gap > SLEEP_GAP_MS { return Covered { ms: 0, slept: true } }
+    Covered { ms: std.num.min(std.num.max(gap, 0), SAMPLE_CAP_MS), slept: false }
+}
+
+// A run of no length, already over.
+priv fn mark(mut live: Live, at: i64, by: RunEnd) -> Change {
+    live.runs.push(LiveRun { started_at: at, axis_ms: live.focus_ms, focus_ms: 0, ended_by: .Some(by) })
+    .Started(live.runs.len() - 1)
+}
+
+// A sleep began at `from`. A mark that stands there already is told to say so, so no two runs start at one time.
+priv fn sleep(mut live: Live, from: i64) -> Change {
+    if live.end_run(.Sleep) is .Some(ended) { return ended }
+    let n = live.runs.len()
+    if n > 0 && live.runs[n - 1].started_at == from {
+        live.runs[n - 1].ended_by = .Some(.Sleep)
+        return .Ended(n - 1)
+    }
+    mark(mut live, from, .Sleep)
+}
+
+/// Whether a class counts as focused time: study always, neutral in a manual session.
+pub fn is_focused(source: rules.Source, state: rules.SampleState) -> bool { state == .Study || (source == .Manual && state == .Neutral) }
+
+/// Applies one classed sample.
+pub fn Live.apply(mut live: Live, class: rules.classify.Class, at: i64) -> Vec<Change> {
+    let changes: Vec<Change> = []
+    let before = live.last_at ?? at
+    let covered = live.cover(at)
+    let focused = is_focused(live.source, class.state)
+    let why: RunEnd = match class.state { .Idle => .Idle, .Distract => .Distract, _ => .Neutral }
+    if covered.slept {
+        changes.push(sleep(mut live, before))
+        if !focused { changes.push(mark(mut live, at, why)) }
+    }
+    live.state = .Some(class.state)
+    if focused { focus(mut live, covered.ms, at, mut changes) } else {
+        if class.state == .Idle { live.idle_ms = live.idle_ms + covered.ms }
+        if class.state == .Distract { live.distract_ms = live.distract_ms + covered.ms }
+        if live.end_run(why) is .Some(ended) { changes.push(ended) }
+    }
+    if live.source == .Auto && class.state == .Study {
+        live.last_study_at = .Some(at)
+        live.idle_at_study_ms = live.idle_ms
+        live.distract_at_study_ms = live.distract_ms
+        if class.subject_id is .Some(subject) { studied(mut live, subject, covered.ms) }
+    }
+    changes
+}
+
+priv fn studied(mut live: Live, subject: str, ms: i64) {
+    for i in 0..live.study.len() {
+        if live.study[i].subject_id == subject {
+            live.study[i].ms = live.study[i].ms + ms
+            return
+        }
+    }
+    live.study.push(Studied { subject_id: subject.clone(), ms })
+}
+
+/// Adds wall-clock focus that ends at `at`, for a manual session without the tracker. The session's first run starts at its start. Where the clock has gone on
+/// more than two minutes past the time that counted, the machine slept: the run ends there, and the next one starts after it.
+pub fn Live.add_clock(mut live: Live, ms: i64, at: i64) -> Vec<Change> {
+    let changes: Vec<Change> = []
+    let add = std.num.max(0, ms)
+    if add == 0 && live.open_run() is .None { return changes }
+    if live.runs.len() == 0 {
+        live.runs.push(LiveRun { started_at: live.started_at, axis_ms: live.focus_ms, focus_ms: add, ended_by: .None })
+        live.focus_ms = live.focus_ms + add
+        changes.push(.Started(0))
+    } else { focus(mut live, add, at, mut changes) }
+    if live.open_run() is .Some(i) {
+        if at - live.runs[i].ended_at() > rules.growth.MAX_GAP_S * 1000 {
+            if live.end_run(.Sleep) is .Some(ended) { changes.push(ended) }
+        }
+    }
+    changes
+}
+
+/// Whole focused seconds.
+pub fn Live.focus_s(live: Live) -> i64 { live.focus_ms / 1000 }
+
+/// The idle and distracted time the session keeps: all of a manual session's, and a detected one's as it stood at its last study sample.
+pub fn Live.kept_idle_ms(live: Live) -> i64 { match live.source { .Manual => live.idle_ms, .Auto => live.idle_at_study_ms } }
+pub fn Live.kept_distract_ms(live: Live) -> i64 { match live.source { .Manual => live.distract_ms, .Auto => live.distract_at_study_ms } }
+
+pub fn Live.longest_run_ms(live: Live) -> i64 {
+    let top: i64 = 0
+    for r in live.runs { top = std.num.max(top, r.focus_ms) }
+    top
+}
+
+/// Whether the focused ms `point` lies more than 25 minutes into its run.
+pub fn Live.run_bonus_at(live: Live, point: i64) -> bool {
+    for r in live.runs { if r.axis_ms < point && point <= r.axis_ms + r.focus_ms { return point - r.axis_ms > RUN_BONUS_AFTER_MS } }
+    false
+}
+
+/// Whether the session's credited minute `m`, from 1, earns the run bonus.
+pub fn Live.run_bonus(live: Live, m: i64) -> bool { live.run_bonus_at(m * MINUTE_MS) }
+
+/// A detected session's subject: the one with the most study time, the first seen of two alike, or none when nothing was mapped.
+pub fn Live.subject(live: Live) -> Option<str> {
+    let best: Option<u64> = .None
+    for i in 0..live.study.len() {
+        let more = if best is .Some(b) { live.study[i].ms > live.study[b].ms } else { true }
+        if more { best = .Some(i) }
+    }
+    if best is .Some(b) { .Some(live.study[b].subject_id.clone()) } else { .None }
+}
+
+/// Whether a detected session has had no study for so long that it is over.
+pub fn Live.due_to_close(live: Live, at: i64) -> bool {
+    if live.source != .Auto { return false }
+    if live.last_study_at is .Some(studied_at) { at - studied_at >= AUTO_CLOSE_MS } else { false }
+}
+
+/// Where a detected session goes when it closes.
+@derive(Copy, Eq, Show)
+pub enum Closed { Inbox, Discarded }
+
+pub fn Closed.word(c: Closed) -> str { match c { .Inbox => "inbox", .Discarded => "discarded" } }
+
+/// To the Review inbox from 10 focused minutes, else nowhere.
+pub fn auto_status(focused_s: i64) -> Closed { if rules.growth.counted(focused_s) { .Inbox } else { .Discarded } }
+
+/// What is left of today's goal, never below 0.
+pub fn goal_left_s(goal_s: i64, focused_s: i64) -> i64 { std.num.max(0, goal_s - focused_s) }
+
+/// A kept run.
+@derive(Eq, Show)
+pub struct StoredRun {
+    id: str
+    started_at: i64
+    ended_at: i64
+    ended_by: Option<RunEnd> = .None
+}
+
+/// Runs in time order: by their start, then by id, byte by byte.
+pub fn run_order(mut runs: Vec<StoredRun>) {
+    runs.sort_by({ a, b => rules.classify.rule_order(a.started_at, a.id, b.started_at, b.id) })
+}
+
+priv fn length(started_at: i64, ended_at: i64) -> i64 { std.num.max(0, ended_at - started_at) }
+
+/// A credited minute of an inbox session: when it ended, and whether it earns the run bonus.
+@derive(Copy, Eq, Show)
+pub struct Minute { at: i64, run_bonus: bool }
+
+priv fn last_end(runs: [rules.Run], fallback: i64) -> i64 { if runs.len() > 0 { runs[runs.len() - 1].ended_at } else { fallback } }
+
+/// The whole minutes of `focused_s` laid along the runs, which are in time order. Each ends where its last focused ms lies on the clock. One past the runs falls
+/// at the last run's end, or at `fallback` with no runs, and earns no bonus.
+pub fn minutes_along(runs: [rules.Run], focused_s: i64, fallback: i64) -> Vec<Minute> {
+    let out: Vec<Minute> = []
+    let end = last_end(runs, fallback)
+    let i: u64 = 0
+    let axis: i64 = 0
+    for k in 1..=rules.growth.minutes(focused_s) {
+        let point = k * MINUTE_MS
+        while i < runs.len() && axis + length(runs[i].started_at, runs[i].ended_at) < point {
+            axis = axis + length(runs[i].started_at, runs[i].ended_at)
+            i = i + 1
+        }
+        if i < runs.len() {
+            out.push(Minute { at: runs[i].started_at + point - axis, run_bonus: point - axis > RUN_BONUS_AFTER_MS })
+        } else { out.push(Minute { at: end, run_bonus: false }) }
+    }
+    out
+}
+
+/// The focused seconds a session put on one local day.
+@derive(Eq, Show)
+pub struct DaySeconds { date: str, s: i64 }
+
+/// An inbox session's focused seconds by local day, in date order, adding up to `focused_s`. The first `focused_s` seconds along the runs count, each run cut at
+/// local midnights. Seconds past the runs go to the day of the last run's end, or of `fallback`, less 1 ms.
+pub fn seconds_by_day(runs: [rules.Run], focused_s: i64, fallback: i64, zone: base.zone.Zone) -> Vec<DaySeconds> {
+    let out: Vec<DaySeconds> = []
+    let limit = std.num.max(0, focused_s) * 1000
+    let axis: i64 = 0
+    for r in runs {
+        if axis >= limit { break }
+        for piece in rules.streak.split_by_day(r.started_at, r.ended_at, zone) {
+            let take = std.num.min(piece.ms, limit - axis)
+            if take <= 0 { break }
+            add_day(mut out, piece.date, (axis + take) / 1000 - axis / 1000)
+            axis = axis + take
+        }
+    }
+    add_day(mut out, zone.day(last_end(runs, fallback) - 1), std.num.max(0, focused_s) - axis / 1000)
+    out.sort_by({ a, b => std.text.cmp(a.date, b.date) })
+    out
+}
+
+priv fn add_day(mut out: Vec<DaySeconds>, date: str, s: i64) {
+    if s <= 0 { return }
+    for i in 0..out.len() {
+        if out[i].date == date {
+            out[i].s = out[i].s + s
+            return
+        }
+    }
+    out.push(DaySeconds { date: date.clone(), s })
+}
+
+/// A credited minute with the local day it is on.
+@derive(Eq, Show)
+pub struct DayMinute { date: str, run_bonus: bool }
+
+/// A day's counted seconds before the session, and its goal.
+@derive(Copy, Eq, Show)
+pub struct DayBase { focused_s: i64, goal_s: i64 }
+
+/// Weighs an inbox session's minutes, in time order, in thousandths. A minute gets the goal bonus when its day's seconds before it, this session's earlier
+/// minutes on that day among them, reach the day's goal.
+pub fn weigh_inbox(minutes: [DayMinute], day_base: str -> DayBase) -> i64 {
+    let milli: i64 = 0
+    let done: Map<str, i64> = Map.new()
+    for m in minutes {
+        let day = day_base(m.date)
+        let earlier = done.get_cloned_str(m.date) ?? 0
+        milli = milli + rules.growth.weight(m.run_bonus, rules.growth.goal_met(day.focused_s + rules.growth.POINT_S * earlier, day.goal_s))
+        done.insert(m.date.clone(), earlier + 1)
+    }
+    milli
+}
+
+/// Shares `total` between two parts as `part` is to `whole`: the first gets the whole part of its share, the second the rest. A whole of nothing gives the first
+/// nothing.
+pub fn share(total: i64, part: i64, whole: i64) -> (i64, i64) {
+    if whole <= 0 { return (0, total) }
+    let of = std.num.min(std.num.max(part, 0), whole).to_u64()
+    let by = whole.to_u64()
+    let amount = std.num.max(total, 0).to_u64()
+    // Long division bit by bit: the product of a total and a time may not fit in 64 bits.
+    let first: u64 = 0
+    let rest: u64 = 0
+    for bit in 0..63u64 {
+        first = first * 2
+        rest = rest * 2
+        if (amount >> (62 - bit)) & 1 == 1 { rest = rest + of }
+        while rest >= by {
+            rest = rest - by
+            first = first + 1
+        }
+    }
+    let kept = first.to_i64()
+    (kept, total - kept)
+}
+
+/// The refusal of a time that is not inside the session.
+pub const BAD_SPLIT: str = "Pick a time inside the session."
+
+/// An inbox session to split.
+@derive(Copy, Eq, Show)
+pub struct Whole { started_at: i64, ended_at: i64, focused_s: i64, idle_s: i64, distracted_s: i64 }
+
+/// One half of a split session, with its runs in order.
+@derive(Eq, Show)
+pub struct Half {
+    started_at: i64
+    ended_at: i64
+    focused_s: i64
+    idle_s: i64
+    distracted_s: i64
+    longest_run_s: i64
+    /// A half under 10 focused minutes is discarded.
+    status: Closed
+    runs: Vec<StoredRun>
+}
+
+@derive(Eq, Show)
+pub struct Halves { first: Half, second: Half }
+
+/// Splits a session at a time strictly inside it. A run across that time is cut: its first half keeps its id and ends by `Split`, its second half keeps what ended
+/// it and has the id "", for the caller to give it one. Focused time follows the runs; idle and distracted time is shared by the halves' length on the clock.
+pub fn split_session(s: Whole, move runs: Vec<StoredRun>, at: i64) -> Halves fails { rules.names.Refused } {
+    if at <= s.started_at || at >= s.ended_at { fail bad(BAD_SPLIT) }
+    run_order(mut runs)
+    let before: Vec<StoredRun> = []
+    let after: Vec<StoredRun> = []
+    for r in move runs {
+        if r.ended_at <= at { before.push(r) } else if r.started_at >= at { after.push(r) } else {
+            after.push(StoredRun { id: "", started_at: at, ended_at: r.ended_at, ended_by: r.ended_by })
+            before.push(StoredRun { id: r.id.clone(), started_at: r.started_at, ended_at: at, ended_by: .Some(.Split) })
+        }
+    }
+    let ms: i64 = 0
+    for r in before { ms = ms + length(r.started_at, r.ended_at) }
+    let focused = std.num.min(ms / 1000, s.focused_s)
+    let (idle, idle_after) = share(s.idle_s, at - s.started_at, s.ended_at - s.started_at)
+    let (lost, lost_after) = share(s.distracted_s, at - s.started_at, s.ended_at - s.started_at)
+    Halves {
+        first: half(s.started_at, at, focused, idle, lost, before),
+        second: half(at, s.ended_at, s.focused_s - focused, idle_after, lost_after, after),
+    }
+}
+
+priv fn half(started_at: i64, ended_at: i64, focused_s: i64, idle_s: i64, distracted_s: i64, move runs: Vec<StoredRun>) -> Half {
+    let longest: i64 = 0
+    for r in runs { longest = std.num.max(longest, length(r.started_at, r.ended_at)) }
+    Half { started_at, ended_at, focused_s, idle_s, distracted_s, longest_run_s: longest / 1000, status: auto_status(focused_s), runs }
+}
+
+/// An appearance of the lock-in overlay: its row, the rule that brought it and the name that rule had then, which it keeps while it shows.
+@derive(Eq, Show)
+pub struct Showing { block_id: str, rule_id: str, label: str }
+
+/// The overlay as the engine keeps it. Made anew for each manual session: "Allow 5 min" was for the session it was pressed in.
+@derive(Eq, Show)
+pub struct Lockin {
+    showing: Option<Showing> = .None
+    /// When each rule may start an appearance again.
+    quiet_until: Map<str, i64> = Map.new()
+    /// The rule of the last distracting sample while only idle ones came after it: the app the user went idle in front of.
+    front: Option<str> = .None
+}
+
+pub fn Lockin.new() -> Lockin { Lockin { } }
+
+/// Nothing showing and nothing in front, with the session or the tracker let go. The quiet times stand until the next Start.
+pub fn Lockin.let_go(mut l: Lockin) {
+    l.showing = .None
+    l.front = .None
+}
+
+/// What a sample does to the overlay. `Show`: the caller writes the row and says so with `shown`. `Hide`: that appearance is over, unanswered.
+@derive(Eq, Show)
+pub enum LockinStep { Nothing, Show(str), Hide(Showing) }
+
+/// One classed sample. `active` is whether a tracked manual session is open and lock-in is on. While one appearance shows, nothing new starts. An idle sample does
+/// not say what is in front, so the rule of the sample before it stands.
+pub fn Lockin.on_sample(mut l: Lockin, class: rules.classify.Class, at: i64, active: bool) -> LockinStep {
+    if class.state != .Idle { l.front = if class.state == .Distract { class.rule_id.clone() } else { .None } }
+    if l.showing.is_some() {
+        if active && l.front.is_some() { return .Nothing }
+        if l.showing.take() is .Some(over) { return .Hide(over) }
+    }
+    if !active { return .Nothing }
+    let .Some(rule) = l.front.clone() else { return .Nothing }
+    if at < (l.quiet_until.get_cloned_str(rule) ?? at) { return .Nothing }
+    .Show(rule)
+}
+
+/// The appearance just started.
+pub fn Lockin.shown(mut l: Lockin, move over: Showing) { l.showing = .Some(move over) }
+
+pub const BAD_ANSWER: str = "Unknown action."
+pub const NOT_SHOWING: str = "The overlay is not showing."
+
+/// The button pressed on the overlay. `Ignored` is none of its buttons.
+pub fn parse_answer(text: str) -> rules.BlockResponse fails { rules.names.Refused } {
+    match text { "back" => .Back, "allow5" => .Allow5, _ => fail bad(BAD_ANSWER) }
+}
+
+/// "Back to work" or "Allow 5 min": hides the appearance, which is returned, and quiets its rule for a while. None when nothing shows.
+pub fn Lockin.respond(mut l: Lockin, answer: rules.BlockResponse, at: i64) -> Option<Showing> {
+    let .Some(over) = l.showing.take() else { return .None }
+    let quiet = match answer { .Back => BACK_QUIET_MS, .Allow5 => ALLOW5_QUIET_MS, .Ignored => 0 }
+    l.quiet_until.insert(over.rule_id.clone(), at + quiet)
+    .Some(over)
+}
+
+/// "1" once macOS has let Tilth read window titles here.
+pub const TITLES_KEY: str = "titles.had"
+/// Which rule seeds the garden has had.
+pub const SEEDED_KEY: str = "rules.seeded"
+/// The idle limit until one is set.
+pub const IDLE_DEFAULT_S: i64 = 120
+
+/// Whether window titles can be read, from what the system says now (none when it asks nobody) and whether it ever said yes here.
+pub fn titles_of(readable: Option<bool>, had: bool) -> rules.Titles {
+    if (readable ?? true) { return .On }
+    if had { .Lost } else { .Off }
+}
+
+/// Whether a switch is on: it is unless it holds "0".
+pub fn switch_on(settings: Map<str, str>, key: str) -> bool {
+    if settings.get_view_str(key) is .Some(v) { v != "0" } else { true }
+}
+
+/// The idle limit the settings hold, or the default where they hold none that is good.
+pub fn idle_limit_from(settings: Map<str, str>) -> i64 {
+    let .Some(v) = settings.get_view_str(rules.settings.IDLE_KEY) else { return IDLE_DEFAULT_S }
+    rules.settings.digits(v, rules.settings.IDLE_MIN_S, rules.settings.IDLE_MAX_S) ?? IDLE_DEFAULT_S
+}
+
+/// The longest label or pattern, in Unicode scalar values.
+pub const RULE_TEXT_MAX: u64 = 80
+pub const NEED_TEXT: str = "A rule needs a label and a pattern."
+pub const BAD_RULE: str = "Not a valid rule."
+pub const NEED_SUBJECT: str = "Pick a subject for this rule."
+pub const RULE_GONE: str = "That rule is gone."
+pub const NOT_IN_INBOX: str = "That session is not in the inbox."
+pub const NEED_INBOX_SUBJECT: str = "Pick a subject first."
+
+/// A label or pattern as it is kept: trimmed, 1 to 80 characters, no control character.
+pub fn clean_rule_text(raw: str) -> str fails { rules.names.Refused } {
+    let text: str = rules.classify.trim(raw).clone()
+    let n: u64 = 0
+    for c: u32 in text.chars() {
+        if c < 0x20u32 || (c >= 0x7fu32 && c <= 0x9fu32) { fail bad(NEED_TEXT) }
+        n = n + 1
+    }
+    if n == 0 || n > RULE_TEXT_MAX { fail bad(NEED_TEXT) }
+    text
+}
+
+/// A rule from its words as text, as the database and an import hold them. Fails when a word is none of its kind's.
+pub fn rule_of(kind: str, match_on: str, flag: Option<str>, pattern: str, label: str) -> rules.RuleInput fails { rules.names.Refused } {
+    let .Some(is_kind) = rules.parse_rule_kind(kind) else { fail bad(BAD_RULE) }
+    let .Some(on) = rules.parse_match_on(match_on) else { fail bad(BAD_RULE) }
+    let has: Option<rules.RuleFlag> = .None
+    if flag is .Some(word) {
+        has = rules.parse_rule_flag(word)
+        if has is .None { fail bad(BAD_RULE) }
+    }
+    rules.RuleInput { kind: is_kind, match_on: on, pattern: pattern.clone(), label: label.clone(), flag: has }
+}
+
+// A rule with its flag and its text checked, and its subject left as it is.
+priv fn clean_but_subject(raw: rules.RuleInput) -> rules.RuleInput fails { rules.names.Refused } {
+    let fits = match raw.flag { .None => true, .Some(.Manual) => raw.kind == .Allow, .Some(.Mapped) => raw.kind == .Block }
+    if !fits { fail bad(BAD_RULE) }
+    rules.RuleInput {
+        kind: raw.kind,
+        match_on: raw.match_on,
+        pattern: clean_rule_text(raw.pattern)?,
+        label: clean_rule_text(raw.label)?,
+        subject_id: raw.subject_id.clone(),
+        enabled: raw.enabled,
+        flag: raw.flag,
+    }
+}
+
+/// A rule as it is kept. Checked in this order: a flag on the kind it belongs to (`Manual` on allow, `Mapped` on block), the pattern, the label, and a map rule's
+/// subject, which is one that is not deleted. Allow and block rules keep no subject.
+pub fn clean_rule(raw: rules.RuleInput, live_subjects: Set<str>) -> rules.RuleInput fails { rules.names.Refused } {
+    let rule = clean_but_subject(raw)?
+    if rule.kind == .Map {
+        let live = if rule.subject_id is .Some(s) { live_subjects.contains_str(s) } else { false }
+        if !live { fail bad(NEED_SUBJECT) }
+    } else { rule.subject_id = .None }
+    rule
+}
+
+/// Whether a rule is one that could have been kept as it stands, its subject aside: for an import.
+pub fn is_rule(raw: rules.RuleInput) -> bool {
+    let .Some(kept) = (try clean_but_subject(raw)).ok() else { return false }
+    kept.pattern == raw.pattern && kept.label == raw.label
+}
+
+@derive(std.Json)
+priv struct Seed {
+    label: str
+    @std.Json(rename: "match") match_on: str
+    pattern: str
+    flag: Option<str> = .None
+}
+@derive(std.Json)
+priv struct SeedFile { allowlist: Vec<Seed>, blocklist: Vec<Seed> }
+
+/// The rules a new garden is given, in rule order: the allowlist, then the blocklist. Read from their file, which is part of the program.
+pub fn seed_rules() -> Vec<rules.RuleInput> fails { rules.names.Refused } {
+    let file = try { std.json.decode<SeedFile>(assets.SEEDS)? } catch { std.json.Bad { .. } => fail bad("The rule seeds could not be read.") }
+    let out: Vec<rules.RuleInput> = []
+    let nobody: Set<str> = Set.new()
+    for s in file.allowlist { out.push(clean_rule(rule_of("allow", s.match_on, s.flag, s.pattern, s.label)?, nobody)?) }
+    for s in file.blocklist { out.push(clean_rule(rule_of("block", s.match_on, s.flag, s.pattern, s.label)?, nobody)?) }
+    out
+}
+
+/// A rule in the garden as the second seeding reads it.
+@derive(Eq, Show)
+pub struct KeptRule { rule: rules.RuleInput, deleted: bool = false }
+
+/// What a garden seeded before some of the seeds is given: the rules, by their place, that take the pattern of the Reddit seed, and a rule to add last.
+@derive(Eq, Show)
+pub struct SecondSeeding { repatterned: Vec<u64>, pattern: str, added: Option<rules.RuleInput> }
+
+/// The seeds that came after a garden was made.
+/// - A Reddit rule that is on and still exactly as it was seeded gets the seed's pattern now.
+/// - The website of Discord is added when a rule that is on blocks the Discord app and no block rule on titles, deleted and disabled ones too, blocks its page.
+pub fn second_seeding(kept: [KeptRule], seeds: [rules.RuleInput]) -> SecondSeeding {
+    let out = SecondSeeding { repatterned: [], pattern: "", added: .None }
+    let app = false
+    let page = false
+    for i in 0..kept.len() {
+        let r: view rules.RuleInput = kept[i].rule
+        if r.kind != .Block { continue }
+        let on = r.enabled && !kept[i].deleted
+        let words = rules.classify.alternatives(r.pattern)
+        if r.match_on == .App { app = app || (on && rules.classify.matches(words, "discord")) } else {
+            page = page || rules.classify.title_matches(words, "discord | friends")
+            if on && r.label == "Reddit" && r.pattern == "reddit" && r.flag is .None { out.repatterned.push(i) }
+        }
+    }
+    for s in seeds {
+        if s.kind != .Block { continue }
+        if s.label == "Reddit" { out.pattern = s.pattern.clone() }
+        if s.label == "Discord website" && app && !page { out.added = .Some(s.clone()) }
+    }
+    if out.pattern == "" { out.repatterned = [] }
+    out
+}
+
+/// What a garden's `rules.seeded` asks for.
+@derive(Copy, Eq, Show)
+pub enum Seeding { All, Second, Nothing }
+
+/// The value after either.
+pub const SEEDED: str = "2"
+
+pub fn seeding_of(seeded: Option<str>) -> Seeding {
+    let .Some(v) = seeded else { return .All }
+    if v == "1" { .Second } else { .Nothing }
+}

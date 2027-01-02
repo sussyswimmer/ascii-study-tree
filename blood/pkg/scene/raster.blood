@@ -1,0 +1,1597 @@
+/// Draws the garden's meshes as glyphs: triangles into a depth buffer with two by two samples a cell, samples into lit cells, cells into pixels through the
+/// glyphs' masks, and a soft glow of the same picture behind them.
+///
+/// A frame is `begin`, then `draw` once a mesh, then `paint`. Nothing is allocated once the grid has its size, the largest mesh has been seen and every
+/// label has been drawn once. `share_all` and `share_paint` do the same on several cores (raster_hands.blood).
+namespace scene.raster
+
+/// Shades per colour. Colour is quantised to this many steps per tone.
+const SHADES: u64 = 16
+/// Light above 1 is kept up to this much, for rims and fresh growth.
+const OVER: f64 = 1.25
+/// Depth samples per cell, across and down. Coverage of a cell sets how heavy its glyph is, so edges thin out.
+const SSX: u64 = 2
+const SSY: u64 = 2
+/// Glyph masks are this much bolder than the font draws them. In small cells the strokes are too faint otherwise.
+const GAIN: f64 = 1.5
+/// Samples this close behind the nearest one share its cell's light.
+const NEAR_BAND: f64 = 0.25
+/// Stands for "nothing here" in the depth buffers.
+const FAR: f32 = 1000000000.0
+/// How far behind a halo mesh's cell a neighbour must be to be cut away for its outline, in world units: what stands level with it stays.
+const HALO_GAP: f64 = 0.25
+/// The per-cell mark of an outline cell. Halo numbers run below it.
+const OUTLINE: u8 = 255
+/// Light a vertex sinks to at the far edge of the view, and the light below which a cell counts as fading. Shading alone never goes that low.
+const FADE: f64 = 4.0
+const FADE_FROM: f64 = -0.5
+/// The wake's edge: the band inside its radius where cells come out one by one, as a width at the start and a share of the radius, in world units.
+const WAKE_SOFT: f64 = 0.5
+const WAKE_SOFT_SHARE: f64 = 0.12
+/// Its bright front: how wide it is behind the edge (and how much wider per unit of radius), the light it adds and how many ramp levels heavier its glyphs get.
+const WAKE_FRONT: f64 = 0.9
+const WAKE_FRONT_SHARE: f64 = 0.1
+const WAKE_LIGHT: f64 = 1.0
+const WAKE_LEVELS: f64 = 4.0
+/// The sky comes out cell by cell: each cell takes this share of the whole to reach its full colour.
+const SKY_STEP: f64 = 0.3
+/// The ripple's ring: how far it spreads and how wide its crest is, in world units.
+const RIPPLE_REACH: f64 = 6.0
+const RIPPLE_WIDTH: f64 = 1.0
+/// How much light the crest adds, and how many ramp levels heavier its glyphs get.
+const RIPPLE_LIGHT: f64 = 1.2
+const RIPPLE_LEVELS: f64 = 6.0
+/// Cell steps toward the lamp that are checked for something casting a shadow (across, down), and how dark each makes it.
+const SHADOW_AT: [(u64, u64); 3] = [(1, 1), (3, 2), (4, 3)]
+const SHADOW_DARK: [f64; 3] = [0.42, 0.3, 0.2]
+
+/// The rain's colour, a pale blue that reads on black by day and by night.
+const RAIN: base.V3 = base.V3 { x: 0.62, y: 0.74, z: 0.92 }
+
+/// A letter wider than this many cells, squeezed as the ramp's glyphs are, takes two cells: CJK letters do, Latin ones never.
+const WIDE: f64 = 1.3
+/// The ink a label's text is fitted to the cell by: the brackets reach highest and lowest, with every tail between them.
+const NAME_INK: str = "[]gjpqy"
+/// The least a whole run is squeezed across, as a share of its natural width.
+const WHOLE_SQUEEZE: f64 = 0.85
+/// Joining, right-to-left and headline scripts (Arabic, Hebrew, Devanagari, Bengali and the like), as ranges of code points: a label's run in one is kept
+/// whole, so its letters are ordered, joined and shaped together.
+const WHOLE: [(u32, u32); 34] = [
+    (0x591, 0x604), (0x606, 0x60b), (0x60d, 0x61a), (0x61c, 0x61e), (0x620, 0x63f), (0x641, 0x64a), (0x656, 0x66f), (0x671, 0x6dc), (0x6de, 0x7ff),
+    (0x860, 0x8e1), (0x8e3, 0x950), (0x955, 0x963), (0x966, 0xdf4), (0xf00, 0xfd4), (0xfd9, 0x109f), (0x1780, 0x1801), (0x1804, 0x1804), (0x1806, 0x18aa),
+    (0x19e0, 0x19ff), (0xa8e0, 0xa8ff), (0xa9e0, 0xa9fe), (0xaa60, 0xaa7f), (0xfb1d, 0xfd3d), (0xfd40, 0xfdff), (0xfe70, 0xfefc), (0x10e60, 0x10e7e),
+    (0x10ec2, 0x10eff), (0x111e1, 0x111f4), (0x11660, 0x1166c), (0x116d0, 0x116e3), (0x11b00, 0x11b09), (0x11fc0, 0x11fff), (0x1e900, 0x1e95f),
+    (0x1ee00, 0x1eef1),
+]
+/// A label drawn once is kept, up to this many.
+const KEPT: u64 = 512
+
+/// The glow's blur as a share of a cell's height (9 pixels for the garden's cell of 10), how much stronger it makes colours, and its strength.
+const GLOW_BLUR: f64 = 0.9
+const GLOW_SATURATE: f64 = 1.5
+const GLOW_OPACITY: f64 = 0.7
+
+/// A vertex on the screen: its place in samples, its depth (0 when it is not drawn) and its light.
+@derive(Copy)
+priv struct Spot { x: f32, y: f32, z: f32, l: f32 }
+
+/// A cell worked out from its samples. `cover` counts the samples that show something, and `halo` is the nearest mesh's number or OUTLINE.
+@derive(Copy)
+priv struct Cell { z: f32, l: f32, m: u16, cover: u8, halo: u8 }
+
+/// What a vertex needs of the camera and the grid, the same for a whole frame.
+@derive(Copy)
+priv struct Eye {
+    cam: scene.Camera
+    view: scene.View
+    half_w: f64
+    half_h: f64
+    /// Samples a pixel.
+    sub_x: f64
+    sub_y: f64
+    /// Toward the lamp.
+    light: base.V3
+}
+
+/// A text at this cell size: one mask, `cells` wide, and the parts of it the font has no letters for.
+priv struct Written { cells: u32, alpha: Vec<u8>, gaps: Vec<scene.raster.Gap> }
+priv struct Gap { text: str, at: u32, cells: u32, px: f64 }
+
+/// A part of a label in letters the font lacks. Its black plate is drawn; the text itself is for the window to lay over it, centred in `cells` cells from
+/// (`col`, `row`) at a font size of `px`. It may start left of the grid or end right of it.
+pub struct Run {
+    text: str
+    col: i32
+    row: i32
+    cells: u32
+    /// Colour, packed 0x00BBGGRR.
+    rgb: u32
+    light: f64
+    px: f64
+}
+
+/// The quarter-size copy of the picture that is blurred into the glow. Rows and columns of zeros stand round it, as wide as the blur reaches.
+priv struct Glow {
+    /// Pixels a glow pixel stands for, across and down, and how many there are.
+    step: u64 = 4
+    w: u64 = 0
+    h: u64 = 0
+    /// Bits kept below a whole one while the glow is stretched.
+    bits: u32 = 2
+    /// The blur's weights from its middle outward.
+    weights: Vec<f32> = []
+    /// Red, green, blue and coverage, premultiplied, four numbers a pixel.
+    a: Vec<f32> = []
+    b: Vec<f32> = []
+    rows: scene.raster.Stretched = scene.raster.Stretched {}
+}
+
+/// Two neighbouring rows of the glow stretched to the picture's width, red and blue in one list and green in the other, and which rows they are.
+priv struct Stretched {
+    at: [u64; 2] = [0, 0]
+    rb: [Vec<u32>; 2] = [[], []]
+    g: [Vec<u32>; 2] = [[], []]
+}
+
+fn Stretched.sized(wide: u64) -> scene.raster.Stretched {
+    Stretched { rb: [Vec.filled(wide, 0u32), Vec.filled(wide, 0u32)], g: [Vec.filled(wide, 0u32), Vec.filled(wide, 0u32)] }
+}
+
+pub struct Raster {
+    pub cols: u32 = 0
+    pub rows: u32 = 0
+    /// Where the grid's top left corner stands in the picture, in pixels: the grid is centred.
+    pub origin_x: u32 = 0
+    pub origin_y: u32 = 0
+    /// Cells, triangles and meshes drawn in the last frame, and the triangles and vertices of those meshes.
+    pub filled: u32 = 0
+    pub drawn: u32 = 0
+    pub shown: u32 = 0
+    pub tris: u32 = 0
+    pub verts: u32 = 0
+    /// The glyph ramp picked from the font, lightest first.
+    pub glyphs: str = ""
+    /// Whether the glow is tinted for the night, and its share, 0 to 1.
+    pub night: bool = false
+    pub glow: f64 = scene.theme.GLOW
+    /// What the last paint left for the window to write: label parts in letters the font lacks.
+    pub runs: Vec<scene.raster.Run> = []
+    priv width: u32 = 0
+    priv height: u32 = 0
+    priv cw: u32 = 1
+    priv ch: u32 = 1
+    priv font: Option<scene.font.Font> = .None
+    /// What the meshes are drawn into, and how many of them this frame uses. Nearer wins between two, and the earlier where they are level.
+    priv layers: Vec<scene.raster.Layer> = []
+    priv used: u64 = 1
+    priv stage: scene.raster.Stage
+    priv cells: Vec<scene.raster.Cell> = []
+    /// Per cell, the glyph's level (LEVELS for none) and its colour.
+    priv level: Vec<u8> = []
+    priv ink: Vec<u32> = []
+    /// Packed colour per palette entry and shade, for the part of the palette made so far.
+    priv colours: Vec<u32> = []
+    /// Shadow steps grow with zoom, so a shadow keeps its size in the world.
+    priv reach: u64 = 1
+    /// The ramp's masks as pixels, with room for whole vectors a row: coverage in the top byte, and ones below it wherever there is any. A blank one ends them.
+    priv masks: Vec<u32> = []
+    priv stride: u64 = 8
+    /// The picture: coverage in the top byte over 0x00BBGGRR.
+    priv pixels: Vec<u32> = []
+    priv soft: scene.raster.Glow
+    /// The texts drawn so far at this cell size, by the text.
+    priv known: Map<str, u32>
+    priv written: Vec<scene.raster.Written> = []
+    priv inks: scene.ink.Book
+    /// How many runs this paint has left so far.
+    priv said: u64 = 0
+}
+
+pub fn Raster.new() -> scene.raster.Raster {
+    scene.raster.Raster { stage: scene.raster.Stage {}, soft: scene.raster.Glow {}, known: Map.new(), inks: scene.ink.Book.empty() }
+}
+
+// ---- Colour and light ----
+
+/// A channel from 0 to 1 as a byte.
+priv fn byte(v: f64) -> u32 { (v.min(1.0) * 255.0 + 0.5).to_u32() }
+
+/// A colour (rgb, 0 to 1) at a light from 0 to 1, packed 0x00BBGGRR. Unlit colour keeps a little of itself, as on the mesh.
+pub fn pack(c: base.V3, lit: f64) -> u32 {
+    let keep = 0.22 + 0.78 * lit.min(1.0)
+    (byte(c.z * keep) << 16) | (byte(c.y * keep) << 8) | byte(c.x * keep)
+}
+
+/// Scatters a cell's place into 0 to 1, the same on every frame, so far ground thins out cell by cell without flicker.
+@overflow(wrap)
+priv fn grain(col: u32, row: u32) -> f64 { (((col * 73856093) ^ (row * 19349663)) % 101).to_f64() / 101.0 }
+
+/// Another scatter of the cells, so the sky does not come out in the order the far land thins.
+@overflow(wrap)
+priv fn grain2(col: u32, row: u32) -> f64 { (((col * 83492791) ^ (row * 2971215073)) % 89).to_f64() / 89.0 }
+
+/// Ramp level for a cell's light and its coverage, both 0 to 1. The 2 by 2 threshold turns each step between glyphs into an even hatch.
+pub fn level_for(lit: f64, cover: f64, col: u32, row: u32) -> u32 {
+    let hatch = (((col & 1) * 2 + (row & 1) * 3) & 3).to_f64()
+    let weight = (0.3 + 0.7 * lit.pow(0.9)) * (0.3 + 0.7 * cover) * scene.ramp.LEVELS.to_f64() + hatch * 0.25 - 0.375
+    if weight <= 0.0 { 0 } else { std.num.min(weight.to_u32(), scene.ramp.LEVELS.to_u32() - 1) }
+}
+
+/// Adds the packed colours of the palette's new entries, one for each shade. Entries already there are kept, so a palette that grows as new plots are built
+/// costs only what is new.
+priv fn colour(mut colours: Vec<u32>, rgb: [f64]) {
+    let m = colours.len() / SHADES * 3
+    while m + 2 < rgb.len() {
+        for shade in 0..SHADES {
+            // Full light gives the pure hue. Only the over-bright top shades lift toward white. Colours are rounded to single precision first.
+            let lit = shade.to_f64() / (SHADES - 1).to_f64() * OVER
+            let white = (lit - 1.0).max(0.0) * 1.6
+            let keep = 0.22 + 0.78 * lit.min(1.0)
+            let r = byte(rgb[m].to_f32().to_f64() * keep * (1.0 - white) + white)
+            let g = byte(rgb[m + 1].to_f32().to_f64() * keep * (1.0 - white) + white)
+            let b = byte(rgb[m + 2].to_f32().to_f64() * keep * (1.0 - white) + white)
+            colours.push((b << 16) | (g << 8) | r)
+        }
+        m += 3
+    }
+}
+
+// ---- The grid ----
+
+/// A cell's height in device pixels.
+pub fn Raster.row_px(r: scene.raster.Raster) -> u32 { r.ch }
+
+/// Depth of what was drawn in a cell by the last paint, or 0 where nothing was.
+pub fn Raster.depth_at(r: scene.raster.Raster, col: i32, row: i32) -> f64 {
+    if col < 0 || row < 0 || col >= r.cols.to_i32() || row >= r.rows.to_i32() { return 0.0 }
+    let z = r.cells[row.to_u64() * r.cols.to_u64() + col.to_u64()].z
+    if z < FAR { z.to_f64() } else { 0.0 }
+}
+
+/// The cell a place in the world was drawn in by the last frame, as fractions of a cell from the grid's top left, with its depth. Nothing for a place behind
+/// the eye.
+pub fn Raster.cell_of(r: scene.raster.Raster, x: f64, y: f64, z: f64) -> Option<(f64, f64, f64)> {
+    let .Some(eye) = r.stage.eye else { return .None }
+    r.cell_from(eye.cam, eye.view, x, y, z)
+}
+
+/// The cell a place in the world is drawn in on this grid by a camera, before it draws: as `cell_of`.
+pub fn Raster.cell_from(r: scene.raster.Raster, cam: scene.Camera, view: scene.View, x: f64, y: f64, z: f64) -> Option<(f64, f64, f64)> {
+    let dx = x - cam.target.x
+    let dy = y - cam.target.y
+    let dz = z - cam.target.z
+    let depth = cam.dist - (dx * view.bx + dy * view.by + dz * view.bz)
+    if depth < 1.0 { return .None }
+    let inv = cam.focal / depth
+    let cw = r.cw.to_f64()
+    let ch = r.ch.to_f64()
+    let col = (r.cols.to_f64() * cw / 2.0 + (dx * view.rx + dz * view.rz) * inv) / cw
+    let row = (r.rows.to_f64() * ch / 2.0 - (dx * view.ux + dy * view.uy + dz * view.uz) * inv) / ch
+    .Some((col, row, depth))
+}
+
+/// Sizes the grid for a picture of `width` by `height` pixels, with cells of `cell_w` by `cell_h` pixels, and draws the ramp's glyphs at that size.
+pub fn Raster.resize(mut r: scene.raster.Raster, width: u32, height: u32, cell_w: u32, cell_h: u32, font: scene.font.Font) {
+    lay_out(mut r, width, height, cell_w, cell_h)
+    r.font = .Some(font.clone())
+    // The ramp is picked from the font by weighing each glyph's ink, so a step up in light is always a step up in ink.
+    let drawn: Vec<Vec<u8>> = []
+    let ink: Vec<f64> = []
+    let even: Vec<f64> = []
+    for i in 0..scene.ramp.GLYPHS {
+        let mask = lone(font, scene.ramp.FIRST + i.to_u32(), r.cw, r.ch)
+        let (weight, evenness) = scene.ramp.measure(mask, r.cw, r.ch)
+        ink.push(weight)
+        even.push(evenness)
+        drawn.push(mask)
+    }
+    let picked = scene.ramp.pick(ink, even)
+    r.glyphs = scene.ramp.text(picked)
+    if picked.len() == 0 { return }
+    for level in 0..scene.ramp.LEVELS {
+        // A font with fewer than twelve weights to give ends on its heaviest glyph.
+        set_mask(mut r, level, bold(drawn[picked[std.num.min(level, picked.len() - 1)].to_u64()]))
+    }
+}
+
+/// The grid and every buffer a frame needs, with blank glyphs.
+priv fn lay_out(mut r: scene.raster.Raster, width: u32, height: u32, cell_w: u32, cell_h: u32) {
+    r.width = width
+    r.height = height
+    r.cw = std.num.max(cell_w, 1)
+    r.ch = std.num.max(cell_h, 1)
+    r.cols = width / r.cw
+    r.rows = height / r.ch
+    r.origin_x = (width - r.cols * r.cw) / 2
+    r.origin_y = (height - r.rows * r.ch) / 2
+    let cells = r.cols.to_u64() * r.rows.to_u64()
+    r.layers = [Layer.sized(cells * SSX * SSY)]
+    r.used = 1
+    r.cells = Vec.filled(cells, Cell { z: FAR, l: 0.0, m: 0, cover: 0, halo: 0 })
+    r.level = Vec.filled(cells, scene.ramp.LEVELS.to_u8())
+    r.ink = Vec.filled(cells, 0u32)
+    r.stage = Stage { cols: r.cols.to_u64(), rows: r.rows.to_u64(), wave: Vec.filled(scene.WIND_STEPS.to_u64(), 0.0f32) }
+    r.stride = (r.cw.to_u64() + 7) / 8 * 8
+    r.masks = Vec.filled((scene.ramp.LEVELS + 1) * r.ch.to_u64() * r.stride, 0u32)
+    // A cell is written in whole vectors, and the last one may run past the picture's end.
+    r.pixels = Vec.filled(width.to_u64() * height.to_u64() + r.stride, 0u32)
+    r.known = Map.new()
+    r.written = []
+    r.runs = []
+    r.soft.size(width.to_u64(), height.to_u64(), r.ch.to_f64())
+}
+
+/// Sets a level's glyph from its coverage. A clear pixel stays clear whatever colour the cell has.
+priv fn set_mask(mut r: scene.raster.Raster, level: u64, alpha: [u8]) {
+    let cw = r.cw.to_u64()
+    let ch = r.ch.to_u64()
+    for y in 0..ch {
+        for x in 0..cw {
+            let a = alpha[y * cw + x].to_u32()
+            r.masks[(level * ch + y) * r.stride + x] = if a == 0 { 0 } else { (a << 24) | 0xffffff }
+        }
+    }
+}
+
+// ---- A frame's meshes ----
+
+/// Starts a frame. `time` is in seconds and moves the wind. `glint` is extra light on the newest growth of a mesh that has some: it rises to its full
+/// strength when growth arrives and fades to 0.
+pub fn Raster.begin(mut r: scene.raster.Raster, cam: scene.Camera, grow: f64, time: f64, glint: f64, wake: Option<scene.Wake>) {
+    r.used = 1
+    for i in 0..r.layers.len() { r.layers[i].counts = Counts {} }
+    if r.layers.len() > 0 { fill_all(mut r.layers[0].zs, FAR) }
+    for i in 0..r.stage.wave.len() {
+        r.stage.wave[i] = (time * 1.1 + i.to_f64() / scene.WIND_STEPS.to_f64() * std.f64.PI * 2.0).sin().to_f32()
+    }
+    let view = scene.camera.view_of(cam)
+    // The key light rides with the camera, high and to the left, like a turntable under a fixed lamp.
+    let long = (0.5f64 * 0.5 + 0.7 * 0.7 + 0.55 * 0.55).sqrt()
+    let cy = view.rx
+    let sn = -view.rz
+    let light = base.v3((-0.5 * cy + 0.55 * sn) / long, 0.7 / long, (0.5 * sn + 0.55 * cy) / long)
+    r.stage.eye = .Some(Eye {
+        cam, view, light,
+        half_w: (r.cols * r.cw).to_f64() / 2.0, half_h: (r.rows * r.ch).to_f64() / 2.0,
+        sub_x: SSX.to_f64() / r.cw.to_f64(), sub_y: SSY.to_f64() / r.ch.to_f64(),
+    })
+    r.stage.grow = grow
+    r.stage.glint = glint
+    r.reach = base.round_up(cam.home / cam.dist).max(1.0).min(3.0).to_u64()
+    r.tally()
+    // A wake that has passed everything the camera can show is no wake: the frame costs what any other does.
+    r.stage.wake = .None
+    if wake is .Some(w) {
+        let off = apart(cam.target.x - w.x, cam.target.y - w.y, cam.target.z - w.z)
+        if w.r < off + cam.dist + cam.far_from + cam.far_depth { r.stage.wake = .Some(w) }
+    }
+}
+
+/// Adds one mesh to the frame, if it can be seen. The palette is the garden's own: between frames it may gain colours, and never changes the ones it has.
+pub fn Raster.draw(mut r: scene.raster.Raster, pal: scene.Palette, mesh: scene.Mesh, how: scene.Showing) {
+    if r.layers.len() == 0 { return }
+    r.know(pal)
+    r.layers[r.used - 1].draw(r.stage, mesh, how)
+    r.tally()
+}
+
+/// Takes in the colours the palette has gained.
+fn Raster.know(mut r: scene.raster.Raster, pal: scene.Palette) { if r.colours.len() / SHADES * 3 < pal.rgb.len() { colour(mut r.colours, pal.rgb) } }
+
+priv fn apart(x: f64, y: f64, z: f64) -> f64 { (x * x + y * y + z * z).sqrt() }
+
+priv fn fill_all(mut xs: [f32], v: f32) { for i in 0..xs.len() { xs[i] = v } }
+
+/// Where a vertex stands now, before a pose: grown, and moved by the wind. Nothing for one that has not appeared. The last number is how young it is.
+@inline(always)
+priv fn stand(mesh: scene.Mesh, wave: [f32], i: u64, grow: f64) -> (f64, f64, f64, f64) {
+    let j = i * 3
+    let x = mesh.pos[j].to_f64()
+    let y = mesh.pos[j + 1].to_f64()
+    let z = mesh.pos[j + 2].to_f64()
+    let young: f64 = 0.0
+    let k = (grow - mesh.birth[i].to_f64()) / mesh.span[i].to_f64()
+    if k < 1.0 {
+        // Ease out along a curve from the starting place, through the control, to rest.
+        let e = 1.0 - (1.0 - k) * (1.0 - k)
+        let a = (1.0 - e) * (1.0 - e)
+        let m = 2.0 * e * (1.0 - e)
+        let c = e * e
+        x = a * mesh.from[j].to_f64() + m * mesh.via[j].to_f64() + c * x
+        y = a * mesh.from[j + 1].to_f64() + m * mesh.via[j + 1].to_f64() + c * y
+        z = a * mesh.from[j + 2].to_f64() + m * mesh.via[j + 2].to_f64() + c * z
+        young = 1.0 - k
+    }
+    let g = mesh.gust[i].to_u64()
+    let s = mesh.sway[i].to_f64()
+    x += s * wave[g & 63].to_f64()
+    z += s * 0.6 * wave[(g + 16) & 63].to_f64()
+    if mesh.kind[i] == scene.SPECK { y += s * wave[(g * 3 + 40) & 63].to_f64() }
+    (x, y, z, young)
+}
+
+/// Puts a mesh's vertices on the screen and lights them.
+priv fn place(mut spots: [scene.raster.Spot], mesh: scene.Mesh, eye: scene.raster.Eye, wave: [f32], grow: f64, lift: f64, pose: Option<scene.Pose12>) {
+    let cam = eye.cam
+    let v = eye.view
+    let lamp = eye.light
+    let fog_near = cam.dist - cam.haze_from
+    let posed = pose is .Some(_)
+    let m = (pose ?? scene.Pose12 { m: [0.0f32; 12] }).m
+    for i in 0..mesh.verts.to_u64() {
+        if grow < mesh.birth[i].to_f64() {
+            spots[i].z = 0.0
+            continue
+        }
+        let (sx, sy, sz, young) = stand(mesh, wave, i, grow)
+        // A moving part (an animal's) is turned and moved into place as a whole.
+        let (x, y, z) = if posed { turned(m, sx, sy, sz, 1.0) } else { (sx, sy, sz) }
+        let dx = x - cam.target.x
+        let dy = y - cam.target.y
+        let dz = z - cam.target.z
+        let depth = cam.dist - (dx * v.bx + dy * v.by + dz * v.bz)
+        if depth < cam.near {
+            spots[i].z = 0.0
+            continue
+        }
+        let inv = cam.focal / depth
+
+        let j = i * 3
+        let nx = mesh.nrm[j].to_f64()
+        let ny = mesh.nrm[j + 1].to_f64()
+        let nz = mesh.nrm[j + 2].to_f64()
+        if posed {
+            // The pose may scale as well as turn (an animal drawn larger than it was built), so the normal is brought back to unit length.
+            let (tx, ty, tz) = turned(m, nx, ny, nz, 0.0)
+            let long = apart(tx, ty, tz)
+            if long == 0.0 { long = 1.0 }
+            nx = tx / long
+            ny = ty / long
+            nz = tz / long
+        }
+        let ndv = nx * v.bx + ny * v.by + nz * v.bz
+        let ndl = nx * lamp.x + ny * lamp.y + nz * lamp.z
+        let kind = mesh.kind[i]
+        let shade: f64 = 0.0
+        if kind == scene.SOLID {
+            shade = 0.2 + 0.8 * (if ndl > 0.0 { ndl } else { 0.0 }) + 0.1 * (if ndv > 0.0 { ndv } else { 0.0 })
+        } else if kind == scene.BUSH {
+            // Wrapped light: the clump's shaded side falls off slowly instead of going black.
+            let wrap = (ndl + 0.35) / 1.35
+            shade = 0.34 + 0.66 * (if wrap > 0.0 { wrap } else { 0.0 })
+        } else if kind == scene.SPECK {
+            shade = 0.7 + 0.5 * wave[(mesh.gust[i].to_u64() * 5 + 9) & 63].to_f64()
+        } else {
+            if ndv < 0.0 {
+                ndv = -ndv
+                ndl = -ndl
+            }
+            // Light from behind still comes through a petal, only weaker. Faces seen edge-on pick up a rim.
+            shade = 0.3 + (if ndl > 0.0 { 0.7 * ndl } else { -0.3 * ndl }) + 0.22 * (1.0 - ndv) * (1.0 - ndv)
+        }
+        let fog = (depth - fog_near) / cam.haze_depth
+        shade *= mesh.ao[i].to_f64() * (1.0 - 0.5 * (if fog < 0.0 { 0.0 } else if fog > 1.0 { 1.0 } else { fog }))
+        // Past the far edge light runs down to -FADE, which paint reads as a cell to thin out and then drop.
+        if depth > cam.far_from {
+            let gone = if depth >= cam.far_from + cam.far_depth { 1.0 } else { (depth - cam.far_from) / cam.far_depth }
+            shade -= gone * (shade + FADE)
+        }
+        spots[i] = Spot {
+            x: ((eye.half_w + (dx * v.rx + dz * v.rz) * inv) * eye.sub_x).to_f32(),
+            y: ((eye.half_h - (dx * v.ux + dy * v.uy + dz * v.uz) * inv) * eye.sub_y).to_f32(),
+            z: depth.to_f32(),
+            // New growth flashes as it arrives.
+            l: (shade + young * 0.6 + lift).to_f32(),
+        }
+    }
+}
+
+/// A place (`moved` 1) or a direction (`moved` 0) through a pose.
+@inline(always)
+priv fn turned(m: [f32; 12], x: f64, y: f64, z: f64, moved: f64) -> (f64, f64, f64) {
+    (
+        m[0].to_f64() * x + m[1].to_f64() * y + m[2].to_f64() * z + m[9].to_f64() * moved,
+        m[3].to_f64() * x + m[4].to_f64() * y + m[5].to_f64() * z + m[10].to_f64() * moved,
+        m[6].to_f64() * x + m[7].to_f64() * y + m[8].to_f64() * z + m[11].to_f64() * moved,
+    )
+}
+
+/// A mesh that stands back keeps only a share of its light: the widget's branches that are not being studied.
+priv fn dim(mut spots: [scene.raster.Spot], n: u64, share: f64) {
+    for i in 0..n { if spots[i].l > 0.0f32 { spots[i].l = (spots[i].l.to_f64() * share).to_f32() } }
+}
+
+/// The newest growth of a tree that has just grown glints once.
+priv fn lighten(mut spots: [scene.raster.Spot], fresh: [u8], n: u64, glint: f64) {
+    for i in 0..n { if fresh[i] != 0 { spots[i].l = (spots[i].l.to_f64() + glint).to_f32() } }
+}
+
+/// Marks the vertices of a mesh the wake is crossing that lie outside the sphere. `cut` is its radius squared.
+priv fn shroud(mut dark: [u8], mesh: scene.Mesh, wave: [f32], grow: f64, pose: Option<scene.Pose12>, wake: scene.Wake, cut: f64) {
+    for i in 0..mesh.verts.to_u64() {
+        if grow < mesh.birth[i].to_f64() { continue }
+        let (sx, sy, sz, _) = stand(mesh, wave, i, grow)
+        let (x, y, z) = if pose is .Some(p) { turned(p.m, sx, sy, sz, 1.0) } else { (sx, sy, sz) }
+        let wx = x - wake.x
+        let wy = y - wake.y
+        let wz = z - wake.z
+        dark[i] = if wx * wx + wy * wy + wz * wz > cut { 1 } else { 0 }
+    }
+}
+
+/// The first whole number at or above `v`, and not below 0.
+@inline(always)
+priv fn first(v: f64) -> i32 { std.num.max(v.ceil().to_i32(), 0) }
+
+/// What the nearest surface at a sample is, in one number so that it is written in one go: its light's bits below, then its colour, then its halo.
+@inline(always)
+priv fn hit_of(light: f32, tone: u16, halo: u8) -> u64 { light.to_bits().to_u64() | (tone.to_u64() << 32) | (halo.to_u64() << 48) }
+@inline(always)
+priv fn light_of(hit: u64) -> f32 { f32.from_bits((hit & 0xffffffff).to_u32()) }
+@inline(always)
+priv fn tone_of(hit: u64) -> u16 { ((hit >> 32) & 0xffff).to_u16() }
+@inline(always)
+priv fn halo_of(hit: u64) -> u8 { ((hit >> 48) & 0xff).to_u8() }
+/// Set in a hit whose depth is kept a little further off than it is, because it was rounded up. A later mesh at the same rounded depth is drawn over an
+/// earlier one exactly when its own hit has this set, so layers laid together know which of two came out in front.
+const RAISED: u64 = 1u64 << 56
+
+const COUNT: simd<f64, 4> = std.simd.f64x4.from_array([0.0, 1.0, 2.0, 3.0])
+/// Adding a number of this size leaves no room for a fraction, so the sum is rounded to a whole number that stands in its lowest bits.
+const ROUNDER: f64 = 6755399441055744.0
+/// Enough to send a tone that lies exactly between two colours up.
+const HAIR: f64 = 0.00000001
+/// Samples past the end that a run of four may read and write back unchanged.
+const SPILL: u64 = 4
+
+@inline(always)
+priv fn least_of(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+@inline(always)
+priv fn most_of(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+@inline(always)
+priv fn narrowed(v: simd<f64, 4>) -> simd<f32, 4> {
+    let a = std.simd.f64x4.to_array(v)
+    std.simd.f32x4.from_array([a[0].to_f32(), a[1].to_f32(), a[2].to_f32(), a[3].to_f32()])
+}
+@inline(always)
+priv fn widened(v: simd<f32, 4>) -> simd<f64, 4> {
+    let a = std.simd.f32x4.to_array(v)
+    std.simd.f64x4.from_array([a[0].to_f64(), a[1].to_f64(), a[2].to_f64(), a[3].to_f64()])
+}
+@inline(always)
+priv fn lights(v: simd<f32, 4>) -> simd<u64, 4> {
+    let a = std.simd.u32x4.to_array(std.simd.f32x4.to_bits(v))
+    std.simd.u64x4.from_array([a[0].to_u64(), a[1].to_u64(), a[2].to_u64(), a[3].to_u64()])
+}
+
+@inline(always)
+priv fn lanes(s: scene.raster.Spot) -> simd<f32, 4> { std.simd.f32x4.from_array([s.x, s.y, s.z, s.l]) }
+
+/// Fills the triangles of a mesh into the samples. Returns how many of them landed in the window.
+@inline(never)
+priv fn fill(mut zs: [f32], mut hits: [u64], spots: [scene.raster.Spot], dark: [u8], mesh: scene.Mesh, sw: u64, sh: u64, halo: u8, cut: bool) -> u32 {
+    if sw == 0 || sh == 0 { return 0 }
+    let index: [u32] = mesh.index
+    let tone: [f32] = mesh.tone
+    let ramp: [u16] = mesh.ramp
+    // A triangle is in the window when its least corner lies short of `beyond` and past `behind`, and its greatest at or past `start`.
+    let beyond = std.simd.f32x4.from_array([sw.to_f32(), sh.to_f32(), FAR, FAR])
+    let behind = std.simd.f32x4.from_array([-FAR, -FAR, 0.0, -FAR])
+    let start = std.simd.f32x4.from_array([0.0, 0.0, -FAR, -FAR])
+    let far = std.simd.f64x4.splat(FAR.to_f64())
+    let near = std.simd.f64x4.splat(-FAR.to_f64())
+    let wide = sw.to_i32()
+    let last = (wide - 1).to_f64()
+    let four = std.simd.f64x4.splat(4.0)
+    let halos = std.simd.u64x4.splat(halo.to_u64() << 48)
+    let raised = std.simd.u64x4.splat(RAISED)
+    let level = std.simd.u64x4.splat(0)
+    let bottom = sh.to_i32() - 1
+    let drawn: u32 = 0
+    for t in 0..mesh.tris.to_u64() {
+        let ia = index[t * 3].to_u64()
+        let ib = index[t * 3 + 1].to_u64()
+        let ic = index[t * 3 + 2].to_u64()
+        let a = spots[ia]
+        let b = spots[ib]
+        let c = spots[ic]
+        let va = lanes(a)
+        let vb = lanes(b)
+        let vc = lanes(c)
+        let least = std.simd.f32x4.min(va, std.simd.f32x4.min(vb, vc))
+        let most = std.simd.f32x4.max(va, std.simd.f32x4.max(vb, vc))
+        if !((least < beyond) & (least > behind) & (most >= start)).all() { continue }
+        // A triangle wholly outside the wake is left out.
+        if cut && dark[ia] + dark[ib] + dark[ic] == 3 { continue }
+        let xa = a.x.to_f64()
+        let ya = a.y.to_f64()
+        let xb = b.x.to_f64()
+        let yb = b.y.to_f64()
+        let xc = c.x.to_f64()
+        let yc = c.y.to_f64()
+        let area = (xb - xa) * (yc - ya) - (xc - xa) * (yb - ya)
+        if area.abs() < 0.0001 { continue }
+        drawn += 1
+        // Most triangles far off are smaller than a sample and lie between two: nothing more to work out.
+        let min_x = std.simd.f32x4.lane(least, 0).to_f64()
+        let min_y = std.simd.f32x4.lane(least, 1).to_f64()
+        let max_x = std.simd.f32x4.lane(most, 0).to_f64()
+        let max_y = std.simd.f32x4.lane(most, 1).to_f64()
+        if max_y < 0.5 || max_x < 0.5 - SLIP { continue }
+        let y0 = first(min_y - 0.5)
+        let y1 = std.num.min((max_y - 0.5).to_i32(), bottom)
+        if y0 > y1 || first(min_x - 0.5 - SLIP) > (max_x - 0.5 + SLIP).to_i32() { continue }
+        let inv = 1.0 / area
+        // Depth, light and tone each lie on a plane over the triangle, so they step by a fixed amount per sample.
+        let za = a.z.to_f64()
+        let la = a.l.to_f64()
+        let ma = tone[ia].to_f64()
+        let to_b = std.simd.f64x4.from_array([b.z.to_f64() - za, b.l.to_f64() - la, tone[ib].to_f64() - ma, 0.0])
+        let to_c = std.simd.f64x4.from_array([c.z.to_f64() - za, c.l.to_f64() - la, tone[ic].to_f64() - ma, 0.0])
+        let over = std.simd.f64x4.splat(inv)
+        let dx = (to_b * std.simd.f64x4.splat(yc - ya) - to_c * std.simd.f64x4.splat(yb - ya)) * over
+        let dy = (to_c * std.simd.f64x4.splat(xb - xa) - to_b * std.simd.f64x4.splat(xc - xa)) * over
+        let corner = std.simd.f64x4.from_array([za, la, ma + HAIR, 0.0])
+        // A tone is rounded to the nearest of its colours by adding a number so large that only whole ones are left.
+        let paint = std.simd.f64x4.splat(ROUNDER + (ramp[t] * scene.TONES.to_u16()).to_f64())
+        let z_step = std.simd.f64x4.splat(std.simd.f64x4.lane(dx, 0))
+        let z_steps = z_step * COUNT
+        let l_step = std.simd.f64x4.splat(std.simd.f64x4.lane(dx, 1))
+        let l_steps = l_step * COUNT
+        let m_step = std.simd.f64x4.splat(std.simd.f64x4.lane(dx, 2))
+        let m_steps = m_step * COUNT
+        let z_four = z_step * four
+        let l_four = l_step * four
+        let m_four = m_step * four
+        // The three edges, each from one corner to the next. The fourth lane is level, so no row ever crosses it.
+        let ex = std.simd.f64x4.from_array([xa, xb, xc, xa])
+        let ey = std.simd.f64x4.from_array([ya, yb, yc, ya])
+        let ty = std.simd.f64x4.from_array([yb, yc, ya, ya])
+        let run = std.simd.f64x4.from_array([xb - xa, xc - xb, xa - xc, 0.0])
+        let rise = ty - ey
+        for y in y0..y1 + 1 {
+            let py = y.to_f64() + 0.5
+            // Where this row of samples crosses the triangle's edges.
+            let row = std.simd.f64x4.splat(py)
+            let met = (ey <= row) ^ (ty <= row)
+            let at = ex + (row - ey) * run / rise
+            let xl = std.simd.f64x4.reduce_min(std.simd.f64x4.select(met, at, far))
+            let xr = std.simd.f64x4.reduce_max(std.simd.f64x4.select(met, at, near))
+            let begin = most_of((xl - 0.5).ceil(), 0.0)
+            // How many samples of the row are inside. None, or less, when the triangle passes between two.
+            let n = least_of((xr - 0.5).floor(), last) - begin + 1.0
+            let x0 = least_of(begin, last)
+            let fx = x0 + 0.5 - xa
+            let fy = py - ya
+            let at_first = corner + dx * std.simd.f64x4.splat(fx) + dy * std.simd.f64x4.splat(fy)
+            let z = std.simd.f64x4.splat(std.simd.f64x4.lane(at_first, 0)) + z_steps
+            let l = std.simd.f64x4.splat(std.simd.f64x4.lane(at_first, 1)) + l_steps
+            let m = std.simd.f64x4.splat(std.simd.f64x4.lane(at_first, 2)) + m_steps
+            let s = (y * wide + x0.to_i32()).to_u64()
+            let left = std.simd.f64x4.splat(n)
+            let done = COUNT
+            // Four samples at a time, and nothing decided by a branch: most runs are shorter than that, and a wrong guess costs more than the work.
+            while true {
+                let old = widened(std.simd.f32x4.load_slice(zs, s))
+                let nearer = (done < left) & (z < old)
+                let kept = narrowed(z)
+                std.simd.f32x4.store_slice(std.simd.f32x4.select(nearer, kept, std.simd.f32x4.load_slice(zs, s)), mut zs, s)
+                // Laid out as `hit_of` does it.
+                let hit = lights(narrowed(l)) | (std.simd.f64x4.to_bits(m + paint) << 32) | halos | std.simd.u64x4.select(z < widened(kept), raised, level)
+                std.simd.u64x4.store_slice(std.simd.u64x4.select(nearer, hit, std.simd.u64x4.load_slice(hits, s)), mut hits, s)
+                n -= 4.0
+                if n <= 0.0 { break }
+                s += 4
+                done = done + four
+                z = z + z_four
+                l = l + l_four
+                m = m + m_four
+            }
+        }
+    }
+    drawn
+}
+
+/// How far a row's crossing of an edge may fall outside the edge's own ends by rounding, in samples.
+const SLIP: f64 = 0.001
+
+/// Specks are single samples: a faint mark, never a heavy glyph.
+priv fn dot(mut zs: [f32], mut hits: [u64], spots: [scene.raster.Spot], mesh: scene.Mesh, sw: u64, sh: u64, halo: u8) {
+    for d in 0..mesh.dots.len() {
+        let i = mesh.dots[d].to_u64()
+        let p = spots[i]
+        if p.z == 0.0f32 || p.x < 0.0f32 || p.y < 0.0f32 { continue }
+        let x = p.x.to_u64()
+        let y = p.y.to_u64()
+        if x >= sw || y >= sh { continue }
+        let s = y * sw + x
+        if p.z < zs[s] {
+            zs[s] = p.z
+            hits[s] = hit_of(p.l, mesh.dot_ramp[d] * scene.TONES.to_u16() + (mesh.tone[i].to_f64() + 0.5).to_u16(), halo)
+        }
+    }
+}
+
+// ---- The picture ----
+
+/// Works the frame out cell by cell and writes it to `out`, red, green, blue and alpha for each pixel of the picture `resize` was told of.
+pub fn Raster.paint(
+    mut r: scene.raster.Raster, mut out: [u8], sky: Option<scene.Backdrop>, ripple: Option<scene.Ripple>, labels: [scene.Label], rain: [scene.Drop],
+    veil: Option<scene.Veil>,
+) {
+    compose(mut r, sky, ripple, labels, rain, veil)
+    soften(mut r.soft, r.pixels, r.width.to_u64(), r.glow, r.tint())
+    lay_under(mut r.soft, mut out, r.pixels, r.width.to_u64(), r.height.to_u64())
+}
+
+fn Raster.tint(r: scene.raster.Raster) -> scene.theme.Tint { if r.night { scene.theme.SKY_GLOW_NIGHT } else { scene.theme.SKY_GLOW_DAY } }
+
+/// The picture without its glow.
+priv fn compose(
+    mut r: scene.raster.Raster, sky: Option<scene.Backdrop>, ripple: Option<scene.Ripple>, labels: [scene.Label], rain: [scene.Drop], veil: Option<scene.Veil>,
+) {
+    if r.stage.eye is .None { return }
+    resolve(mut r.cells, r.layers[0..r.used], r.cols.to_u64(), 0)
+    r.light(sky, ripple, veil)
+    let sheet = r.sheet()
+    blit(mut r.pixels[sheet.from..sheet.to], r.level, r.ink, r.masks, sheet, 0)
+    r.lay_over(labels, rain, veil)
+}
+
+/// Gives every cell its glyph and its ink.
+fn Raster.light(mut r: scene.raster.Raster, sky: Option<scene.Backdrop>, ripple: Option<scene.Ripple>, veil: Option<scene.Veil>) {
+    let .Some(eye) = r.stage.eye else { return }
+    if r.haloed() { r.outline() }
+    r.shade(eye, sky, ripple, if veil is .Some(v) { base.clamp01(v.sky) } else { 1.0 })
+}
+
+/// What stands over the garden: the rain, the opening's marks and the labels.
+fn Raster.lay_over(mut r: scene.raster.Raster, labels: [scene.Label], rain: [scene.Drop], veil: Option<scene.Veil>) {
+    r.said = 0
+    // Rain falls in front of the garden and behind the labels, so a name is never hidden.
+    if rain.len() > 0 {
+        let glyph = text_of(mut r, "'")
+        for d in rain { r.stamp(glyph, d.col, d.row, pack(RAIN, 1.0)) }
+    }
+    if veil is .Some(v) {
+        for m in v.marks {
+            let glyph = if r.known.lookup_bytes([m.glyph]) is .Some(at) { at.to_u64() } else { text_of(mut r, std.text.from_utf8_lossy([m.glyph])) }
+            r.stamp(glyph, m.col, m.row, m.rgb)
+        }
+    }
+    for l in labels { r.write(l) }
+    r.runs.truncate(r.said)
+}
+
+/// The nearest surface names a cell's colour. Its light is the mean of the samples on that surface.
+priv fn resolve_row(mut cells: [scene.raster.Cell], zs: [f32], hits: [u64]) {
+    let sw = cells.len() * SSX
+    for col in 0..cells.len() {
+        let at = [col * SSX, col * SSX + 1, sw + col * SSX, sw + col * SSX + 1]
+        let near = FAR
+        let first = at[0]
+        let cover: u8 = 0
+        for s in at {
+            let z = zs[s]
+            if z == FAR { continue }
+            cover += 1
+            if z < near {
+                near = z
+                first = s
+            }
+        }
+        if cover == 0 {
+            cells[col] = Cell { z: FAR, l: 0.0, m: 0, cover: 0, halo: 0 }
+            continue
+        }
+        let sum: f64 = 0.0
+        let n: f64 = 0.0
+        let band = near.to_f64() + NEAR_BAND
+        for s in at {
+            if zs[s].to_f64() <= band {
+                sum += light_of(hits[s]).to_f64()
+                n += 1.0
+            }
+        }
+        cells[col] = Cell { z: near, l: (sum / n).to_f32(), m: tone_of(hits[first]), cover, halo: halo_of(hits[first]) }
+    }
+}
+
+/// Marks the outline around the halo meshes: each cell next to one (the eight around it) where something further back shows, or nothing does. The cells just
+/// left and right of it, where a glyph is narrow against its height, are taken a second cell out, so the outline reads as wide as it is tall.
+priv fn Raster.outline(mut r: scene.raster.Raster) {
+    let cols = r.cols.to_i64()
+    let rows = r.rows.to_i64()
+    for row in 0..rows {
+        for col in 0..cols {
+            let own = r.cells[(row * cols + col).to_u64()]
+            if own.halo == 0 || own.halo == OUTLINE { continue }
+            let z = own.z.to_f64() + HALO_GAP
+            for dr in -1i64..2 {
+                let y = row + dr
+                if y < 0 || y >= rows { continue }
+                for dc in -2i64..3 {
+                    if (dc == -2 || dc == 2) && dr != 0 { continue }
+                    let x = col + dc
+                    if x < 0 || x >= cols { continue }
+                    let k = (y * cols + x).to_u64()
+                    let other = r.cells[k]
+                    if other.halo == own.halo { continue }
+                    if other.cover == 0 || other.z.to_f64() > z { r.cells[k].halo = OUTLINE }
+                }
+            }
+        }
+    }
+}
+
+/// Where a cell's surface stands in the world.
+priv fn Raster.world_at(r: scene.raster.Raster, eye: scene.raster.Eye, col: u64, row: u64, z: f64) -> base.V3 {
+    let cam = eye.cam
+    let v = eye.view
+    let k = z / cam.focal
+    let right = ((col.to_f64() + 0.5) * r.cw.to_f64() - eye.half_w) * k
+    let up = (eye.half_h - (row.to_f64() + 0.5) * r.ch.to_f64()) * k
+    let back = cam.dist - z
+    base.v3(
+        cam.target.x + v.bx * back + v.rx * right + v.ux * up,
+        cam.target.y + v.by * back + v.uy * up,
+        cam.target.z + v.bz * back + v.rz * right + v.uz * up,
+    )
+}
+
+/// Gives every cell its glyph and its colour. `sky_out` is how much of the sky is out, 0 to 1.
+priv fn Raster.shade(mut r: scene.raster.Raster, eye: scene.raster.Eye, sky: Option<scene.Backdrop>, ripple: Option<scene.Ripple>, sky_out: f64) {
+    // The ring eases out as it spreads and fades as it goes.
+    let ring = ripple ?? scene.Ripple { x: 0.0, y: 0.0, z: 0.0, age: 1.0 }
+    let rings = ripple is .Some(_)
+    let left = 1.0 - ring.age
+    let ring_at = RIPPLE_REACH * (1.0 - left * left * left)
+    let ring_gain = 1.0 - ring.age * ring.age
+    // The wake's edge and front widen as it spreads, so far land, drawn small, still comes out over a few cells.
+    let wake = r.stage.wake ?? scene.Wake { x: 0.0, y: 0.0, z: 0.0, r: 0.0, crest: 0.0 }
+    let waking = r.stage.wake is .Some(_)
+    let soft = WAKE_SOFT + WAKE_SOFT_SHARE * wake.r
+    let front = WAKE_FRONT + WAKE_FRONT_SHARE * wake.r
+    let blank = scene.ramp.LEVELS.to_u8()
+    let top = scene.ramp.LEVELS.to_u32() - 1
+    let cols = r.cols.to_u64()
+    let filled: u32 = 0
+    for row in 0..r.rows.to_u64() {
+        for col in 0..cols {
+            let at = row * cols + col
+            let cell = r.cells[at]
+            let c = col.to_u32()
+            let w = row.to_u32()
+            r.level[at] = blank
+            r.ink[at] = 0
+            // The outline around a halo mesh stays black.
+            if cell.halo == OUTLINE { continue }
+            let z = cell.z.to_f64()
+            let light = cell.l.to_f64()
+            // Light below FADE_FROM marks ground past the far edge: it keeps a shrinking share of its cells, then none.
+            let thin = if cell.cover != 0 && light < FADE_FROM { (light + FADE) / (FADE + FADE_FROM) } else { 1.0 }
+            // In the opening, how far inside the wake the cell's surface lies: under 0 it is still in the dark.
+            let inside = std.f64.INFINITY
+            if waking && cell.cover != 0 {
+                let p = r.world_at(eye, col, row, z)
+                inside = wake.r - apart(p.x - wake.x, p.y - wake.y, p.z - wake.z)
+            }
+            if cell.cover == 0 || (thin < 1.0 && thin <= grain(c, w)) || inside <= 0.0 || (inside < soft && inside <= soft * grain(c, w)) {
+                // Nothing of the garden is here, so the sky shows through.
+                let .Some(behind) = sky else { continue }
+                if behind.level[at] == 0 || sky_out <= 0.0 { continue }
+                let rgb = behind.rgb[at]
+                if sky_out < 1.0 {
+                    // Each cell of the sky has its own moment to come out, and rises from black to its colour.
+                    let k = (sky_out * (1.0 + SKY_STEP) - grain2(c, w)) / SKY_STEP
+                    if k <= 0.0 { continue }
+                    if k < 1.0 { rgb = dimmed(rgb, k) }
+                }
+                r.level[at] = behind.level[at] - 1
+                r.ink[at] = rgb
+                continue
+            }
+            let l = if thin < 1.0 { 0.0 } else { light }
+            // The lamp is up and to the left: something nearer there shades this cell, open air there leaves a lit rim.
+            let dark: f64 = 0.0
+            for k in 0u64..3 {
+                let (across, down) = SHADOW_AT[k]
+                if col < across * r.reach || row < down * r.reach {
+                    if k == 0 { l = l * 1.15 + 0.08 }
+                    continue
+                }
+                let gap = z - r.cells[at - down * r.reach * cols - across * r.reach].z.to_f64()
+                if gap > 0.05 + 0.04 * k.to_f64() && gap < 0.9 + 0.6 * k.to_f64() {
+                    if SHADOW_DARK[k] > dark { dark = SHADOW_DARK[k] }
+                } else if k == 0 && gap < -0.3 {
+                    l = l * 1.15 + 0.08
+                }
+            }
+            l *= 1.0 - dark
+            let lift: u32 = 0
+            if rings {
+                // How far the cell is from the shell. A shell, not a column, so a tall trunk lights only where the ring passes its foot.
+                let p = r.world_at(eye, col, row, z)
+                let off = (apart(p.x - ring.x, p.y - ring.y, p.z - ring.z) - ring_at).abs()
+                if off < RIPPLE_WIDTH {
+                    let crest = (1.0 - off / RIPPLE_WIDTH) * ring_gain
+                    l += crest * RIPPLE_LIGHT
+                    lift = (crest * RIPPLE_LEVELS + 0.5).to_u32()
+                }
+            }
+            if waking && inside < front {
+                // The front: brightest at the edge, falling off behind it.
+                let near = 1.0 - inside / front
+                let crest = near * near * wake.crest
+                l += crest * WAKE_LIGHT
+                lift += (crest * WAKE_LEVELS + 0.5).to_u32()
+            }
+            let lit = if l > OVER { 1.0 } else if l < 0.0 { 0.0 } else { l / OVER }
+            r.level[at] = std.num.min(top, level_for(lit, cell.cover.to_f64() / (SSX * SSY).to_f64() * thin, c, w) + lift).to_u8()
+            r.ink[at] = r.colours[cell.m.to_u64() * SHADES + (lit * (SHADES - 1).to_f64() + 0.5).to_u64()]
+            filled += 1
+        }
+    }
+    r.filled = filled
+}
+
+/// A packed colour at a share of its light.
+priv fn dimmed(rgb: u32, k: f64) -> u32 {
+    (base.round_up(((rgb >> 16) & 255).to_f64() * k).to_u32() << 16) | (base.round_up(((rgb >> 8) & 255).to_f64() * k).to_u32() << 8)
+        | base.round_up((rgb & 255).to_f64() * k).to_u32()
+}
+
+/// Where the cells' glyphs go in the picture.
+@derive(Copy)
+priv struct Sheet { cols: u64, cw: u64, ch: u64, stride: u64, width: u64, left: u64, from: u64, to: u64 }
+
+fn Raster.sheet(r: scene.raster.Raster) -> scene.raster.Sheet {
+    let (width, ch) = (r.width.to_u64(), r.ch.to_u64())
+    let from = r.origin_y.to_u64() * width
+    Sheet { cols: r.cols.to_u64(), cw: r.cw.to_u64(), ch, stride: r.stride, width, left: r.origin_x.to_u64(), from, to: from + r.rows.to_u64() * ch * width }
+}
+
+/// Writes every cell's glyph, or nothing, into the picture: the rows of cells `px` has room for, of which the first is row `first`.
+priv fn blit(mut px: [u32], level: [u8], ink: [u32], masks: [u32], s: scene.raster.Sheet, first: u64) {
+    if s.cols == 0 { return }
+    for row in 0..px.len() / (s.ch * s.width) {
+        let at = (first + row) * s.cols
+        blit_row(mut px, level[at..at + s.cols], ink[at..at + s.cols], masks, s.cw, s.ch, s.stride, s.width, row * s.ch * s.width + s.left)
+    }
+}
+
+/// Writes a row of cells' glyphs, or nothing, into the picture. It goes pixel row by pixel row, left to right, so the blank end of a cell's last vector is
+/// written over by the next cell. The last cell of all is written to its own width, as what follows may be another hand's. `from` is the row's first pixel.
+priv fn blit_row(mut px: [u32], levels: [u8], inks: [u32], masks: [u32], cw: u64, ch: u64, stride: u64, width: u64, from: u64) {
+    let last = levels.len() - 1
+    for y in 0..ch {
+        let to = from + y * width
+        for col in 0..last {
+            let at = (levels[col].to_u64() * ch + y) * stride
+            let paint = std.simd.u32x8.splat(0xff000000u32 | inks[col])
+            let v: u64 = 0
+            while v < stride {
+                (std.simd.u32x8.load_slice(masks, at + v) & paint).store_slice(mut px, to + v)
+                v += 8
+            }
+            to += cw
+        }
+        let at = (levels[last].to_u64() * ch + y) * stride
+        for x in 0..cw { px[to + x] = masks[at + x] & (0xff000000u32 | inks[last]) }
+    }
+}
+
+/// Draws a glyph over its cell: whatever the cell held gives way to it, so a raindrop reads as a drop and not as a heavier glyph.
+priv fn Raster.stamp(mut r: scene.raster.Raster, glyph: u64, col: i32, row: i32, rgb: u32) {
+    if col < 0 || row < 0 || col >= r.cols.to_i32() || row >= r.rows.to_i32() { return }
+    let to = r.pixel_at(col.to_u64(), row.to_u64())
+    let cw = r.cw.to_u64()
+    // One letter may be two cells wide. Its first cell is what shows.
+    let wide = r.written[glyph].cells.to_u64() * cw
+    for y in 0..r.ch.to_u64() {
+        for x in 0..cw {
+            let a = r.written[glyph].alpha[y * wide + x].to_u32()
+            r.pixels[to + y * r.width.to_u64() + x] = if a == 0 { 0 } else { (a << 24) | rgb }
+        }
+    }
+}
+
+/// A cell's first pixel.
+priv fn Raster.pixel_at(r: scene.raster.Raster, col: u64, row: u64) -> u64 {
+    (r.origin_y.to_u64() + row * r.ch.to_u64()) * r.width.to_u64() + r.origin_x.to_u64() + col * r.cw.to_u64()
+}
+
+/// Lays one label into the picture: a black plate, as faded as the label, then its text. Cells outside the grid are left out.
+priv fn Raster.write(mut r: scene.raster.Raster, label: scene.Label) {
+    if label.row < 0 || label.row >= r.rows.to_i32() { return }
+    let text = text_of(mut r, label.text)
+    let cells = r.written[text].cells.to_i32()
+    let cw = r.cw.to_u64()
+    let width = r.width.to_u64()
+    let wide = cells.to_u64() * cw
+    let red = (label.rgb & 255).to_f64()
+    let green = ((label.rgb >> 8) & 255).to_f64()
+    let blue = ((label.rgb >> 16) & 255).to_f64()
+    // Share of what lies under the plate that still shows: none for a label at full light.
+    let show = 1.0 - base.clamp01(label.light)
+    for c in -1i32..cells + 1 {
+        let col = label.col + c
+        if col < 0 || col >= r.cols.to_i32() { continue }
+        let in_text = c >= 0 && c < cells
+        let to = r.pixel_at(col.to_u64(), label.row.to_u64())
+        for y in 0..r.ch.to_u64() {
+            for x in 0..cw {
+                let a = if in_text { r.written[text].alpha[y * wide + c.to_u64() * cw + x].to_f64() } else { 0.0 }
+                let at = to + y * width + x
+                // Opaque, so the glow does not show through the plate; the picture shows through only as the label fades.
+                let under = if show == 0.0 { 0u32 } else { r.pixels[at] }
+                // A glyph's pixel keeps its coverage in the top byte, and that is how much of its colour shows.
+                let k = show * (255.0 - a) * (under >> 24).to_f64() / (255.0 * 255.0)
+                r.pixels[at] = 0xff000000u32 | ((blue * a / 255.0 + ((under >> 16) & 255).to_f64() * k).to_u32() << 16)
+                    | ((green * a / 255.0 + ((under >> 8) & 255).to_f64() * k).to_u32() << 8) | (red * a / 255.0 + (under & 255).to_f64() * k).to_u32()
+            }
+        }
+    }
+    for i in 0..r.written[text].gaps.len() {
+        let col = label.col + r.written[text].gaps[i].at.to_i32()
+        let wide = r.written[text].gaps[i].cells
+        if col + wide.to_i32() <= 0 || col >= r.cols.to_i32() { continue }
+        let n = r.said
+        r.said += 1
+        // A run that says what it said in the last frame keeps its text.
+        if n >= r.runs.len() {
+            r.runs.push(Run { text: r.written[text].gaps[i].text.clone(), col, row: 0, cells: 0, rgb: 0, light: 0.0, px: 0.0 })
+        } else if r.runs[n].text != r.written[text].gaps[i].text {
+            r.runs[n].text = r.written[text].gaps[i].text.clone()
+        }
+        r.runs[n].col = col
+        r.runs[n].row = label.row
+        r.runs[n].cells = wide
+        r.runs[n].rgb = label.rgb
+        r.runs[n].light = label.light
+        r.runs[n].px = r.written[text].gaps[i].px
+    }
+}
+
+// ---- Text ----
+
+/// How a run of a label is drawn: plain ASCII a letter a cell, a run in a script kept whole, or one letter in a cell or two.
+@derive(Copy, Eq)
+priv enum Kind { Ascii, Whole, Letter }
+
+/// A run of a label: the bytes `from` up to `to`.
+@derive(Copy)
+priv struct Piece { kind: scene.raster.Kind, from: u64, to: u64 }
+
+priv fn whole_script(text: str) -> bool {
+    for cp in text.chars() { for (low, high) in WHOLE { if cp >= low && cp <= high { return true } } }
+    false
+}
+
+/// Cuts a label into runs of plain ASCII, runs in a script kept whole (words of one such script with the spaces between them), and single other letters. An
+/// accented letter or an emoji sequence stays whole.
+priv fn pieces(text: str) -> Vec<scene.raster.Piece> {
+    let out: Vec<scene.raster.Piece> = []
+    let at: u64 = 0
+    while at < text.len {
+        let end = std.text.next_grapheme(text, at)
+        let g = text[at..end]
+        let kind = if whole_script(g) { Kind.Whole } else if g.len == 1 && g.byte(0) >= 0x20 && g.byte(0) <= 0x7e { Kind.Ascii } else { Kind.Letter }
+        let last = out.len()
+        // A space between two words kept whole belongs to them, so the phrase is laid out as one.
+        if g == " " && last > 0 && out[last - 1].kind == Kind.Whole {
+            let next = end
+            while next < text.len && text.byte(next) == 0x20 { next += 1 }
+            if next < text.len && whole_script(text[next..std.text.next_grapheme(text, next)]) {
+                out[last - 1].to = next
+                at = next
+                continue
+            }
+        }
+        if last > 0 && kind != Kind.Letter && out[last - 1].kind == kind { out[last - 1].to = end } else { out.push(Piece { kind, from: at, to: end }) }
+        at = end
+    }
+    out
+}
+
+/// A letter's code points, with an accent that follows its letter joined to it where one character stands for both.
+priv fn composed(g: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for cp in g.chars() {
+        let last = out.len()
+        if last > 0 && std.text.compose(std.text.Char(out[last - 1]), cp) is .Some(both) {
+            let one: u32 = both
+            out[last - 1] = one
+            continue
+        }
+        let own: u32 = cp
+        out.push(own)
+    }
+    out
+}
+
+/// A text's length as a browser counts it: one for a character, two for one past the first 65,536.
+priv fn length(text: str) -> u32 {
+    let n: u32 = 0
+    for cp in text.chars() { n += if cp >= 0x10000 { 2 } else { 1 } }
+    n
+}
+
+/// A text's first code point, or 0.
+priv fn lead(text: str) -> u32 {
+    for cp in text.chars() { return cp }
+    0
+}
+
+/// Ink as a browser measures it: whole pixels, rounded outward.
+priv fn ink_of(font: scene.font.Font, cps: [u32], px: f64) -> (f64, f64) {
+    let up: f64 = 0.0
+    let down: f64 = 0.0
+    for cp in cps {
+        let ink = font.ink(cp, px)
+        up = up.max(ink.up.ceil())
+        down = down.max(ink.down.ceil())
+    }
+    (up, down)
+}
+
+/// A glyph as the ramp draws it: capitals fill the cell, and the advance is squeezed to the cell's width. Its coverage is the font's own.
+priv fn lone(font: scene.font.Font, cp: u32, cw: u32, ch: u32) -> Vec<u8> {
+    let px = ch.to_f64() * scene.ramp.FILL
+    let (tall, _) = ink_of(font, [0x48u32], px)
+    font.mask_wide(cp, px, cw.to_f64() / (font.advance * px), cw, ch, 0.0, base.round_up(scene.ramp.baseline_for(ch, tall)))
+}
+
+/// Coverage as it is drawn.
+priv fn bold(mask: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(mask.len())
+    for v in mask { out.push((v.to_f64() * GAIN).min(255.0).to_u8()) }
+    out
+}
+
+/// Cells a label's text takes.
+pub fn Raster.cells_of(mut r: scene.raster.Raster, text: str) -> u32 {
+    let at = text_of(mut r, text)
+    r.written[at].cells
+}
+
+/// The font size a label's text is measured at, in pixels.
+pub fn Raster.text_px(r: scene.raster.Raster) -> f64 { r.ch.to_f64() * scene.ramp.FILL }
+
+/// The runs of a label that the font has no letters for and that have not been asked for yet, for `drawn` to be told of.
+pub fn Raster.lacks(r: scene.raster.Raster, text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(font) = r.font else { return out }
+    for p in pieces(text) {
+        let said = text[p.from..p.to]
+        if p.kind == Kind.Ascii || (p.kind == Kind.Letter && drawable(font, composed(said))) || r.inks.has(said) { continue }
+        out.push(said.clone())
+    }
+    out
+}
+
+/// Takes the picture of a run the font lacks, as the system draws it, or that it has none. With one the run is measured and drawn here; without one, or
+/// until it is told, the run takes a width guessed from its letters and is left for the window to draw. What is told holds at every size.
+pub fn Raster.drawn(mut r: scene.raster.Raster, run: str, move ink: Option<scene.ink.Ink>) {
+    r.inks.put(run, move ink)
+    r.known = Map.new()
+    r.written.clear()
+}
+
+/// Where a text's mask is kept. It is drawn the first time it is asked for.
+priv fn text_of(mut r: scene.raster.Raster, text: str) -> u64 {
+    if r.known.lookup(text) is .Some(at) { return at.to_u64() }
+    if r.written.len() >= KEPT {
+        r.known = Map.new()
+        r.written.clear()
+    }
+    let at = r.written.len()
+    let made = r.letter(text)
+    r.written.push(made)
+    r.known.insert(text.clone(), at.to_u32())
+    at
+}
+
+/// A text as one mask, drawn the way the ramp's glyphs are: capitals fill the cell and the advance is squeezed to the cell's width.
+/// A name (more than one letter) is drawn smaller, so its tails and brackets are whole and its letters keep their shape, each in the middle of its cell.
+/// The text is cut into pieces, each on whole cells, so a label in any script keeps to the grid:
+/// - plain ASCII is drawn a letter a cell;
+/// - a run in a joining, right-to-left or headline script is drawn whole from its picture, fitted to the cell's height and given the cells it then needs;
+/// - any other letter gets a cell, or two when it is wide, as CJK letters are. A wide letter is centred in its cells and shrunk to fit when taller; a narrow
+///   one keeps the name's baseline and, if its ink rises more than a pixel above the cell (an accented capital), is pressed down onto the baseline until it
+///   fits. A letter the font lacks is drawn from its picture.
+/// What has no picture is left for the window to draw.
+priv fn Raster.letter(r: scene.raster.Raster, text: str) -> scene.raster.Written {
+    let .Some(font) = r.font else {
+        let cells = std.num.max(length(text), 1)
+        return Written { cells, alpha: Vec.filled(cells.to_u64() * r.cw.to_u64() * r.ch.to_u64(), 0u8), gaps: [] }
+    }
+    let cw = r.cw.to_f64()
+    let ch = r.ch.to_f64()
+    let px = r.text_px()
+    let squeeze = cw / (font.advance * px)
+    // A name is drawn a little shorter than the ramp's glyphs, so the tails of g, j, p, q and y and the feet of its brackets stand in the cell. One measure
+    // for every name, so its pieces keep one size and one baseline. A lone glyph (a raindrop, the opening's marks) is drawn as the ramp's are.
+    let ink: Vec<u32> = []
+    for cp: u32 in NAME_INK.chars() { ink.push(cp) }
+    let (rise, tail) = ink_of(font, ink, px)
+    let name = length(text) > 1
+    let short = if name { (ch / (rise + tail + 1.0)).min(1.0) } else { 1.0 }
+    let (tall, _) = ink_of(font, [0x48u32], px)
+    let baseline = base.round_up(if name { (ch + (rise - tail) * short) / 2.0 } else { scene.ramp.baseline_for(r.ch, tall) })
+
+    // Each piece's cells first, so the mask can be made as wide as all of them.
+    let parts = pieces(text)
+    let takes: Vec<u32> = []
+    let total: u32 = 0
+    for p in parts {
+        let n = r.cells_for(font, p.kind, text[p.from..p.to], squeeze)
+        takes.push(n)
+        total += n
+    }
+    let cells = std.num.max(total, 1)
+    let out = Written { cells, alpha: Vec.filled(cells.to_u64() * r.cw.to_u64() * r.ch.to_u64(), 0u8), gaps: [] }
+    let at: u32 = 0
+    for i in 0..parts.len() {
+        let p = parts[i]
+        let said = text[p.from..p.to]
+        if p.kind == Kind.Ascii {
+            for cp in said.chars() {
+                lay(mut out.alpha, font.mask_wide(cp, px * short, squeeze, r.cw, r.ch, (cw - cw * short) / 2.0, baseline), at, cells, r.cw, r.ch)
+                at += 1
+            }
+            continue
+        }
+        let cps = composed(said)
+        let (up, down) = r.ink_for(font, said, cps)
+        // A pixel of margin top to bottom, since measured heights are rounded.
+        let fit = (ch / (up + down + 1.0)).min(1.0)
+        let room = (takes[i] * r.cw).to_f64()
+        let width = r.width_for(font, said, cps) * squeeze
+        let k = if width > room { room / width } else { 1.0 }
+        // How much smaller it is drawn, and how much narrower again.
+        let size = short
+        let narrow = k
+        let y = baseline
+        if takes[i] == 2 {
+            size = fit.min(k)
+            narrow = 1.0
+            y = (ch - (up + down) * size) / 2.0 + up * size
+        } else if p.kind == Kind.Letter && up * short > baseline + 1.0 {
+            size = baseline / up
+            narrow = k * short / size
+        }
+        if p.kind == Kind.Whole { size = fit }
+        if p.kind == Kind.Letter && drawable(font, cps) {
+            let drawn = width * size * narrow
+            for cp in cps {
+                lay(mut out.alpha, font.mask_wide(cp, px * size, squeeze * narrow, takes[i] * r.cw, r.ch, (room - drawn) / 2.0, y), at, cells, r.cw, r.ch)
+            }
+        } else if r.inks.kept.get_view(said) is .Some(.Some(drawn)) {
+            // A run kept whole is squeezed less, and by its own share.
+            let across = if p.kind == Kind.Whole { squeeze.max(WHOLE_SQUEEZE) } else { squeeze * narrow }
+            if p.kind == Kind.Whole { y = (ch - (up + down) * size) / 2.0 + up * size }
+            let x = (room - drawn.width * px * size * across) / 2.0
+            lay(mut out.alpha, drawn.mask_wide(px * size, across, takes[i] * r.cw, r.ch, x, y), at, cells, r.cw, r.ch)
+        } else {
+            out.gaps.push(Gap { text: said.clone(), at, cells: takes[i], px: px * size })
+        }
+        at += takes[i]
+    }
+    out
+}
+
+/// Whether the font can draw a letter whole.
+priv fn drawable(font: scene.font.Font, cps: [u32]) -> bool {
+    for cp in cps { if !font.has(cp) { return false } }
+    cps.len() > 0
+}
+
+/// A piece's width in pixels at `text_px`, before it is squeezed: the font's, its picture's, or a guess.
+priv fn Raster.width_for(r: scene.raster.Raster, font: scene.font.Font, said: str, cps: [u32]) -> f64 {
+    if r.inks.kept.get_view(said) is .Some(.Some(i)) { return i.width * r.text_px() }
+    if drawable(font, cps) { return font.advance_of(cps[0]) * r.text_px() }
+    // An em for a wide letter, the font's own advance for any other.
+    (if std.text.grapheme_width(said) >= 2 { 1.0 } else { font.advance }) * r.text_px()
+}
+
+/// How far a piece's ink reaches above and below its baseline at `text_px`, in whole pixels.
+priv fn Raster.ink_for(r: scene.raster.Raster, font: scene.font.Font, said: str, cps: [u32]) -> (f64, f64) {
+    if r.inks.kept.get_view(said) is .Some(.Some(i)) { return ((i.up * r.text_px()).ceil(), (i.down * r.text_px()).ceil()) }
+    if drawable(font, cps) { return ink_of(font, cps, r.text_px()) }
+    // Most letters of most scripts stand in an em, with an eighth of it below the line.
+    ((r.text_px() * 0.875).ceil(), (r.text_px() * 0.125).ceil())
+}
+
+/// How many cells a piece takes.
+priv fn Raster.cells_for(r: scene.raster.Raster, font: scene.font.Font, kind: scene.raster.Kind, said: str, squeeze: f64) -> u32 {
+    let cw = r.cw.to_f64()
+    if kind == Kind.Ascii { return said.len.to_u32() }
+    if kind == Kind.Letter { return if r.width_for(font, said, composed(said)) * squeeze > cw * WIDE { 2 } else { 1 } }
+    if r.inks.kept.get_view(said) is .Some(.Some(i)) {
+        // Scripts kept whole come from fonts whose letters need more room than the garden's font gives.
+        let (up, down) = r.ink_for(font, said, [])
+        let fit = (r.ch.to_f64() / (up + down + 1.0)).min(1.0)
+        return (i.width * r.text_px() * squeeze.max(WHOLE_SQUEEZE) * fit / cw - 0.01).ceil().max(1.0).to_u32()
+    }
+    // Joined letters run close together; those under a headline stand wider.
+    let guess: f64 = 0.0
+    let at: u64 = 0
+    while at < said.len {
+        let end = std.text.next_grapheme(said, at)
+        guess += if lead(said[at..end]) < 0x900 { 0.72 } else { 1.3 }
+        at = end
+    }
+    guess.ceil().max(1.0).to_u32()
+}
+
+/// Adds a letter's coverage to a text's mask, from its cell `at` of `cells`, as heavy as the ramp's glyphs.
+priv fn lay(mut alpha: [u8], mask: [u8], at: u32, cells: u32, cw: u32, ch: u32) {
+    let wide = mask.len() / ch.to_u64()
+    let row = (cells * cw).to_u64()
+    for y in 0..ch.to_u64() {
+        for x in 0..wide {
+            let to = y * row + (at * cw).to_u64() + x
+            let v = (mask[y * wide + x].to_f64() * GAIN).min(255.0).to_u8()
+            alpha[to] = std.num.max(alpha[to], v)
+        }
+    }
+}
+
+// ---- The glow ----
+
+/// Sizes the glow for a picture with cells `ch` pixels tall.
+priv fn Glow.size(mut s: scene.raster.Glow, width: u64, height: u64, ch: f64) {
+    // On a fine screen a pixel of the glow stands for more of the picture's, so the blur costs about the same.
+    s.step = if ch < 15.0 { 4 } else { 8 }
+    // An even count, because the blur takes two at a time. One past the picture's edge is dark.
+    s.w = (width + 2 * s.step - 1) / (2 * s.step) * 2
+    s.h = (height + s.step - 1) / s.step
+    let sigma = GLOW_BLUR * ch / s.step.to_f64()
+    let reach = (sigma * 3.0).ceil().to_u64()
+    let weights: Vec<f64> = []
+    let sum: f64 = 0.0
+    for i in 0..reach + 1 {
+        let v = (-(i * i).to_f64() / (2.0 * sigma * sigma)).exp()
+        weights.push(v)
+        sum += if i == 0 { v } else { 2.0 * v }
+    }
+    s.weights = []
+    for v in weights { s.weights.push((v / sum).to_f32()) }
+    let cells = (s.w + 2 * reach) * (s.h + 2 * reach)
+    s.a = Vec.filled(cells * 4, 0.0f32)
+    s.b = Vec.filled(cells * 4, 0.0f32)
+    s.rows = Stretched.sized(s.w * s.step + 8)
+}
+
+/// How many pixels the blur reaches from its middle.
+fn Glow.reach(s: scene.raster.Glow) -> u64 { s.weights.len() - 1 }
+
+/// Makes the glow of a picture: a small copy at the glow's share, tinted where it has light, so black stays black, then blurred, its colours made stronger.
+priv fn soften(mut s: scene.raster.Glow, pixels: [u32], width: u64, share: f64, tint: scene.theme.Tint) {
+    let wash = s.wash(share, tint)
+    if s.w == 0 || s.h == 0 || pixels.len() < width { return }
+    let (from, to) = s.inside()
+    let (reach, row) = (s.reach(), s.row())
+    shrink(mut s.a[from..to], pixels, width, s.step, reach, row, wash, 0)
+    blur_down(mut s.b[from..to], s.a, s.weights, row, 0)
+    blur_across(mut s.a[from..to], s.b, s.weights, row, 0)
+}
+
+/// What a pixel of the glow is scaled by, and the tint it then gets for its coverage.
+@derive(Copy)
+priv struct Wash { mul: simd<f32, 4>, add: simd<f32, 4> }
+
+fn Glow.wash(mut s: scene.raster.Glow, share: f64, tint: scene.theme.Tint) -> scene.raster.Wash {
+    let drawn = base.clamp01(share)
+    s.bits = (if s.step == 4 { 4 } else { 2 }) - (if drawn * GLOW_OPACITY * 255.0 < 63.0 { 0 } else { 2 })
+    let keep = drawn * (1.0 - tint.a)
+    let over = drawn * tint.a / 255.0
+    Wash {
+        mul: std.simd.f32x4.from_array([keep.to_f32(), keep.to_f32(), keep.to_f32(), drawn.to_f32()])
+        add: std.simd.f32x4.from_array([(over * tint.r.to_f64()).to_f32(), (over * tint.g.to_f64()).to_f32(), (over * tint.b.to_f64()).to_f32(), 0.0f32])
+    }
+}
+
+/// Floats in a row of the glow, its margins included, and where its own rows begin and end.
+fn Glow.row(s: scene.raster.Glow) -> u64 { (s.w + 2 * s.reach()) * 4 }
+fn Glow.inside(s: scene.raster.Glow) -> (u64, u64) { (s.reach() * s.row(), (s.reach() + s.h) * s.row()) }
+
+// The passes of the glow. Each works out the whole rows `to` has room for, of which the first is row `first` of the glow.
+
+priv fn shrink(mut to: [f32], pixels: [u32], width: u64, step: u64, reach: u64, row: u64, wash: scene.raster.Wash, first: u64) {
+    for y in 0..to.len() / row { shrink_row(mut to[y * row + reach * 4..(y + 1) * row - reach * 4], pixels, width, step, first + y, wash.mul, wash.add) }
+}
+
+priv fn blur_down(mut to: [f32], small: [f32], weights: [f32], row: u64, first: u64) { blur(mut to, small, weights, (weights.len() - 1 + first) * row, row) }
+
+priv fn blur_across(mut to: [f32], tall: [f32], weights: [f32], row: u64, first: u64) {
+    let side = (weights.len() - 1) * 4
+    for y in 0..to.len() / row {
+        blur(mut to[y * row + side..(y + 1) * row - side], tall, weights, (weights.len() - 1 + first + y) * row + side, 4)
+        enrich(mut to[y * row + side..(y + 1) * row - side])
+    }
+}
+
+/// Copies the middle four pixels of each block of the picture, premultiplied and scaled, into a row of the glow: row `y`.
+priv fn shrink_row(mut to: [f32], pixels: [u32], width: u64, step: u64, y: u64, mul: simd<f32, 4>, add: simd<f32, 4>) {
+    let height = pixels.len() / width
+    let w = to.len() / 4
+    let y0 = std.num.min(y * step + step / 2 - 1, height - 1) * width
+    let y1 = std.num.min(y * step + step / 2, height - 1) * width
+    for x in 0..w {
+        let x0 = std.num.min(x * step + step / 2 - 1, width - 1)
+        let x1 = std.num.min(x * step + step / 2, width - 1)
+        let p = pixels[y0 + x0]
+        let q = pixels[y0 + x1]
+        let u = pixels[y1 + x0]
+        let v = pixels[y1 + x1]
+        if (p | q | u | v) == 0 || x * step >= width {
+            std.simd.f32x4.splat(0.0).store_slice(mut to, x * 4)
+            continue
+        }
+        let pa = p >> 24
+        let qa = q >> 24
+        let ua = u >> 24
+        let va = v >> 24
+        let sum = std.simd.f32x4.from_array([
+            ((p & 255) * pa + (q & 255) * qa + (u & 255) * ua + (v & 255) * va).to_f32(),
+            (((p >> 8) & 255) * pa + ((q >> 8) & 255) * qa + ((u >> 8) & 255) * ua + ((v >> 8) & 255) * va).to_f32(),
+            (((p >> 16) & 255) * pa + ((q >> 16) & 255) * qa + ((u >> 16) & 255) * ua + ((v >> 16) & 255) * va).to_f32(),
+            ((pa + qa + ua + va) * 255).to_f32(),
+        ]) * std.simd.f32x4.splat(SAMPLE)
+        let light = std.simd.f32x4.splat(sum.lane(3))
+        (sum * mul + light * add).store_slice(mut to, x * 4)
+    }
+}
+
+/// Four pixels' colour times coverage, each up to 255 times 255, as a share of 1.
+const SAMPLE: f32 = 0.000003844675124951942
+
+/// One pass of the blur, for the floats from `from` on, with neighbours `apart` floats away from each other.
+priv fn blur(mut out: [f32], src: [f32], weights: [f32], from: u64, apart: u64) {
+    let middle = std.simd.f32x8.splat(weights[0])
+    let n: u64 = 0
+    while n < out.len() {
+        let i = from + n
+        let sum = std.simd.f32x8.load_slice(src, i) * middle
+        for k in 1..weights.len() {
+            sum = sum + (std.simd.f32x8.load_slice(src, i - k * apart) + std.simd.f32x8.load_slice(src, i + k * apart)) * std.simd.f32x8.splat(weights[k])
+        }
+        sum.store_slice(mut out, n)
+        n += 8
+    }
+}
+
+/// Moves each colour of a row away from its own grey, and dims the whole to the glow's strength, from 0 to 255.
+priv fn enrich(mut at: [f32]) {
+    let s = GLOW_SATURATE
+    let red = std.simd.f32x4.from_array([(0.213 + 0.787 * s).to_f32(), (0.213 - 0.213 * s).to_f32(), (0.213 - 0.213 * s).to_f32(), 0.0f32])
+    let green = std.simd.f32x4.from_array([(0.715 - 0.715 * s).to_f32(), (0.715 + 0.285 * s).to_f32(), (0.715 - 0.715 * s).to_f32(), 0.0f32])
+    let blue = std.simd.f32x4.from_array([(0.072 - 0.072 * s).to_f32(), (0.072 - 0.072 * s).to_f32(), (0.072 + 0.928 * s).to_f32(), 0.0f32])
+    let scale = std.simd.f32x4.splat((GLOW_OPACITY * 255.0).to_f32())
+    let none = std.simd.f32x4.splat(0.0)
+    for x in 0..at.len() / 4 {
+        let c = std.simd.f32x4.load_slice(at, x * 4)
+        let v = std.simd.f32x4.splat(c.lane(0)) * red + std.simd.f32x4.splat(c.lane(1)) * green + std.simd.f32x4.splat(c.lane(2)) * blue
+        // A colour is never more than its coverage.
+        (std.simd.f32x4.min(std.simd.f32x4.max(v, none), std.simd.f32x4.splat(c.lane(3))) * scale).store_slice(mut at, x * 4)
+    }
+}
+
+/// Lays the picture over its glow, stretched back to full size, on black.
+priv fn lay_under(mut s: scene.raster.Glow, mut out: [u8], pixels: [u32], width: u64, height: u64) {
+    if s.w == 0 || s.h == 0 || width == 0 { return }
+    let held = std.mem.replace(mut s.rows, Stretched {})
+    lay_rows(mut held, mut out[0..height * width * 4], s, pixels, width, 0)
+    s.rows = move held
+}
+
+/// The rows of the picture from `top` on, over their glow.
+@overflow(wrap)
+priv fn lay_rows(mut held: scene.raster.Stretched, mut out: [u8], s: scene.raster.Glow, pixels: [u32], width: u64, top: u64) {
+    // The stretch is worked out in whole numbers, two channels to a word: a channel's 8 bits, then as many more as its brightest leaves room for
+    // once it is weighed twice.
+    let twice = s.step * 2
+    let bits = s.bits
+    held.at = [s.h, s.h]
+    for n in 0..out.len() / (width * 4) {
+        let y = top + n
+        // Between the middles of which two rows of the glow this row lies, and how near the second.
+        let above = (y + twice - s.step / 2) / s.step
+        let near = ((y + twice - s.step / 2) % s.step) * 2 + 1
+        let first = if above < 3 { 0 } else { above - 2 }
+        let second = std.num.max(above + 1, 2) - 2
+        for want in [std.num.min(first, s.h - 1), std.num.min(second, s.h - 1)] {
+            if held.at[want & 1] != want {
+                held.at[want & 1] = want
+                let reach = s.reach()
+                let from = ((want + reach) * (s.w + 2 * reach) + reach) * 4
+                stretch(mut held.rb[want & 1], mut held.g[want & 1], s.a[from..from + s.w * 4], s.step, bits)
+            }
+        }
+        let f = std.num.min(first, s.h - 1) & 1
+        let g = std.num.min(second, s.h - 1) & 1
+        blend(
+            mut out[n * width * 4..(n + 1) * width * 4], pixels[y * width..(y + 1) * width], held.rb[f], held.g[f], held.rb[g], held.g[g], (twice - near).to_u32(),
+            near.to_u32(), bits + (if s.step == 4 { 6 } else { 8 }),
+        )
+    }
+}
+
+/// A number from 0 to 255 in `unit`ths.
+@inline(always)
+priv fn whole(v: f32, unit: f32) -> u32 { (v * unit + 0.5).to_u32() }
+
+/// Stretches one row of the glow to the picture's width: red and blue to one word a pixel, green to another.
+@overflow(wrap)
+priv fn stretch(mut rb: [u32], mut g: [u32], row: [f32], step: u64, bits: u32) {
+    let n = row.len() / 4
+    let unit = (1u32 << bits).to_f32()
+    let half = step / 2
+    let twice = step.to_u32() * 2
+    let rb0 = whole(row[0], unit) | (whole(row[2], unit) << 16)
+    let g0 = whole(row[1], unit)
+    for x in 0..half {
+        rb[x] = rb0 * twice
+        g[x] = g0 * twice
+    }
+    for i in 0..n {
+        let next = std.num.min(i + 1, n - 1)
+        let rb1 = whole(row[next * 4], unit) | (whole(row[next * 4 + 2], unit) << 16)
+        let g1 = whole(row[next * 4 + 1], unit)
+        for k in 0..step {
+            let at = i * step + half + k
+            if at >= n * step { break }
+            let near = k.to_u32() * 2 + 1
+            rb[at] = rb0 * (twice - near) + rb1 * near
+            g[at] = g0 * (twice - near) + g1 * near
+        }
+        rb0 = rb1
+        g0 = g1
+    }
+}
+
+/// One row of the picture over two rows of the glow. `a` and `b` are the two rows' weights, and `shift` the bits below a channel's own.
+@overflow(wrap)
+priv fn blend(mut out: [u8], pixels: [u32], rb0: [u32], g0: [u32], rb1: [u32], g1: [u32], a: u32, b: u32, shift: u32) {
+    let width = pixels.len()
+    let wa = std.simd.u32x8.splat(a)
+    let wb = std.simd.u32x8.splat(b)
+    let pair = std.simd.u32x8.splat(((1u32 << (16 - shift)) - 1) * 0x10001)
+    let round = std.simd.u32x8.splat((1u32 << (shift - 1)) * 0x10001)
+    let low = std.simd.u32x8.splat(0xff00ff)
+    let byte = std.simd.u32x8.splat(0xff)
+    let half = std.simd.u32x8.splat(0x800080)
+    let full = std.simd.u32x8.splat(0xff000000)
+    let x: u64 = 0
+    while x + 8 <= width {
+        let p = std.simd.u32x8.load_slice(pixels, x)
+        let cover = p >> 24
+        let clear = byte - cover
+        let rb = ((std.simd.u32x8.load_slice(rb0, x) * wa + std.simd.u32x8.load_slice(rb1, x) * wb + round) >> shift) & pair
+        let g = ((std.simd.u32x8.load_slice(g0, x) * wa + std.simd.u32x8.load_slice(g1, x) * wb + round) >> shift) & pair
+        // Dividing by 255, rounded.
+        let u = (p & low) * cover + rb * clear + half
+        let v = ((p >> 8) & byte) * cover + g * clear + half
+        let red_blue = ((u + ((u >> 8) & low)) >> 8) & low
+        let green = (v + ((v >> 8) & low)) & std.simd.u32x8.splat(0xff00)
+        (red_blue | green | full).store(mut out, x * 4)
+        x += 8
+    }
+    while x < width {
+        let p = pixels[x]
+        let cover = p >> 24
+        let rb = ((rb0[x] * a + rb1[x] * b + (1u32 << (shift - 1)) * 0x10001) >> shift) & (((1u32 << (16 - shift)) - 1) * 0x10001)
+        let g = ((g0[x] * a + g1[x] * b + (1u32 << (shift - 1))) >> shift) & ((1u32 << (16 - shift)) - 1)
+        let u = (p & 0xff00ff) * cover + rb * (255 - cover) + 0x800080
+        let v = ((p >> 8) & 255) * cover + g * (255 - cover) + 128
+        let red_blue = ((u + ((u >> 8) & 0xff00ff)) >> 8) & 0xff00ff
+        let to = x * 4
+        out[to] = (red_blue & 255).to_u8()
+        out[to + 1] = ((v + (v >> 8)) >> 8).to_u8()
+        out[to + 2] = (red_blue >> 16).to_u8()
+        out[to + 3] = 255
+        x += 1
+    }
+}

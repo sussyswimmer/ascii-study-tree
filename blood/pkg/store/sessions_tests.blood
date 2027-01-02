@@ -1,0 +1,1801 @@
+namespace store.sessions
+
+/// Friday 2027-01-15, 08:00 UTC.
+const T0: i64 = 1800000000000
+const MIN: i64 = 60
+const MIN_MS: i64 = 60000
+const HOUR_MS: i64 = 3600000
+const DAY_MS: i64 = 86400000
+/// Monday 2027-01-04, 00:00 UTC.
+const MON4: i64 = T0 - 11 * DAY_MS - 8 * HOUR_MS
+/// Sunday 2027-03-14, 07:00 UTC: 02:00 in New York, where the clocks go on an hour.
+const SPRING: i64 = T0 + 58 * DAY_MS - HOUR_MS
+/// Sunday 2027-11-07, 06:00 UTC: 02:00 in New York, where the clocks go back an hour.
+const AUTUMN: i64 = T0 + 296 * DAY_MS - 2 * HOUR_MS
+
+// A new garden in UTC, in memory.
+priv fn garden() -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } { store.schema.open_in_memory(base.zone.Zone.utc(), T0)? }
+
+priv fn garden_in(zone: base.zone.Zone) -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } { store.schema.open_in_memory(zone, T0)? }
+
+// New York's clock through 2027.
+priv fn new_york() -> base.zone.Zone {
+    base.zone.Zone.of([
+        base.zone.Span { from_ms: 0, offset_s: -5 * 3600 }, base.zone.Span { from_ms: SPRING, offset_s: -4 * 3600 }, base.zone.Span { from_ms: AUTUMN, offset_s: -5 * 3600 },
+    ])
+}
+
+priv fn add(mut s: store.Store, name: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    store.subjects.create_subject(mut s, name, .None, .None, T0)?.id.clone()
+}
+
+priv fn set(mut s: store.Store, key: str, value: str) needs { std.sys.Fs } fails { rules.names.Refused } { store.settings.set_setting(mut s, key, value, T0)? }
+
+// Ticks once a minute from minute `from` to `to` of a session started at `start`, and gives the minutes at which a goal was told of.
+priv fn ticks(mut s: store.Store, start: i64, from: i64, to: i64) -> Vec<i64> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let goals: Vec<i64> = []
+    for m: i64 in from..=to {
+        if tick(mut s, MIN, start + m * MIN_MS)?.goal is .Some(_) { goals.push(m) }
+    }
+    goals
+}
+
+// A whole session of so many minutes, from Start to Stop.
+priv fn study(mut s: store.Store, subject: str, minutes: i64, start: i64) -> rules.Stopped needs { std.sys.Fs } fails { rules.names.Refused } {
+    let _ = start_session(mut s, subject, start)?
+    let _ = ticks(mut s, start, 1, minutes)?
+    stop_session(mut s, 0, start + minutes * MIN_MS)?.stopped.clone()
+}
+
+// What a refused command says, or "" when it works.
+priv fn start_words(mut s: store.Store, subject: str, at: i64) -> str needs { std.sys.Fs } {
+    let _ = start_session(mut s, subject, at) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn stop_words(mut s: store.Store, at: i64) -> str needs { std.sys.Fs } {
+    let _ = stop_session(mut s, 0, at) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn tick_words(mut s: store.Store, at: i64) -> str needs { std.sys.Fs } {
+    let _ = tick(mut s, MIN, at) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn points_of(mut s: store.Store, subject: str) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } { store.rows.subject(mut s, subject, T0)?.points }
+
+priv fn total(mut s: store.Store) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } { s.number("SELECT COALESCE(SUM(total_points), 0) FROM tree", [])? }
+
+priv fn open_points(mut s: store.Store) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    if store.live.open_session(mut s)? is .Some(o) { o.points } else { -1 }
+}
+
+// What the open session has earned in memory, in thousandths.
+priv fn milli_of(s: store.Store) -> i64 { if s.memory.credit is .Some(c) { c.milli } else { -1 } }
+
+// A day's row as words, which a test reads at a glance.
+priv fn day(mut s: store.Store, date: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(d) = store.days.day_row(mut s, date)? else { return "none" }
+    "${d.focused_s} of ${d.goal_s}${if d.streak_day { " streak" } else { "" }}${if d.freeze_used { " freeze" } else { "" }}"
+}
+
+// A session's row as words: how it ended, and the minute after `from` at which it did.
+priv fn row_words(mut s: store.Store, id: str, from: i64) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT status, ended_at, points, longest_run_s FROM sessions WHERE id = ?1", [store.text(id)])?
+    if rows.is_empty() { return "none" }
+    "${rows.text(0, 0)?} ${(rows.int(0, 1)? - from) / MIN_MS} points ${rows.int(0, 2)?} run ${rows.int(0, 3)?}"
+}
+
+// What the store told since this was last asked, in order.
+priv fn news(mut s: store.Store) -> str {
+    let out = ""
+    for e in store.take_events(mut s) {
+        let word: str = match e {
+            .Tick(t) => "tick+${t.points_delta}",
+            .Goal(g) => "goal ${g.date}",
+            .Planted(_) => "planted",
+            .Lockin(l) => if l.show { "overlay up" } else { "overlay down" },
+            .Inbox(i) => "inbox ${i.count}",
+            .Changed => "changed",
+            .Edited => "edited",
+            _ => "other",
+        }
+        out = if out == "" { word } else { "${out}, ${word}" }
+    }
+    out
+}
+
+priv fn is_id(id: str) -> bool {
+    let bytes: [u8] = id
+    bytes.len() == 36 && bytes[14] == '7'
+}
+
+// ---- the ten minutes ----
+
+test "nothing is credited before ten minutes, then all at once, then a minute at a time" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = start_session(mut s, econ, T0)?
+        for m: i64 in 1..=9 {
+            let t = add_focus(mut s, MIN, T0 + m * MIN_MS)?
+            assert t.points_delta == 0 && t.focused_s == m * MIN
+        }
+        assert total(mut s)? == 0
+        let t = add_focus(mut s, MIN, T0 + 600000)?
+        assert t == (rules.Tick { subject_id: econ.clone(), points_delta: 10, total_points: 10, focused_s: 600 })
+        let t = add_focus(mut s, MIN, T0 + 660000)?
+        assert t.points_delta == 1 && t.total_points == 11
+        // A short tick earns nothing until the minute is whole.
+        assert add_focus(mut s, 30, T0 + 690000)?.points_delta == 0
+        assert add_focus(mut s, 30, T0 + 720000)?.points_delta == 1
+        assert points_of(mut s, econ)? == 12
+        let done = stop_session(mut s, 0, T0 + 720000)?
+        assert done.stopped.counted && done.stopped.session.points == 12
+    }
+}
+
+test "a short session is discarded and counts nothing" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let done = study(mut s, econ, 9, T0)?
+        assert !done.counted && done.session.focused_s == 9 * MIN && done.planted is .None
+        assert row_words(mut s, done.session.id, T0)? == "discarded 9 points 0 run 540"
+        assert points_of(mut s, econ)? == 0
+        let done = study(mut s, econ, 10, T0 + DAY_MS)?
+        assert done.counted && points_of(mut s, econ)? == 10
+    }
+}
+
+test "Stop adds the time since the last tick" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = start_session(mut s, econ, T0)?
+        let _ = add_focus(mut s, 9 * MIN, T0 + 540000)?
+        let done = stop_session(mut s, 75, T0 + 615000)?
+        assert done.stopped.session.focused_s == 615 && done.stopped.counted
+        assert done.tick.points_delta == 10 && done.tick.total_points == 10
+        assert store.live.open_session(mut s)? is .None
+        assert stop_words(mut s, T0) == store.NO_SESSION
+        assert tick_words(mut s, T0) == store.NO_SESSION
+        assert s.memory.live is .None && s.memory.credit is .None
+    }
+}
+
+// ---- start ----
+
+test "one session is open at a time" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = add(mut s, "A")?
+        let b = add(mut s, "B")?
+        let started = start_session(mut s, a, T0)?
+        assert start_words(mut s, b, T0) == store.ALREADY_RUNNING
+        assert start_words(mut s, a, T0) == store.ALREADY_RUNNING
+        // Even a subject that is gone hears of the session first.
+        assert start_words(mut s, "nope", T0) == store.ALREADY_RUNNING
+        let .Some(open) = store.live.open_session(mut s)? else { fail store.refused("no open session") }
+        assert open.id == started.id
+        let _ = stop_session(mut s, 0, T0)?
+        assert start_words(mut s, b, T0) == ""
+    }
+}
+
+test "a second open session is refused as one that is running, whoever opened the first" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = add(mut s, "A")?
+        let _ = start_session(mut s, a, T0)?
+        let words = ""
+        insert_open_tx(mut s, "b", a, T0) catch { rules.names.Refused { message } => { words = message.clone() } }
+        assert words == store.ALREADY_RUNNING
+    }
+}
+
+test "archived and deleted subjects cannot start" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = add(mut s, "A")?
+        store.subjects.archive_subject(mut s, a, true, T0)?
+        assert start_words(mut s, a, T0) == "That subject is archived."
+        store.subjects.archive_subject(mut s, a, false, T0)?
+        assert start_words(mut s, a, T0) == ""
+        let _ = stop_session(mut s, 0, T0)?
+        let b = add(mut s, "B")?
+        store.subjects.delete_subject(mut s, b, T0)?
+        assert start_words(mut s, b, T0) == store.GONE_SUBJECT
+        assert start_words(mut s, "nope", T0) == store.GONE_SUBJECT
+        assert s.number("SELECT COUNT(*) FROM sessions", [])? == 1
+    }
+}
+
+test "the total never drops" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = add(mut s, "A")?
+        let b = add(mut s, "B")?
+        // 30 minutes: 25 plain and 5 with the run bonus, 31.25 points, so 31.
+        let _ = study(mut s, a, 30, T0)?
+        let _ = study(mut s, b, 20, T0 + DAY_MS)?
+        assert total(mut s)? == 51
+        store.subjects.archive_subject(mut s, a, true, T0)?
+        assert total(mut s)? == 51
+        store.subjects.delete_subject(mut s, a, T0)?
+        assert total(mut s)? == 51
+        assert store.subjects.list_trash(mut s, T0)?.subjects[0].row.points == 31
+        store.subjects.delete_subject(mut s, b, T0)?
+        assert store.read.get_garden(mut s, .None, T0)?.total_points == 51
+        store.subjects.restore(mut s, .Subjects, a, T0)?
+        assert total(mut s)? == 51
+    }
+}
+
+// ---- a launch ----
+
+// The app's first day with a garden in a file: it quits after 12 minutes without a Stop. Gives the session and its subject.
+priv fn crash(path: str) -> (str, str) needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = store.schema.open(path, base.zone.Zone.utc(), T0)?
+    defer store.Store.close(move s)
+    let econ = add(mut s, "Econ")?
+    let session = start_session(mut s, econ, T0)?.id.clone()
+    let _ = ticks(mut s, T0, 1, 12)?
+    (session, econ)
+}
+
+test "a launch closes an open session with its points" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("sessions")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("garden.db")?
+        let (session, econ) = crash(path)?
+        let s = store.schema.open(path, base.zone.Zone.utc(), T0 + HOUR_MS)?
+        defer store.Store.close(move s)
+        assert close_open_sessions(mut s, T0 + HOUR_MS)? == 1
+        assert store.live.open_session(mut s)? is .None
+        assert row_words(mut s, session, T0)? == "planted 12 points 12 run 720"
+        let g = store.read.get_garden(mut s, .None, T0 + HOUR_MS)?
+        assert g.total_points == 12 && g.subjects[0].points == 12 && g.subjects[0].id == econ
+        assert close_open_sessions(mut s, T0)? == 0
+        // An unfinished short one is discarded, and a new session can start.
+        let _ = start_session(mut s, econ, T0 + 4000000)?
+        let _ = add_focus(mut s, 5 * MIN, T0 + 4300000)?
+        assert close_open_sessions(mut s, T0 + 5000000)? == 1
+        assert s.number("SELECT COUNT(*) FROM sessions WHERE status = 'discarded'", [])? == 1
+        assert start_words(mut s, econ, T0 + 5000000) == ""
+    }
+}
+
+// ---- days and goals ----
+
+test "a day counts only counted sessions" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = study(mut s, econ, 9, T0)?
+        assert day(mut s, "2027-01-15")? == "none"
+        assert store.days.today(mut s, T0 + 600000)? == (rules.Today { date: "2027-01-15", focused_s: 0, goal_s: 7200, streak_day: false })
+        // An open session adds nothing before its 10th minute, then all its seconds at once, then each tick's.
+        let start = T0 + HOUR_MS
+        let _ = start_session(mut s, econ, start)?
+        let _ = add_focus(mut s, 300, start + 300000)?
+        assert day(mut s, "2027-01-15")? == "none"
+        let _ = add_focus(mut s, 330, start + 630000)?
+        assert day(mut s, "2027-01-15")? == "630 of 7200"
+        let _ = add_focus(mut s, 30, start + 660000)?
+        let done = stop_session(mut s, 45, start + 705000)?
+        assert done.stopped.session.focused_s == 705 && done.stopped.session.points == 11
+        assert day(mut s, "2027-01-15")? == "705 of 7200"
+        assert store.days.today(mut s, start + 705000)?.focused_s == 705
+    }
+}
+
+test "the run bonus and the goal bonus in a session" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        set(mut s, "goal.5", "30")?
+        let _ = start_session(mut s, econ, T0)?
+        assert ticks(mut s, T0, 1, 29)?.is_empty()
+        assert tick(mut s, MIN, T0 + 30 * MIN_MS)?.goal == .Some(rules.Goal { date: "2027-01-15", focused_s: 1800, goal_s: 1800 })
+        assert ticks(mut s, T0, 31, 40)?.is_empty()
+        // 25 plain, 26 to 30 with the run's bonus (1250), 31 to 40 with both (1375): 45 points.
+        let done = stop_session(mut s, 0, T0 + 40 * MIN_MS)?
+        assert done.stopped.session.points == 45 && done.tick.total_points == 45 && done.goal is .None
+        assert points_of(mut s, econ)? == 45
+        assert day(mut s, "2027-01-15")? == "2400 of 1800 streak"
+    }
+}
+
+test "the ten minutes credited at once are weighed one by one" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        set(mut s, "goal.5", "20")?
+        let _ = study(mut s, econ, 15, T0)?
+        assert day(mut s, "2027-01-15")? == "900 of 1200"
+        // Minutes 1 to 5 come before the goal (15 + 5 = 20 minutes) and 6 to 10 after it: 10.5 points, so 10.
+        let start = T0 + HOUR_MS
+        let _ = start_session(mut s, econ, start)?
+        assert ticks(mut s, start, 1, 10)? == [10i64]
+        assert open_points(mut s)? == 10
+        // Then 1100 a minute: 11.6, 12.7, 13.8, 14.9, 16.0.
+        let points: Vec<i64> = []
+        for m: i64 in 11..=15 {
+            let _ = add_focus(mut s, MIN, start + m * MIN_MS)?
+            points.push(open_points(mut s)?)
+        }
+        assert points == [11i64, 12, 13, 14, 16]
+        assert total(mut s)? == 15 + 16
+    }
+}
+
+test "a session across local midnight" {
+    provide { std.sys.Host } {
+        // India: Friday 2027-01-15 ends at 18:30 UTC.
+        let s = garden_in(base.zone.Zone.fixed(330 * 60))?
+        defer store.Store.close(move s)
+        let midnight = T0 + 37800000
+        assert s.zone.day(midnight - 1) == "2027-01-15" && s.zone.day(midnight) == "2027-01-16"
+        let econ = add(mut s, "Econ")?
+        let math = add(mut s, "Math")?
+        set(mut s, "goal.5", "20")?
+        set(mut s, "goal.6", "10")?
+        let _ = study(mut s, math, 15, midnight - HOUR_MS)?
+        // Econ from 23:45 to 00:15. Minute 15 lands at 00:00, on Saturday.
+        let start = midnight - 15 * MIN_MS
+        let _ = start_session(mut s, econ, start)?
+        let _ = news(mut s)
+        assert ticks(mut s, start, 1, 30)? == [10i64, 24]
+        let told = news(mut s)
+        assert told.contains("tick+10, goal 2027-01-15,") && told.contains("goal 2027-01-16")
+        assert day(mut s, "2027-01-15")? == "1740 of 1200 streak"
+        assert day(mut s, "2027-01-16")? == "960 of 600 streak"
+        // Friday: 5 x 1000 + 9 x 1100. Saturday: 15 to 24 plain, 25 with the goal's bonus, 26 to 30 with both. 32875 in all.
+        assert milli_of(s) == 32875
+        let done = stop_session(mut s, 0, start + 30 * MIN_MS)?
+        assert done.stopped.session.points == 32
+        // The week puts each minute on the day of the tick that counted it, as the days do.
+        let g = store.read.get_garden(mut s, .None, start + 30 * MIN_MS)?
+        assert g.subjects[0].id == econ && g.subjects[0].week == [16, 14, 0, 0, 0, 0, 0] && g.subjects[0].minutes7d == 30
+        assert g.subjects[1].week == [0, 15, 0, 0, 0, 0, 0]
+        assert g.today == (rules.Today { date: "2027-01-16", focused_s: 960, goal_s: 600, streak_day: true })
+        assert g.streak.current == 2 && g.streak.best == 2
+    }
+}
+
+// Studies from a quarter of an hour before `midnight` to one after it, and says what fell on each of the two dates.
+priv fn over_midnight(mut s: store.Store, subject: str, midnight: i64, before: str, after: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let _ = study(mut s, subject, 30, midnight - 15 * MIN_MS)?
+    "${day(mut s, before)?}, ${day(mut s, after)?}"
+}
+
+test "a day is 23 hours when the clocks go on and 25 when they go back" {
+    provide { std.sys.Host } {
+        let s = garden_in(new_york())?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        // The Sunday starts at 05:00 UTC and ends at 04:00 UTC, 23 hours later.
+        let sunday = SPRING - 2 * HOUR_MS
+        assert over_midnight(mut s, econ, sunday, "2027-03-13", "2027-03-14")? == "840 of 3600, 960 of 3600"
+        assert over_midnight(mut s, econ, sunday + 23 * HOUR_MS, "2027-03-14", "2027-03-15")? == "1800 of 3600, 960 of 7200"
+        // The hour that is skipped costs a session nothing.
+        let done = study(mut s, econ, 60, SPRING - 30 * MIN_MS)?
+        assert done.session.focused_s == 3600 && day(mut s, "2027-03-14")? == "5400 of 3600 streak"
+        let sunday = AUTUMN - 2 * HOUR_MS
+        assert over_midnight(mut s, econ, sunday, "2027-11-06", "2027-11-07")? == "840 of 3600, 960 of 3600"
+        // The hour that comes twice counts twice.
+        let done = study(mut s, econ, 120, AUTUMN - HOUR_MS)?
+        assert done.session.focused_s == 7200 && day(mut s, "2027-11-07")? == "8160 of 3600 streak"
+        assert over_midnight(mut s, econ, sunday + 25 * HOUR_MS, "2027-11-07", "2027-11-08")? == "9000 of 3600 streak, 960 of 7200"
+    }
+}
+
+test "a streak goes on over a change of the clocks" {
+    provide { std.sys.Host } {
+        let s = garden_in(new_york())?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        for d: i64 in 1..=7 { set(mut s, "goal.${d}", "10")? }
+        // At 23:30 on the Saturday, the Sunday and the Monday of both changes.
+        for change: i64 in [SPRING, AUTUMN] {
+            let sunday = s.zone.day_start(s.zone.day(change))
+            for d: i64 in [-1i64, 0, 1] {
+                let midnight = s.zone.day_start(base.zone.add_days(s.zone.day(sunday), d + 1))
+                let _ = study(mut s, econ, 10, midnight - 30 * MIN_MS)?
+            }
+            let monday = base.zone.add_days(s.zone.day(sunday), 1)
+            let streak = store.read.get_garden(mut s, .None, s.zone.day_start(monday) + 23 * HOUR_MS + 50 * MIN_MS)?.streak
+            assert streak.current == 3 && streak.best == 3 && streak.freeze_left == 1
+        }
+    }
+}
+
+test "a change of zone in a session puts its next minutes on the date of the new place" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = start_session(mut s, econ, T0)?
+        let _ = ticks(mut s, T0, 1, 12)?
+        // 17 hours east of UTC it is already Saturday.
+        s.set_zone(base.zone.Zone.fixed(17 * 3600))
+        let _ = ticks(mut s, T0, 13, 20)?
+        let done = stop_session(mut s, 0, T0 + 20 * MIN_MS)?
+        assert done.stopped.session.points == 20
+        assert day(mut s, "2027-01-15")? == "720 of 7200" && day(mut s, "2027-01-16")? == "480 of 3600"
+    }
+}
+
+test "a goal change is for today and later days, never the past" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        set(mut s, "goal.6", "0")?
+        let _ = study(mut s, econ, 30, T0 - DAY_MS)?
+        let _ = study(mut s, econ, 30, T0)?
+        // Lowering today's goal below today's time makes a streak day, and tells of no goal.
+        let _ = news(mut s)
+        store.settings.set_setting(mut s, "goal.5", "30", T0 + HOUR_MS)?
+        assert !news(mut s).contains("goal")
+        assert day(mut s, "2027-01-15")? == "1800 of 1800 streak"
+        store.settings.set_setting(mut s, "goal.4", "10", T0 + HOUR_MS)?
+        assert day(mut s, "2027-01-14")? == "1800 of 7200"
+        // A rest day is never a streak day, and gives no bonus.
+        store.settings.set_setting(mut s, "goal.5", "0", T0 + HOUR_MS)?
+        assert day(mut s, "2027-01-15")? == "1800 of 0"
+        assert study(mut s, econ, 20, T0 + 2 * HOUR_MS)?.session.points == 20
+        assert day(mut s, "2027-01-15")? == "3000 of 0"
+        let g = store.read.get_garden(mut s, .None, T0 + 3 * HOUR_MS)?
+        assert g.today.goal_s == 0 && !g.today.streak_day
+        // A new day takes the goal as it is set then.
+        set(mut s, "goal.6", "15")?
+        let _ = study(mut s, econ, 15, T0 + DAY_MS)?
+        assert day(mut s, "2027-01-16")? == "900 of 900 streak"
+    }
+}
+
+test "the goal is told of once a date, by a tick or by Stop" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        set(mut s, "goal.5", "10")?
+        set(mut s, "goal.6", "10")?
+        // Stop's own last minute reaches the goal.
+        let _ = start_session(mut s, econ, T0)?
+        assert ticks(mut s, T0, 1, 9)?.is_empty()
+        let _ = news(mut s)
+        let done = stop_session(mut s, MIN, T0 + 600000)?
+        assert done.goal == .Some(rules.Goal { date: "2027-01-15", focused_s: 600, goal_s: 600 })
+        assert news(mut s) == "tick+10, goal 2027-01-15, planted, changed"
+        // Already a streak day: nothing more today.
+        let start = T0 + HOUR_MS
+        let _ = start_session(mut s, econ, start)?
+        assert ticks(mut s, start, 1, 12)?.is_empty()
+        assert stop_session(mut s, 0, start + 12 * MIN_MS)?.goal is .None
+        // Raising the goal undoes the streak day. Reaching it again tells of nothing a second time.
+        store.settings.set_setting(mut s, "goal.5", "60", start)?
+        assert day(mut s, "2027-01-15")? == "1320 of 3600"
+        let start = T0 + 2 * HOUR_MS
+        let _ = start_session(mut s, econ, start)?
+        assert ticks(mut s, start, 1, 40)?.is_empty()
+        let _ = stop_session(mut s, 0, start + 40 * MIN_MS)?
+        assert day(mut s, "2027-01-15")? == "3720 of 3600 streak"
+        // The next date has its own.
+        let start = T0 + DAY_MS
+        let _ = start_session(mut s, econ, start)?
+        assert ticks(mut s, start, 1, 12)? == [10i64]
+        assert s.number("SELECT COUNT(*) FROM events WHERE type = 'goal'", [])? == 2
+    }
+}
+
+test "a lowered goal tells of nothing and a later reach tells once" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = study(mut s, econ, 20, T0)?
+        store.settings.set_setting(mut s, "goal.5", "15", T0 + HOUR_MS)?
+        assert day(mut s, "2027-01-15")? == "1200 of 900 streak"
+        store.settings.set_setting(mut s, "goal.5", "25", T0 + HOUR_MS)?
+        let start = T0 + 2 * HOUR_MS
+        let _ = start_session(mut s, econ, start)?
+        assert ticks(mut s, start, 1, 10)? == [10i64]
+    }
+}
+
+test "the week follows the ticks after a capped gap" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        set(mut s, "goal.2", "30")?
+        // Monday 22:00 to 22:20, then the machine sleeps. The first tick on Tuesday counts the capped two minutes.
+        let start = MON4 + 22 * HOUR_MS
+        let _ = start_session(mut s, econ, start)?
+        let _ = ticks(mut s, start, 1, 20)?
+        let tue = MON4 + DAY_MS + 8 * HOUR_MS
+        let _ = tick(mut s, 120, tue)?
+        let _ = ticks(mut s, tue, 1, 20)?
+        let end = tue + 20 * MIN_MS
+        assert stop_session(mut s, 0, end)?.stopped.session.focused_s == 2520
+        assert day(mut s, "2027-01-04")? == "1200 of 7200" && day(mut s, "2027-01-05")? == "1320 of 1800"
+        let g = store.read.get_garden(mut s, .None, end)?
+        assert g.today.focused_s == 1320 && g.subjects[0].week == [22, 20, 0, 0, 0, 0, 0] && g.subjects[0].minutes7d == 42
+        // Six days later the Monday has left the week.
+        assert store.rows.subject(mut s, econ, end + 6 * DAY_MS)?.week == [0, 0, 0, 0, 0, 0, 22]
+        // Merged into another subject, the days go with the sessions.
+        let math = add(mut s, "Math")?
+        let _ = store.subjects.merge_subjects(mut s, econ, math, end)?
+        let week = store.rows.subject(mut s, math, end)?.week
+        assert week[0] == 22 && week[1] == 20
+    }
+}
+
+test "a session from before days were kept is laid on its span" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        // 30 minutes from Thursday 23:45.
+        let start = T0 - 8 * HOUR_MS - 15 * MIN_MS
+        s.run(
+            "INSERT INTO sessions (id, subject_id, source, started_at, ended_at, focused_s, points, status, updated_at, device_id)
+             VALUES ('old', ?1, 'manual', ?2, ?3, 1800, 30, 'planted', ?2, 'old')",
+            [store.text(econ), store.int(start), store.int(start + 1800000)],
+        )?
+        assert store.rows.subject(mut s, econ, T0)?.week == [15, 15, 0, 0, 0, 0, 0]
+        // A session with days of its own reads them, and the two add up.
+        let _ = study(mut s, econ, 12, T0)?
+        let sub = store.rows.subject(mut s, econ, T0 + 12 * MIN_MS)?
+        assert sub.week[0] == 27 && sub.week[1] == 15 && sub.minutes7d == 42
+    }
+}
+
+// Ten minutes at 10:00 on each of these days after Monday 2027-01-04.
+priv fn study_days(mut s: store.Store, subject: str, days: [i64]) needs { std.sys.Fs } fails { rules.names.Refused } {
+    for d in days { let _ = study(mut s, subject, 10, MON4 + d * DAY_MS + 10 * HOUR_MS)? }
+}
+
+test "a goal change never rewrites a past day" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        for d: i64 in 1..=6 { store.settings.set_setting(mut s, "goal.${d}", "10", MON4)? }
+        store.settings.set_setting(mut s, "goal.7", "0", MON4)?
+        // Monday to Saturday, then Monday to Friday. Sunday is a rest day, and Saturday 16 is missed.
+        study_days(mut s, econ, [0i64, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11])?
+        let mon18 = MON4 + 14 * DAY_MS + 9 * HOUR_MS
+        let g = store.read.get_garden(mut s, .None, mon18)?
+        assert g.streak.current == 11 && g.streak.best == 11
+        assert s.number("SELECT COUNT(*) FROM daily WHERE freeze_used = 1", [])? == 1
+        assert day(mut s, "2027-01-16")? == "0 of 600 freeze"
+        // Every past day from the first counted one has a row, with the goal it had.
+        assert day(mut s, "2027-01-10")? == "0 of 0" && day(mut s, "2027-01-17")? == "0 of 0"
+        // Sundays now have a goal. The past ones keep theirs, so nothing changes.
+        store.settings.set_setting(mut s, "goal.7", "60", mon18)?
+        let again = store.read.get_garden(mut s, .None, mon18)?
+        assert again.streak == g.streak && again.goals[6] == 60
+        assert day(mut s, "2027-01-10")? == "0 of 0"
+    }
+}
+
+test "a goal change pins the days that passed first" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        for d: i64 in 1..=6 { store.settings.set_setting(mut s, "goal.${d}", "10", MON4)? }
+        store.settings.set_setting(mut s, "goal.7", "0", MON4)?
+        // The week's freeze is used on Wednesday 6, and Saturday 9 is met.
+        study_days(mut s, econ, [0i64, 1, 3, 4, 5])?
+        assert day(mut s, "2027-01-06")? == "0 of 600 freeze"
+        let mon11 = MON4 + 7 * DAY_MS + 9 * HOUR_MS
+        assert day(mut s, "2027-01-10")? == "none"
+        store.settings.set_setting(mut s, "goal.7", "30", mon11)?
+        assert day(mut s, "2027-01-10")? == "0 of 0"
+        let g = store.read.get_garden(mut s, .None, mon11)?
+        assert g.streak.current == 5 && g.streak.best == 5
+    }
+}
+
+test "the streak with freezes" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        for d: i64 in 1..=7 { set(mut s, "goal.${d}", "10")? }
+        // Monday 11 and Tuesday 12 met, Wednesday 13 missed, Thursday 14 met. Today is Friday.
+        for back: i64 in [4i64, 3, 1] { let _ = study(mut s, econ, 10, T0 - back * DAY_MS)? }
+        let g = store.read.get_garden(mut s, .None, T0)?
+        assert g.streak == (rules.Streak { current: 3, best: 3, freeze_left: 0 })
+        assert day(mut s, "2027-01-13")? == "0 of 600 freeze"
+        assert store.read.get_garden(mut s, .None, T0)?.streak == g.streak
+        let _ = study(mut s, econ, 10, T0)?
+        assert store.read.get_garden(mut s, .None, T0)?.streak.current == 4
+        // Saturday 16 and Sunday 17 missed: the week's freeze is used, so the streak breaks.
+        let _ = study(mut s, econ, 10, T0 + 3 * DAY_MS)?
+        assert store.read.get_garden(mut s, .None, T0 + 3 * DAY_MS)?.streak == (rules.Streak { current: 1, best: 4, freeze_left: 1 })
+        // Tuesday 19 missed. The first tick on Wednesday works out the freeze before the garden is read.
+        let wed = T0 + 5 * DAY_MS
+        let _ = start_session(mut s, econ, wed)?
+        let _ = add_focus(mut s, MIN, wed + MIN_MS)?
+        assert day(mut s, "2027-01-19")? == "0 of 600 freeze"
+        assert day(mut s, "2027-01-16")? == "0 of 600"
+        let _ = stop_session(mut s, 0, wed + MIN_MS)?
+        assert store.read.get_garden(mut s, .None, wed + MIN_MS)?.streak == (rules.Streak { current: 1, best: 4, freeze_left: 0 })
+    }
+}
+
+// ---- runs and memory ----
+
+test "closing a session writes its run" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let planted = study(mut s, econ, 12, T0)?.session.id.clone()
+        let discarded = study(mut s, econ, 5, T0 + HOUR_MS)?.session.id.clone()
+        let left = start_session(mut s, econ, T0 + 2 * HOUR_MS)?.id.clone()
+        let _ = add_focus(mut s, 3 * MIN, T0 + 2 * HOUR_MS + 180000)?
+        assert close_open_sessions(mut s, T0 + 9000000)? == 1
+        let rows = s.rows("SELECT session_id, started_at, ended_at, ended_by, id FROM runs ORDER BY started_at", [])?
+        let out: Vec<str> = []
+        for i in 0..rows.len() {
+            assert is_id(rows.text(i, 4)?)
+            out.push("${rows.text(i, 0)?} ${rows.int(i, 1)? - T0} ${rows.int(i, 2)? - T0} ${rows.text(i, 3)?}")
+        }
+        assert out == ["${planted} 0 720000 stop", "${discarded} 3600000 3900000 stop", "${left} 7200000 7380000 restart"]
+        assert row_words(mut s, planted, T0)? == "planted 12 points 12 run 720"
+        assert row_words(mut s, discarded, T0)? == "discarded 65 points 0 run 300"
+        assert row_words(mut s, left, T0)? == "discarded 123 points 0 run 180"
+    }
+}
+
+test "without its memory a session carries on from its points" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = start_session(mut s, econ, T0)?
+        let _ = ticks(mut s, T0, 1, 26)?
+        assert open_points(mut s)? == 26 && milli_of(s) == 26250
+        // The quarter point is lost with the memory. The rest carries on.
+        s.memory.credit = .None
+        let _ = ticks(mut s, T0, 27, 29)?
+        assert milli_of(s) == 29750 && open_points(mut s)? == 29
+        // Without the run's memory too it is picked up from the row, and Stop still closes it.
+        s.memory.live = .None
+        let done = stop_session(mut s, MIN, T0 + 30 * MIN_MS)?
+        assert done.stopped.counted && done.stopped.session.focused_s == 1800
+    }
+}
+
+test "rows carry an id that sorts by time and this install's device id" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = study(mut s, econ, 10, T0)?
+        for table: str in ["sessions", "tree", "session_days", "plants", "unlocks"] {
+            let rows = s.rows("SELECT id, device_id FROM ${table} LIMIT 1", [])?
+            assert is_id(rows.text(0, 0)?) && rows.text(0, 1)? == s.device_id
+        }
+        let done = study(mut s, econ, 10, T0 + HOUR_MS)?
+        assert is_id(done.session.id)
+    }
+}
+
+// ---- plants and unlocks ----
+
+// The first `count` ids `<prefix>-<n>` whose own roll for a run of `run_s` has this rarity and, unless it is empty, this species.
+priv fn ids_that_roll(prefix: str, run_s: i64, count: u64, rarity: rules.Rarity, species: str) -> Vec<str> {
+    let c = rules.plants.species_catalog()
+    let out: Vec<str> = []
+    let n: i64 = 0
+    while out.len() < count && n < 1000000 {
+        let id = "${prefix}-${n}"
+        let got = rules.plants.roll(c, id, run_s, 0, rules.plants.Luck.none())
+        if got.rarity == rarity && (species == "" || got.species == species) { out.push(id) }
+        n = n + 1
+    }
+    out
+}
+
+// A session's own roll as words, with no visitor and no epic yet that week.
+priv fn roll_words(id: str, run_s: i64) -> str {
+    let got = rules.plants.roll(rules.plants.species_catalog(), id, run_s, 0, rules.plants.Luck.none())
+    "${got.rarity.word()} ${got.species}"
+}
+
+// Opens a manual session with a chosen id, as Start does.
+priv fn open_as(mut s: store.Store, subject: str, id: str, start: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    insert_open_tx(mut s, id, subject, start)?
+}
+
+// A session with a chosen id: so many minutes ticked one at a time, then stopped. Gives its plant.
+priv fn study_as(mut s: store.Store, subject: str, id: str, minutes: i64, start: i64) -> Option<rules.Planted> needs { std.sys.Fs } fails { rules.names.Refused } {
+    open_as(mut s, subject, id, start)?
+    let _ = ticks(mut s, start, 1, minutes)?
+    stop_session(mut s, 0, start + minutes * MIN_MS)?.stopped.planted.clone()
+}
+
+// The same as words: "common daisy new", "rare frost-iris".
+priv fn plant_words(mut s: store.Store, subject: str, id: str, minutes: i64, start: i64) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(p) = study_as(mut s, subject, id, minutes, start)? else { return "nothing" }
+    "${p.rarity.word()} ${p.species}${if p.is_new { " new" } else { "" }}"
+}
+
+// A session that a garden from before plants closed as planted, with no plant.
+priv fn old_planted(mut s: store.Store, subject: str, id: str, ended_at: i64, run_s: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.run(
+        "INSERT INTO sessions (id, subject_id, source, started_at, ended_at, focused_s, longest_run_s, points, status, updated_at, device_id)
+         VALUES (?1, ?2, 'manual', ?3, ?4, ?5, ?5, ?6, 'planted', ?4, 'old')",
+        [store.text(id), store.text(subject), store.int(ended_at - run_s * 1000), store.int(ended_at), store.int(run_s), store.int(run_s / 60)],
+    )?
+}
+
+// A past day's row.
+priv fn past_day(mut s: store.Store, date: str, focused_s: i64, goal_s: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.run(
+        "INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at) VALUES (?1, ?2, ?3, ?4, 0, 0)",
+        [store.text(date), store.int(focused_s), store.int(goal_s), store.flag(rules.streak.is_streak_day(focused_s, goal_s))],
+    )?
+}
+
+// Thirty streak days before today, each of so many counted hours.
+priv fn thirty_days(mut s: store.Store, hours: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    for back: i64 in 1..=30 { past_day(mut s, base.zone.add_days("2027-01-15", -back), hours * 3600, 3600)? }
+}
+
+priv fn soft_delete(mut s: store.Store, slot: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.run("UPDATE plants SET deleted_at = 1 WHERE slot = ?1", [store.int(slot)])?
+}
+
+// Every plant row by slot, deleted ones too: "first common daisy 0 @30", with the minute after T0 it was planted.
+priv fn plant_rows(mut s: store.Store) -> Vec<str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT session_id, rarity, species, slot, planted_at, deleted_at FROM plants ORDER BY slot", [])?
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        let gone = if rows.opt_int(i, 5)? is .Some(_) { " gone" } else { "" }
+        out.push("${rows.text(i, 0)?} ${rows.text(i, 1)?} ${rows.text(i, 2)?} ${rows.int(i, 3)?} @${(rows.int(i, 4)? - T0) / MIN_MS}${gone}")
+    }
+    out
+}
+
+priv fn rarities(mut s: store.Store) -> Vec<str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT rarity FROM plants ORDER BY slot", [])?
+    let out: Vec<str> = []
+    for i in 0..rows.len() { out.push(rows.text(i, 0)?) }
+    out
+}
+
+// The unlocks of a kind in the order they came: "snail@10 bench@11", with the minute after T0.
+priv fn unlocked(mut s: store.Store, kind: rules.UnlockKind) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let out = ""
+    for u in store.rows.unlocks(mut s)? {
+        if u.kind == kind { out = "${out}${if out == "" { "" } else { " " }}${u.ref_id}@${(u.at - T0) / MIN_MS}" }
+    }
+    out
+}
+
+// What the animals, or the decorations, that so many hours have earned read as when all came at the minute `at`.
+priv fn all_of(ids: [str], at: i64) -> str {
+    let sorted: Vec<str> = []
+    for id in ids { sorted.push(id.clone()) }
+    sorted.sort()
+    let out = ""
+    for id in sorted { out = "${out}${if out == "" { "" } else { " " }}${id}@${at}" }
+    out
+}
+
+priv fn refuses(mut s: store.Store, sql: str) -> bool needs { std.sys.Fs } {
+    s.run(sql, []) catch { rules.names.Refused { .. } => { return true } }
+    false
+}
+
+test "the schema holds one plant a session and one unlock each" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let .Some(p) = study_as(mut s, econ, "only", 10, T0)? else { fail store.refused("nothing planted") }
+        assert refuses(mut s, "INSERT INTO plants (id, session_id, species, rarity, slot, planted_at, updated_at, device_id) VALUES ('x', 'only', 'daisy', 'common', 9, 0, 0, 'd')")
+        assert refuses(mut s, "INSERT INTO unlocks (id, kind, ref, at, device_id) VALUES ('y', 'species', '${p.species}', 0, 'd')")
+    }
+}
+
+test "Stop plants the roll and reports it" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        open_as(mut s, econ, "first", T0)?
+        let _ = ticks(mut s, T0, 1, 30)?
+        let _ = news(mut s)
+        let at = T0 + 30 * MIN_MS
+        let done = stop_session(mut s, 0, at)?
+        let .Some(p) = done.stopped.planted else { fail store.refused("nothing planted") }
+        let roll = rules.plants.roll(rules.plants.species_catalog(), "first", 30 * MIN, 0, rules.plants.Luck.none())
+        assert p == (rules.Planted {
+            id: p.id.clone(), session_id: "first", species: roll.species.clone(), rarity: roll.rarity, slot: 0, planted_at: at, is_new: true, luck: 1,
+        })
+        // The event carries the same plant.
+        let told = false
+        for e in store.take_events(mut s) { if e is .Planted(t) { told = t == p } }
+        assert told
+        assert unlocked(mut s, .Species)? == "${roll.species}@30"
+        let g = store.read.get_garden(mut s, .None, T0 + 31 * MIN_MS)?
+        assert g.plants == [rules.Plant { id: p.id.clone(), session_id: "first", species: roll.species.clone(), rarity: roll.rarity, slot: 0, planted_at: at }]
+        assert g.unlocks == [rules.Unlock { kind: .Species, ref_id: roll.species.clone(), at }] && g.animals_max == 3
+        assert row_words(mut s, "first", T0)? == "planted 30 points 31 run 1800"
+    }
+}
+
+test "under ten minutes plants nothing" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        assert study_as(mut s, econ, "short", 9, T0)? is .None
+        // Nor does one the launch closes short.
+        open_as(mut s, econ, "short-open", T0 + HOUR_MS)?
+        let _ = tick(mut s, 9 * MIN, T0 + HOUR_MS + 9 * MIN_MS)?
+        assert close_open_sessions(mut s, T0 + 2 * HOUR_MS)? == 1
+        assert plant_rows(mut s)?.is_empty() && store.rows.unlocks(mut s)?.is_empty()
+        // Ten minutes exactly plants.
+        let .Some(p) = study_as(mut s, econ, "ten", 10, T0 + 3 * HOUR_MS)? else { fail store.refused("nothing planted") }
+        assert p.slot == 0
+    }
+}
+
+test "the launch close plants and tells of nothing" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        open_as(mut s, econ, "left-open", T0)?
+        let _ = ticks(mut s, T0, 1, 12)?
+        let _ = news(mut s)
+        // The app quits here. The next launch closes the session where its credited time ended.
+        assert close_open_sessions(mut s, T0 + 5 * HOUR_MS)? == 1
+        assert news(mut s) == ""
+        assert plant_rows(mut s)? == ["left-open ${roll_words("left-open", 12 * MIN)} 0 @12"]
+        assert unlocked(mut s, .Species)?.ends_with("@12")
+    }
+}
+
+test "a slot is never used again" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let n: i64 = 0
+        for id: str in ["a", "b", "c", "d"] {
+            if n == 3 { soft_delete(mut s, 1)? }
+            let .Some(p) = study_as(mut s, econ, id, 10, T0 + n * HOUR_MS)? else { fail store.refused("nothing planted") }
+            assert p.slot == n
+            n = n + 1
+        }
+        // The garden shows its live plants in slot order.
+        let shown: Vec<str> = []
+        for p in store.read.get_garden(mut s, .None, T0 + 4 * HOUR_MS)?.plants { shown.push("${p.slot} ${p.session_id}") }
+        assert shown == ["0 a", "2 c", "3 d"]
+        // A session whose plant was deleted is never planted again.
+        assert store.days.catch_up(mut s, T0 + 5 * HOUR_MS)? == 0
+    }
+}
+
+test "a species is new only the first time" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let daisies = ids_that_roll("daisy", 10 * MIN, 3, .Common, "daisy")
+        let clover = ids_that_roll("clover", 10 * MIN, 1, .Common, "clover")
+        assert plant_words(mut s, econ, daisies[0], 10, T0)? == "common daisy new"
+        assert plant_words(mut s, econ, clover[0], 10, T0 + HOUR_MS)? == "common clover new"
+        assert plant_words(mut s, econ, daisies[1], 10, T0 + 2 * HOUR_MS)? == "common daisy"
+        assert unlocked(mut s, .Species)? == "daisy@10 clover@70"
+        // A deleted plant does not make its species new again.
+        soft_delete(mut s, 0)?
+        soft_delete(mut s, 2)?
+        assert plant_words(mut s, econ, daisies[2], 10, T0 + 3 * HOUR_MS)? == "common daisy"
+    }
+}
+
+test "at most two live epics a local week" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let epics = ids_that_roll("epic", 90 * MIN, 7, .Epic, "")
+        // Friday, Saturday and Sunday of one week, then Monday of the next.
+        let fri = T0 + HOUR_MS
+        let mon = fri + 3 * DAY_MS
+        for d: u64 in 0..4 { old_planted(mut s, econ, epics[d], fri + d.to_i64() * DAY_MS, 90 * MIN)? }
+        assert store.days.catch_up(mut s, mon + HOUR_MS)? == 4
+        assert rarities(mut s)? == ["epic", "epic", "rare", "epic"]
+        // The third became a rare, its species drawn among the rares with the same draw.
+        let c = rules.plants.species_catalog()
+        let rare = rules.plants.species_of(c, .Rare, rules.plants.draws(epics[2]).u2, rules.plants.Luck.none())
+        assert plant_rows(mut s)?[2].starts_with("${epics[2]} rare ${rare} 2 ")
+        // In the new week a second stays epic, and a third is rare.
+        assert plant_words(mut s, econ, epics[4], 90, mon + 2 * HOUR_MS)?.starts_with("epic")
+        assert plant_words(mut s, econ, epics[5], 90, mon + 5 * HOUR_MS)?.starts_with("rare")
+        // A deleted epic does not count toward its week.
+        soft_delete(mut s, 3)?
+        assert plant_words(mut s, econ, epics[6], 90, mon + 8 * HOUR_MS)?.starts_with("epic")
+    }
+}
+
+test "the epics' week turns at local Monday" {
+    provide { std.sys.Host } {
+        // Half past 13 and 14 UTC on a Sunday: half past 23 on Sunday and half past 0 on Monday, ten hours to the east.
+        let sunday = T0 + 2 * DAY_MS + 5 * HOUR_MS + 30 * MIN_MS
+        let epics = ids_that_roll("week", 90 * MIN, 4, .Epic, "")
+        for offset: i64 in [600i64, 0] {
+            let s = garden_in(base.zone.Zone.fixed(offset * 60))?
+            defer store.Store.close(move s)
+            let econ = add(mut s, "Econ")?
+            old_planted(mut s, econ, epics[0], T0 + HOUR_MS, 90 * MIN)?
+            old_planted(mut s, econ, epics[1], T0 + 2 * HOUR_MS, 90 * MIN)?
+            old_planted(mut s, econ, epics[2], sunday, 90 * MIN)?
+            old_planted(mut s, econ, epics[3], sunday + HOUR_MS, 90 * MIN)?
+            let _ = store.days.catch_up(mut s, sunday + 2 * HOUR_MS)?
+            assert rarities(mut s)? == (if offset == 600 { ["epic", "epic", "rare", "epic"] } else { ["epic", "epic", "rare", "rare"] })
+        }
+    }
+}
+
+test "the epics' week turns at local midnight on the night the clocks change" {
+    provide { std.sys.Host } {
+        // New York's Monday starts at 04:00 UTC in the week the clocks go on, where a fixed five hours would say 05:00.
+        let monday = SPRING + 21 * HOUR_MS
+        let epics = ids_that_roll("clock", 90 * MIN, 4, .Epic, "")
+        let s = garden_in(new_york())?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        old_planted(mut s, econ, epics[0], monday - 20 * HOUR_MS, 90 * MIN)?
+        old_planted(mut s, econ, epics[1], monday - 10 * HOUR_MS, 90 * MIN)?
+        old_planted(mut s, econ, epics[2], monday - 1, 90 * MIN)?
+        old_planted(mut s, econ, epics[3], monday, 90 * MIN)?
+        let _ = store.days.catch_up(mut s, monday + HOUR_MS)?
+        assert rarities(mut s)? == ["epic", "epic", "rare", "epic"]
+    }
+}
+
+test "legendaries are owed in order and planted once" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        // 30 streak days of 4 hours: a best streak of 30 and 120 hours, so two are owed at once.
+        thirty_days(mut s, 4)?
+        assert store.read.get_garden(mut s, .None, T0)?.streak.best == 30
+        assert plant_words(mut s, econ, "one", 10, T0)? == "legendary phoenix-lily new"
+        assert plant_words(mut s, econ, "two", 10, T0 + HOUR_MS)? == "legendary glasswing-sapling new"
+        // Nothing more is owed: the roll again.
+        assert plant_words(mut s, econ, "three", 10, T0 + 2 * HOUR_MS)?.starts_with(roll_words("three", 10 * MIN))
+        // A deleted legendary was still planted, so it is not owed again.
+        soft_delete(mut s, 0)?
+        assert !plant_words(mut s, econ, "four", 10, T0 + 3 * HOUR_MS)?.starts_with("legendary")
+        assert unlocked(mut s, .Species)?.starts_with("phoenix-lily@10 glasswing-sapling@70 ")
+    }
+}
+
+test "the session that reaches a mark plants its legendary" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        // The first session leaves the total a second short of 100 hours, and the next passes it.
+        past_day(mut s, "2026-12-06", 100 * 3600 - 10 * MIN - 1, 0)?
+        assert !plant_words(mut s, econ, "short-of-it", 10, T0)?.starts_with("legendary")
+        assert plant_words(mut s, econ, "reach", 10, T0 + HOUR_MS)?.starts_with("legendary glasswing-sapling")
+        // 250 hours to the second, reached by the session itself. Both hours' legendaries are then owed, in their order.
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        past_day(mut s, "2026-12-06", 250 * 3600 - 10 * MIN, 0)?
+        assert plant_words(mut s, econ, "exact", 10, T0)?.starts_with("legendary glasswing-sapling")
+        assert plant_words(mut s, econ, "next", 10, T0 + HOUR_MS)?.starts_with("legendary comet-vine")
+        assert !plant_words(mut s, econ, "after", 10, T0 + 2 * HOUR_MS)?.starts_with("legendary")
+    }
+}
+
+test "the launch close plants an owed legendary" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        thirty_days(mut s, 1)?
+        open_as(mut s, econ, "crashed", T0)?
+        let _ = tick(mut s, 12 * MIN, T0 + 12 * MIN_MS)?
+        let _ = close_open_sessions(mut s, T0 + HOUR_MS)?
+        assert plant_rows(mut s)? == ["crashed legendary phoenix-lily 0 @12"]
+    }
+}
+
+// A garden saved before there were plants, with the subject 's' and what `sql` adds, brought up to date.
+priv fn before_plants(sql: str) -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let db = bsqlite.Database.open_memory_rw() catch { e => fail store.db_failed(e) }
+    let s = store.over(move db, base.zone.Zone.utc(), 5)
+    try {
+        store.schema.migrate_to(mut s, 3)?
+        s.script("INSERT INTO settings VALUES ('device_id', 'dev-1', 0);
+            INSERT INTO subjects (id, name, color, sort, updated_at, device_id) VALUES ('s', 'Econ', '#A63A2B', 0, 0, 'old');")?
+        s.script(sql)?
+        store.schema.prepare(mut s, T0)?
+    } catch {
+        rules.names.Refused { message } => {
+            let said = message.clone()
+            store.Store.close(move s)
+            fail store.refused(said)
+        }
+    }
+    s
+}
+
+test "the backfill plants old sessions in the order they ended, once" {
+    provide { std.sys.Host } {
+        // Out of order, two ending together (ties go by id), one with no longest run, one discarded, and one left open past 10 minutes.
+        let s = before_plants("
+            INSERT INTO sessions (id, subject_id, source, started_at, ended_at, focused_s, longest_run_s, points, status, updated_at, device_id) VALUES
+              ('late', 's', 'manual', ${T0 - 600 * MIN_MS}, ${T0 - 510 * MIN_MS}, 5400, 5400, 90, 'planted', 0, 'old'),
+              ('tie-b', 's', 'manual', ${T0 - 1200 * MIN_MS}, ${T0 - 1175 * MIN_MS}, 1500, 1500, 25, 'planted', 0, 'old'),
+              ('tie-a', 's', 'manual', ${T0 - 1200 * MIN_MS}, ${T0 - 1175 * MIN_MS}, 1500, 1500, 25, 'planted', 0, 'old'),
+              ('early', 's', 'manual', ${T0 - 1800 * MIN_MS}, ${T0 - 1740 * MIN_MS}, 3600, 0, 60, 'planted', 0, 'old'),
+              ('gone', 's', 'manual', ${T0 - 1800 * MIN_MS}, ${T0 - 1740 * MIN_MS}, 300, 300, 0, 'discarded', 0, 'old');
+            INSERT INTO sessions (id, subject_id, source, started_at, focused_s, points, status, updated_at, device_id)
+              VALUES ('open', 's', 'manual', ${T0 - 120 * MIN_MS}, 720, 12, 'open', 0, 'old');
+            INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at) VALUES ('2027-01-10', 21600, 7200, 1, 0, 0);")?
+        defer store.Store.close(move s)
+        // The launch: the backfill first, then the open session closes and plants after them.
+        assert close_open_sessions(mut s, T0)? == 1
+        let got = plant_rows(mut s)?
+        // The session with no longest run kept rolls with a run of 0.
+        assert got == [
+            "early ${roll_words("early", 0)} 0 @-1740", "tie-a ${roll_words("tie-a", 1500)} 1 @-1175", "tie-b ${roll_words("tie-b", 1500)} 2 @-1175",
+            "late ${roll_words("late", 5400)} 3 @-510", "open ${roll_words("open", 720)} 4 @-108",
+        ]
+        // Each species was found when its first plant was planted, and the animals the six hours pass came at the launch.
+        let rows = s.number("SELECT COUNT(*) FROM unlocks u WHERE u.kind = 'species' AND u.at = (SELECT MIN(p.planted_at) FROM plants p WHERE p.species = u.ref)", [])?
+        assert rows == s.number("SELECT COUNT(DISTINCT species) FROM plants", [])?
+        assert rows == s.number("SELECT COUNT(*) FROM unlocks WHERE kind = 'species'", [])?
+        assert unlocked(mut s, .Animal)? == "butterfly@0 snail@0"
+        // Again, and through reading the garden: nothing changes.
+        let before = store.rows.unlocks(mut s)?
+        assert store.days.catch_up(mut s, T0 + HOUR_MS)? == 0
+        let _ = store.read.get_garden(mut s, .None, T0 + 2 * HOUR_MS)?
+        assert plant_rows(mut s)? == got && store.rows.unlocks(mut s)? == before
+    }
+}
+
+test "the backfill owes no legendary, and the next session does" {
+    provide { std.sys.Host } {
+        let s = before_plants("
+            INSERT INTO sessions (id, subject_id, source, started_at, ended_at, focused_s, longest_run_s, points, status, updated_at, device_id)
+              VALUES ('old', 's', 'manual', ${T0 - 600 * MIN_MS}, ${T0 - 590 * MIN_MS}, 600, 600, 10, 'planted', 0, 'old');
+            INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at) VALUES ('2027-01-01', 432000, 0, 0, 0, 0);")?
+        defer store.Store.close(move s)
+        let g = store.read.get_garden(mut s, .None, T0)?
+        assert g.plants.len() == 1 && g.plants[0].rarity != .Legendary
+        // 120 hours: every animal, when the garden is opened.
+        assert unlocked(mut s, .Animal)? == all_of(["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], 0)
+        assert plant_words(mut s, "s", "next", 10, T0 + HOUR_MS)? == "legendary glasswing-sapling new"
+    }
+}
+
+test "an animal unlocks at its mark from a tick, once" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        // 50 minutes counted before: the session's tenth minute reaches the hour.
+        past_day(mut s, "2027-01-13", 50 * MIN, 0)?
+        open_as(mut s, econ, "snail", T0)?
+        let _ = ticks(mut s, T0, 1, 9)?
+        assert unlocked(mut s, .Animal)? == ""
+        let _ = ticks(mut s, T0, 10, 20)?
+        assert unlocked(mut s, .Animal)? == "snail@10"
+        let _ = stop_session(mut s, 0, T0 + 20 * MIN_MS)?
+        let _ = store.read.get_garden(mut s, .None, T0 + HOUR_MS)?
+        assert unlocked(mut s, .Animal)? == "snail@10"
+    }
+}
+
+test "an animal unlocks from the Stop that reaches it" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        past_day(mut s, "2027-01-13", 5 * 3600 - 10 * MIN, 0)?
+        // The snail came at an earlier opening.
+        let _ = store.days.catch_up(mut s, T0 - DAY_MS)?
+        assert unlocked(mut s, .Animal)? == "snail@-1440"
+        open_as(mut s, econ, "butterfly", T0)?
+        let _ = tick(mut s, 9 * MIN, T0 + 9 * MIN_MS)?
+        assert unlocked(mut s, .Animal)? == "snail@-1440"
+        // Stop counts the last minute: the session reaches 10 minutes and the total 5 hours.
+        assert stop_session(mut s, MIN, T0 + 10 * MIN_MS)?.stopped.planted is .Some(_)
+        assert unlocked(mut s, .Animal)? == "snail@-1440 butterfly@10"
+    }
+}
+
+test "a decoration is earned at its mark from a tick, once" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        // A second short of 30 hours once the session's first ten minutes count.
+        past_day(mut s, "2027-01-13", 30 * 3600 - 10 * MIN - 1, 0)?
+        open_as(mut s, econ, "bench", T0)?
+        let _ = ticks(mut s, T0, 1, 10)?
+        assert store.days.total_s(mut s)? == 30 * 3600 - 1 && unlocked(mut s, .Decor)? == ""
+        let _ = ticks(mut s, T0, 11, 20)?
+        assert unlocked(mut s, .Decor)? == "bench@11"
+        // Stop, the next launch and reading the garden add nothing.
+        let _ = stop_session(mut s, 0, T0 + 20 * MIN_MS)?
+        let _ = close_open_sessions(mut s, T0 + HOUR_MS)?
+        let told = false
+        for u in store.read.get_garden(mut s, .None, T0 + HOUR_MS)?.unlocks { if u == (rules.Unlock { kind: .Decor, ref_id: "bench", at: T0 + 11 * MIN_MS }) { told = true } }
+        assert told && unlocked(mut s, .Decor)? == "bench@11"
+        // It is never taken back.
+        s.run("DELETE FROM daily", [])?
+        let _ = store.read.get_garden(mut s, .None, T0 + 2 * HOUR_MS)?
+        assert unlocked(mut s, .Decor)? == "bench@11"
+    }
+}
+
+test "a decoration is earned from the Stop that reaches it" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        past_day(mut s, "2027-01-13", 30 * 3600 - 10 * MIN, 0)?
+        open_as(mut s, econ, "bench", T0)?
+        let _ = tick(mut s, 9 * MIN, T0 + 9 * MIN_MS)?
+        assert unlocked(mut s, .Decor)? == ""
+        let _ = stop_session(mut s, MIN, T0 + 10 * MIN_MS)?
+        assert unlocked(mut s, .Decor)? == "bench@10"
+    }
+}
+
+test "one credit can pass several marks" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        past_day(mut s, "2027-01-13", 29 * 3600, 0)?
+        let _ = store.days.catch_up(mut s, T0 - HOUR_MS)?
+        assert unlocked(mut s, .Decor)? == ""
+        open_as(mut s, econ, "long", T0)?
+        // 31 hours at once: past the bench, the cat and the lantern, to the fence's 60 exactly.
+        let _ = tick(mut s, 31 * 3600, T0 + 31 * HOUR_MS)?
+        assert unlocked(mut s, .Decor)? == all_of(["bench", "fence", "lantern"], 31 * 60)
+        assert unlocked(mut s, .Animal)?.contains("cat@1860")
+    }
+}
+
+test "a garden with the hours gets its decorations when it is opened" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        past_day(mut s, "2027-01-13", 120 * 3600, 0)?
+        let _ = store.days.catch_up(mut s, T0 - DAY_MS)?
+        s.run("DELETE FROM unlocks WHERE kind = 'decor'", [])?
+        let animals = unlocked(mut s, .Animal)?
+        assert close_open_sessions(mut s, T0)? == 0
+        assert unlocked(mut s, .Decor)? == all_of(["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3"], 0)
+        assert unlocked(mut s, .Animal)? == animals && animals == all_of(["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], -1440)
+        let before = store.rows.unlocks(mut s)?
+        let _ = close_open_sessions(mut s, T0 + HOUR_MS)?
+        let _ = store.read.get_garden(mut s, .None, T0 + HOUR_MS)?
+        assert store.rows.unlocks(mut s)? == before
+    }
+}
+
+test "the animal limit is a whole number from 0 to 5" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        assert store.read.get_garden(mut s, .None, T0)?.animals_max == 3
+        for bad: str in ["6", "-1", "", " 3", "3.0", "five", "99999999999999999999"] {
+            let said = ""
+            set(mut s, "animals.max", bad) catch { rules.names.Refused { message } => { said = message.clone() } }
+            assert said == rules.plants.BAD_ANIMALS_MAX
+        }
+        assert store.read.get_garden(mut s, .None, T0)?.animals_max == 3
+        set(mut s, "animals.max", "05")?
+        assert s.rows("SELECT value FROM settings WHERE key = 'animals.max'", [])?.text(0, 0)? == "5"
+        assert store.read.get_garden(mut s, .None, T0)?.animals_max == 5
+        set(mut s, "animals.max", "0")?
+        assert store.read.get_garden(mut s, .None, T0)?.animals_max == 0
+        // Only this key is held to the limit.
+        set(mut s, "animals.maximum", "9")?
+    }
+}
+
+test "changes to subjects never touch plants or unlocks" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = add(mut s, "Econ")?
+        let b = add(mut s, "Maths")?
+        let c = add(mut s, "Chinese")?
+        past_day(mut s, "2027-01-13", 7200, 0)?
+        let _ = study_as(mut s, a, "pa", 10, T0)?
+        let _ = study_as(mut s, b, "pb", 10, T0 + HOUR_MS)?
+        let _ = study_as(mut s, c, "pc", 10, T0 + 2 * HOUR_MS)?
+        let plants = plant_rows(mut s)?
+        let unlocks = store.rows.unlocks(mut s)?
+        let at = T0 + 3 * HOUR_MS
+        let _ = store.subjects.merge_subjects(mut s, a, b, at)?
+        store.subjects.archive_subject(mut s, b, true, at)?
+        store.subjects.delete_subject(mut s, c, at)?
+        let _ = store.read.get_garden(mut s, .None, T0 + 4 * HOUR_MS)?
+        assert plants.len() == 3 && plant_rows(mut s)? == plants && store.rows.unlocks(mut s)? == unlocks
+    }
+}
+
+test "a decoration is written with the credit that reaches it, or neither is" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        past_day(mut s, "2027-01-13", 30 * 3600 - 10 * MIN, 0)?
+        open_as(mut s, econ, "bench", T0)?
+        let _ = ticks(mut s, T0, 1, 9)?
+        let _ = news(mut s)
+        s.script("CREATE TRIGGER refuse BEFORE INSERT ON unlocks WHEN NEW.kind = 'decor' BEGIN SELECT RAISE(ABORT, 'refused'); END;")?
+        assert tick_words(mut s, T0 + 10 * MIN_MS) != ""
+        // Nothing of that minute is in the garden, in the memory or told of.
+        assert store.days.total_s(mut s)? == 30 * 3600 - 10 * MIN && total(mut s)? == 0 && points_of(mut s, econ)? == 0
+        assert open_points(mut s)? == 0 && unlocked(mut s, .Decor)? == "" && unlocked(mut s, .Animal)? == "" && news(mut s) == ""
+        // The minute comes again once the garden can be written.
+        s.script("DROP TRIGGER refuse")?
+        assert tick(mut s, MIN, T0 + 10 * MIN_MS)?.tick.points_delta == 10
+        assert unlocked(mut s, .Decor)? == "bench@10"
+    }
+}
+
+// ---- random histories ----
+
+// A small seeded generator for the histories below.
+struct Dice { state: u64 }
+
+priv fn Dice.roll(mut d: Dice, n: i64) -> i64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    ((d.state >> 33) % n.to_u64()).to_i64()
+}
+
+// 250 sessions of up to four and a half hours, with launches, deleted plants and reads of the garden among them.
+priv fn live_a_while(mut s: store.Store, seed: u64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let d = Dice { state: seed }
+    let subjects: Vec<str> = []
+    for i: i64 in 0..3 { subjects.push(add(mut s, "S${i}")?) }
+    // Long study days in the past, so marks and milestones are crossed along the way.
+    let today = s.zone.day(T0)
+    for back: i64 in 1..=35 { past_day(mut s, base.zone.add_days(today, -back), (d.roll(4) + 1) * 3600, 3600)? }
+    let now = T0
+    for _ in 0..250 {
+        let _ = start_session(mut s, subjects[d.roll(3).to_u64()], now)?
+        for _ in 0..d.roll(9) + 1 {
+            let secs = d.roll(1800)
+            now = now + secs * 1000
+            let _ = tick(mut s, secs, now)?
+        }
+        let how = d.roll(10)
+        if how == 0 {
+            let _ = close_open_sessions(mut s, now + 1000)?
+        } else if how == 1 {
+            let n = s.number("SELECT COUNT(*) FROM plants", [])?
+            if n > 0 { soft_delete(mut s, d.roll(n))? }
+            let _ = stop_session(mut s, 0, now)?
+        } else {
+            let _ = stop_session(mut s, d.roll(90), now)?
+        }
+        now = now + d.roll(6 * HOUR_MS)
+        if d.roll(8) == 0 { let _ = store.read.get_garden(mut s, .None, now)? }
+    }
+}
+
+// The ids of this kind that are unlocked are these and no others.
+priv fn exactly(mut s: store.Store, kind: rules.UnlockKind, want: [str]) -> bool needs { std.sys.Fs } fails { rules.names.Refused } {
+    let got: Set<str> = Set.new()
+    for u in store.rows.unlocks(mut s)? { if u.kind == kind { got.insert(u.ref_id.clone()) } }
+    for id in want { if !got.contains_str(id) { return false } }
+    got.len() == want.len()
+}
+
+// The runs of a garden's closed sessions, each with the time its session ended.
+struct EndedRun { session_ended_at: i64, run: rules.visitors.StretchRun }
+
+priv fn ended_runs(mut s: store.Store) -> Vec<EndedRun> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows(
+        "SELECT x.ended_at, r.started_at, r.ended_at, r.ended_by, x.status FROM runs r JOIN sessions x ON x.id = r.session_id
+         WHERE x.status IN ('planted', 'discarded') ORDER BY r.started_at, r.id",
+        [],
+    )?
+    let out: Vec<EndedRun> = []
+    for i in 0..rows.len() {
+        out.push(EndedRun {
+            session_ended_at: rows.int(i, 0)?,
+            run: rules.visitors.StretchRun { started_at: rows.int(i, 1)?, ended_at: rows.int(i, 2)?, end: rules.visitors.End.of(rows.text(i, 3)?), adds: rows.text(i, 4)? == "planted" },
+        })
+    }
+    out
+}
+
+// Holds a garden's plants to every rule a history must keep, and gives how many had a visitor's luck. Each plant that is no legendary is its session's roll, the
+// epic cap aside, with the luck of the visitor here then. That is worked out again from the sessions that had ended and the plants that stood.
+priv fn check_plants(mut s: store.Store) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    let c = rules.plants.species_catalog()
+    let guests = rules.visitors.visitor_catalog()
+    let runs = ended_runs(mut s)?
+    let rows = s.rows("SELECT p.session_id, p.species, p.rarity, p.slot, p.planted_at, p.deleted_at, x.longest_run_s FROM plants p JOIN sessions x ON x.id = p.session_id ORDER BY p.slot", [])?
+    let weeks: Map<str, i64> = Map.new()
+    let found: Set<str> = Set.new()
+    let before: Vec<rules.visitors.PlantedAt> = []
+    let lucky: i64 = 0
+    for i in 0..rows.len() {
+        let id = rows.text(i, 0)?
+        let species = rows.text(i, 1)?
+        let .Some(rarity) = rules.parse_rarity(rows.text(i, 2)?) else { fail store.refused("unknown rarity") }
+        let at = rows.int(i, 4)?
+        assert rows.int(i, 3)? == i.to_i64()
+        if rarity == .Epic && rows.opt_int(i, 5)? is .None {
+            let week = base.zone.monday_of(s.zone.day(at))
+            let n = (weeks.get_cloned_str(week) ?? 0) + 1
+            weeks.insert(week, n)
+            assert n <= 2
+        }
+        if rarity == .Legendary {
+            assert !found.contains_str(species)
+        } else {
+            let ended: Vec<rules.visitors.StretchRun> = []
+            for r in runs { if r.session_ended_at <= at { ended.push(r.run) } }
+            let here = rules.visitors.visit_at(guests, rules.visitors.walk(guests, ended).arrivals, before, at)
+            let luck = rules.plants.Luck { times: if here is .Some(v) { v.luck.to_u32() } else { 1 }, found: found.clone() }
+            if luck.times > 1 { lucky = lucky + 1 }
+            let run = rows.int(i, 6)?
+            let own = rules.plants.roll(c, id, run, 0, luck)
+            // A third epic of a week is a rare instead.
+            let capped = own.rarity == .Epic && rarity == .Rare
+            let want = if capped { rules.plants.roll(c, id, run, 9, luck) } else { own }
+            assert want.rarity == rarity && want.species == species
+        }
+        found.insert(species)
+        before.push(rules.visitors.PlantedAt { rarity, planted_at: at })
+    }
+    lucky
+}
+
+priv fn check_history(mut s: store.Store) needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    // One plant for each planted session, and none for others.
+    let planted = s.number("SELECT COUNT(*) FROM sessions WHERE status = 'planted'", [])?
+    assert planted > 50 && planted == s.number("SELECT COUNT(*) FROM plants", [])?
+    assert planted == s.number("SELECT COUNT(DISTINCT p.session_id) FROM plants p JOIN sessions x ON x.id = p.session_id WHERE x.status = 'planted'", [])?
+    // A species is found when its first plant is planted.
+    let species = s.number("SELECT COUNT(DISTINCT species) FROM plants", [])?
+    assert species == s.number("SELECT COUNT(*) FROM unlocks WHERE kind = 'species'", [])?
+    assert species == s.number("SELECT COUNT(*) FROM unlocks u WHERE u.kind = 'species' AND u.at = (SELECT MIN(p.planted_at) FROM plants p WHERE p.species = u.ref)", [])?
+    // The animals and the decorations are those the hours reach.
+    let hours = store.days.total_s(mut s)?
+    assert exactly(mut s, .Animal, rules.plants.animals_reached(rules.plants.animal_catalog(), hours))?
+    assert exactly(mut s, .Decor, rules.plants.decor_reached(rules.plants.decor_catalog(), hours))?
+    assert check_plants(mut s)? > 10
+    // Every milestone was reached and planted once.
+    assert s.number("SELECT COUNT(*) FROM plants WHERE rarity = 'legendary'", [])? == 3
+    // The tree, the subjects, the sessions and the days agree.
+    assert total(mut s)? == s.number("SELECT SUM(points) FROM sessions", [])? && total(mut s)? == s.number("SELECT SUM(points) FROM subjects", [])?
+    assert s.number("SELECT SUM(focused_s) FROM session_days", [])? == s.number("SELECT SUM(focused_s) FROM sessions WHERE status = 'planted'", [])?
+}
+
+// Five hours behind UTC, so that local weeks differ from UTC's.
+priv fn history(seed: u64) needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = garden_in(base.zone.Zone.fixed(-300 * 60))?
+    defer store.Store.close(move s)
+    live_a_while(mut s, seed)?
+    check_history(mut s)?
+}
+
+test "a random history holds together, the first" { provide { std.sys.Host } { history(1)? } }
+
+test "a random history holds together, the second" { provide { std.sys.Host } { history(7)? } }
+
+test "a random history holds together, the third" { provide { std.sys.Host } { history(42)? } }
+
+// ---- lucky visitors ----
+
+// So many minutes of ticks after `from`; the time of the last.
+priv fn tick_on(mut s: store.Store, from: i64, minutes: i64) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    let _ = ticks(mut s, from, 1, minutes)?
+    from + minutes * MIN_MS
+}
+
+// The luck of the plant of a whole session of so many minutes, or 0 when it planted nothing.
+priv fn luck_of(mut s: store.Store, subject: str, minutes: i64, start: i64) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    if study(mut s, subject, minutes, start)?.planted is .Some(p) { p.luck } else { 0 }
+}
+
+// Who is here, how many plants it stays for and its luck: "gold-hare 3 x2", or "nobody".
+priv fn here(mut s: store.Store, at: i64) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    if store.days.visit(mut s, at)? is .Some(v) { "${v.visitor} ${v.plants_left} x${v.luck}" } else { "nobody" }
+}
+
+priv fn class_of(state: rules.SampleState) -> rules.classify.Class { rules.classify.Class { state, subject_id: .None, rule_id: .None } }
+
+// One sample of the open session, as the tracker's path applies it.
+priv fn sample_one(mut s: store.Store, class: rules.classify.Class, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let live = store.live.take_live(mut s)?
+    let changes = live.engine.apply(class, at)
+    store.live.write_runs_tx(mut s, mut live, changes)?
+    s.memory.live = .Some(live)
+}
+
+// Samples of one state every 5 s for so many minutes after `from`, saved each minute when a manual session is open; the last one's time.
+priv fn sample_on(mut s: store.Store, state: rules.SampleState, from: i64, minutes: i64) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    let manual = if s.memory.live is .Some(l) { l.engine.source == .Manual } else { false }
+    for n: i64 in 1..=minutes * 12 {
+        let at = from + n * 5000
+        sample_one(mut s, class_of(state), at)?
+        if manual && n % 12 == 0 { let _ = store.live.credit(mut s, .Samples, at)? }
+    }
+    from + minutes * MIN_MS
+}
+
+// Opens a session the tracker noticed, with its first STUDY sample.
+priv fn notice(mut s: store.Store, id: str, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.run(
+        "INSERT INTO sessions (id, source, started_at, status, updated_at, device_id) VALUES (?1, 'auto', ?2, 'open', ?2, ?3)",
+        [store.text(id), store.int(at), store.text(s.device_id)],
+    )?
+    s.memory.live = .Some(store.live.begun(id, .Auto, at, true))
+    sample_one(mut s, class_of(.Study), at)?
+}
+
+test "two hours across two sessions bring the hare" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let maths = add(mut s, "Maths")?
+        let fresh = store.read.get_garden(mut s, .None, T0)?
+        assert fresh.visit is .None && fresh.stretch_s == 0
+        let .Some(first) = study(mut s, econ, 70, T0)?.planted else { fail store.refused("nothing planted") }
+        assert first.luck == 1
+        // A pause of ten minutes keeps the stretch, and one a moment longer ends it.
+        let end = T0 + 70 * MIN_MS
+        assert store.days.stretch_s(mut s, end + 10 * MIN_MS)? == 70 * 60
+        assert store.days.stretch_s(mut s, end + 10 * MIN_MS + 1)? == 0
+
+        let start = end + 5 * MIN_MS
+        let _ = start_session(mut s, maths, start)?
+        let at = tick_on(mut s, start, 49)?
+        assert here(mut s, at)? == "nobody" && store.days.stretch_s(mut s, at)? == 119 * 60
+        let at = tick_on(mut s, at, 1)?
+        assert here(mut s, at)? == "gold-hare 3 x2"
+        let g = store.read.get_garden(mut s, .None, at)?
+        assert g.stretch_s == 120 * 60
+        assert g.visit == .Some(rules.Visit { visitor: "gold-hare", arrived_at: at, leaves_at: at + 24 * HOUR_MS, plants_left: 3, luck: 2 })
+
+        // The session that brought it has its luck: the lucky roll of its own id.
+        let end = tick_on(mut s, at, 20)?
+        let .Some(p) = stop_session(mut s, 0, end)?.stopped.planted else { fail store.refused("nothing planted") }
+        let found: Set<str> = Set.new()
+        found.insert(first.species.clone())
+        let roll = rules.plants.roll(rules.plants.species_catalog(), p.session_id, 70 * 60, 0, rules.plants.Luck { times: 2, found })
+        assert p.luck == 2 && p.rarity == roll.rarity && p.species == roll.species
+        assert here(mut s, end)? == "gold-hare 2 x2"
+
+        // Two more plants use it up, the last of them still with its luck.
+        let next = end + HOUR_MS
+        assert luck_of(mut s, econ, 12, next)? == 2 && here(mut s, next + 12 * MIN_MS)? == "gold-hare 1 x2"
+        let next = next + 12 * MIN_MS + HOUR_MS
+        assert luck_of(mut s, econ, 12, next)? == 2 && here(mut s, next + 12 * MIN_MS)? == "nobody"
+        assert luck_of(mut s, econ, 12, next + 12 * MIN_MS + HOUR_MS)? == 1
+    }
+}
+
+test "a stronger visitor takes the hare's place and goes after a day" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = start_session(mut s, econ, T0)?
+        let at = tick_on(mut s, T0, 180)?
+        assert here(mut s, at)? == "silver-fox 3 x3"
+        let at = tick_on(mut s, at, 60)?
+        assert here(mut s, at)? == "white-stag 3 x4"
+        let .Some(p) = stop_session(mut s, 0, at)?.stopped.planted else { fail store.refused("nothing planted") }
+        assert p.luck == 4
+        assert here(mut s, at + 24 * HOUR_MS - 1)? == "white-stag 2 x4"
+        assert here(mut s, at + 24 * HOUR_MS)? == "nobody"
+    }
+}
+
+test "a session under ten minutes brings nobody" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = study(mut s, econ, 115, T0)?
+        let start = T0 + 116 * MIN_MS
+        let _ = start_session(mut s, econ, start)?
+        let at = tick_on(mut s, start, 9)?
+        // The stretch shows its minutes, and the visitor waits for the tenth.
+        assert here(mut s, at)? == "nobody" && store.days.stretch_s(mut s, at)? == 124 * 60
+        let at = tick_on(mut s, at, 1)?
+        assert here(mut s, at)? == "gold-hare 3 x2"
+    }
+}
+
+test "a legendary uses up no luck and has none" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = start_session(mut s, econ, T0)?
+        let at = tick_on(mut s, T0, 125)?
+        // A hundred hours from before, so the glasswing sapling is owed.
+        past_day(mut s, "2026-01-01", 360000, 0)?
+        let .Some(p) = stop_session(mut s, 0, at)?.stopped.planted else { fail store.refused("nothing planted") }
+        assert p.rarity == .Legendary && p.luck == 1
+        assert here(mut s, at)? == "gold-hare 3 x2"
+    }
+}
+
+test "samples keep or end a stretch, and a detected session brings nobody" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        store.settings.set_tracker_available(mut s, true)
+        let _ = start_session(mut s, econ, T0)?
+        sample_one(mut s, class_of(.Study), T0)?
+        let at = sample_on(mut s, .Study, T0, 60)?
+        // An idle pause keeps it, and so does a minute on a blocked app.
+        let at = sample_on(mut s, .Idle, at, 9)?
+        assert store.days.stretch_s(mut s, at)? == 60 * 60
+        let at = sample_on(mut s, .Study, at, 30)?
+        let at = sample_on(mut s, .Distract, at, 1)?
+        assert store.days.stretch_s(mut s, at)? == 90 * 60
+        let at = sample_on(mut s, .Study, at, 31)?
+        assert here(mut s, at)? == "gold-hare 3 x2"
+        // Two minutes end it, and the visitor stays.
+        let at = sample_on(mut s, .Distract, at, 2)?
+        assert store.days.stretch_s(mut s, at)? == 0 && here(mut s, at)? == "gold-hare 3 x2"
+
+        let s = garden()?
+        defer store.Store.close(move s)
+        notice(mut s, "auto", T0)?
+        let at = sample_on(mut s, .Study, T0, 150)?
+        let .Some(open) = store.live.open_session(mut s)? else { fail store.refused("no open session") }
+        assert open.source == .Auto && open.focused_s == 150 * 60
+        assert here(mut s, at)? == "nobody" && store.days.stretch_s(mut s, at)? == 0
+    }
+}
+
+test "a detected session planted while a visitor is here has its luck" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        store.settings.set_tracker_available(mut s, true)
+        notice(mut s, "auto", T0)?
+        let at = sample_on(mut s, .Study, T0, 30)?
+        // Starting one by hand sends the detected one to the inbox.
+        let _ = start_session(mut s, econ, at)?
+        sample_one(mut s, class_of(.Study), at)?
+        let at = sample_on(mut s, .Study, at, 125)?
+        assert here(mut s, at)? == "gold-hare 3 x2" && store.rows.inbox_count(mut s)? == 1
+        // The inbox plants it now, with the run it kept.
+        s.run("UPDATE sessions SET status = 'planted' WHERE id = 'auto'", [])?
+        let planted = s.write(|mut w: store.Store| store.days.plant_tx(mut w, store.days.Sown { id: "auto", longest_run_s: 1800, ended_at: at }, .Some("2027-01-15"), at)?)?
+        let .Some(p) = planted else { fail store.refused("nothing planted") }
+        assert p.luck == 2 && p.planted_at == at && here(mut s, at)? == "gold-hare 2 x2"
+    }
+}
+
+test "plants the backfill plants have no luck" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let id = study(mut s, econ, 130, T0)?.session.id.clone()
+        let end = T0 + 130 * MIN_MS
+        s.run("DELETE FROM plants", [])?
+        s.run("DELETE FROM unlocks", [])?
+        assert here(mut s, end)? == "gold-hare 3 x2"
+        assert store.days.catch_up(mut s, end)? == 1
+        assert plant_rows(mut s)? == ["${id} ${roll_words(id, 130 * 60)} 0 @130"]
+    }
+}
+
+test "a sleep ends a stretch the clock drives, and a nap does not" {
+    provide { std.sys.Host } {
+        // 70 minutes, 8 hours asleep (2 of them count), then two hours: the hare comes with the last minute.
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = start_session(mut s, econ, T0)?
+        let woke = tick_on(mut s, T0, 70)? + 8 * HOUR_MS
+        let _ = tick(mut s, 120, woke)?
+        assert store.days.stretch_s(mut s, woke)? == 0
+        let at = tick_on(mut s, woke, 119)?
+        assert here(mut s, at)? == "nobody" && store.days.stretch_s(mut s, at)? == 119 * 60
+        let at = tick_on(mut s, at, 1)?
+        let .Some(visit) = store.days.visit(mut s, at)? else { fail store.refused("nobody is here") }
+        assert visit.arrived_at == at
+        // A nap no longer than a break keeps a stretch.
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = start_session(mut s, econ, T0)?
+        let woke = tick_on(mut s, T0, 60)? + 8 * MIN_MS
+        let _ = tick(mut s, 120, woke)?
+        let at = tick_on(mut s, woke, 5)?
+        assert store.days.stretch_s(mut s, at)? == 67 * 60
+    }
+}
+
+test "a session under ten minutes is no pause, and Start never takes from a stretch" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = study(mut s, econ, 115, T0)?
+        let short = T0 + 117 * MIN_MS
+        assert luck_of(mut s, econ, 9, short)? == 0
+        let start = short + 10 * MIN_MS
+        assert store.days.stretch_s(mut s, start)? == 115 * 60
+        assert luck_of(mut s, econ, 10, start)? == 2
+        let end = start + 10 * MIN_MS
+        assert store.days.stretch_s(mut s, end)? == 125 * 60
+        // The pause before Start is over at Start, not at the first tick.
+        let start = end + 9 * MIN_MS + 30000
+        let _ = start_session(mut s, econ, start)?
+        assert store.days.stretch_s(mut s, start + 45000)? == 125 * 60
+        let at = tick_on(mut s, start, 1)?
+        assert store.days.stretch_s(mut s, at)? == 126 * 60
+    }
+}
+
+// ---- detected sessions and the overlay, as Start, Stop and a launch meet them ----
+
+// A blocked attempt of this session with the overlay up, as the lock-in keeps it.
+priv fn overlay_up(mut s: store.Store, session: str, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rule = s.rows("SELECT id FROM rules WHERE kind = 'block' ORDER BY sort LIMIT 1", [])?.text(0, 0)?
+    s.run(
+        "INSERT INTO blocks (id, session_id, rule_id, at, device_id) VALUES ('block', ?1, ?2, ?3, ?4)",
+        [store.text(session), store.text(rule), store.int(at), store.text(s.device_id)],
+    )?
+    s.memory.lockin.shown(rules.engine.Showing { block_id: "block", rule_id: rule, label: "Blocked" })
+}
+
+// The blocked attempt's answer, or "none", and the time a button was pressed, or 0.
+priv fn answer_words(mut s: store.Store) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT COALESCE(response, 'none'), COALESCE(responded_at, 0) FROM blocks", [])?
+    "${rows.text(0, 0)?} ${rows.int(0, 1)?}"
+}
+
+test "Start sends a detected session to the inbox, and a refused Start leaves it as it was" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let old = add(mut s, "Old")?
+        store.subjects.archive_subject(mut s, old, true, T0)?
+        notice(mut s, "auto", T0)?
+        let at = sample_on(mut s, .Study, T0, 12)?
+        let _ = news(mut s)
+        assert start_words(mut s, old, at) == store.ARCHIVED && start_words(mut s, "nope", at) == store.GONE_SUBJECT
+        let .Some(open) = store.live.open_session(mut s)? else { fail store.refused("no open session") }
+        assert open.id == "auto" && open.focused_s == 12 * MIN && news(mut s) == ""
+        // It closes at its last STUDY sample, a minute before this Start.
+        let started = start_session(mut s, econ, at + MIN_MS)?
+        assert news(mut s) == "inbox 1, changed"
+        assert row_words(mut s, "auto", T0)? == "inbox 12 points 0 run 720"
+        assert total(mut s)? == 0 && plant_rows(mut s)?.is_empty() && day(mut s, "2027-01-15")? == "none"
+        let .Some(open) = store.live.open_session(mut s)? else { fail store.refused("no open session") }
+        assert open.id == started.id && open.source == .Manual
+        // A detected one that is short is dropped, with no word of the inbox.
+        let _ = stop_session(mut s, 0, at + 2 * MIN_MS)?
+        notice(mut s, "short", at + HOUR_MS)?
+        let _ = sample_on(mut s, .Study, at + HOUR_MS, 9)?
+        let _ = news(mut s)
+        let _ = start_session(mut s, econ, at + 2 * HOUR_MS)?
+        assert news(mut s) == "changed"
+        assert row_words(mut s, "short", T0)?.starts_with("discarded")
+    }
+}
+
+test "Stop on a detected session sends it to the inbox and credits nothing" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let _ = add(mut s, "Econ")?
+        notice(mut s, "auto", T0)?
+        let at = sample_on(mut s, .Study, T0, 15)?
+        let at = sample_on(mut s, .Idle, at, 2)?
+        let _ = news(mut s)
+        let done = stop_session(mut s, 30, at)?
+        assert done.stopped.counted && done.stopped.planted is .None && done.goal is .None
+        assert done.tick.points_delta == 0 && done.tick.total_points == 0 && done.tick.focused_s == 900
+        assert news(mut s) == "inbox 1, tick+0, changed"
+        assert row_words(mut s, "auto", T0)? == "inbox 15 points 0 run 900"
+        assert s.memory.live is .None && store.live.open_session(mut s)? is .None
+    }
+}
+
+test "a detected session with no memory is closed when it is next asked for" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        notice(mut s, "auto", T0)?
+        let _ = sample_on(mut s, .Study, T0, 3)?
+        s.memory.live = .None
+        assert ensure_live(mut s, T0 + HOUR_MS)? is .None
+        assert row_words(mut s, "auto", T0)?.starts_with("discarded")
+        assert stop_words(mut s, T0 + HOUR_MS) == store.NO_SESSION
+    }
+}
+
+test "the overlay that is up goes with its session" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let id = start_session(mut s, econ, T0)?.id.clone()
+        let _ = ticks(mut s, T0, 1, 12)?
+        overlay_up(mut s, id, T0 + 12 * MIN_MS)?
+        let _ = news(mut s)
+        let _ = stop_session(mut s, 0, T0 + 13 * MIN_MS)?
+        assert news(mut s) == "overlay down, tick+0, planted, changed"
+        assert answer_words(mut s)? == "ignored 0" && s.memory.lockin.showing is .None
+        // One a crash left up is answered by the next launch, which tells of nothing.
+        s.run("DELETE FROM blocks", [])?
+        let id = start_session(mut s, econ, T0 + HOUR_MS)?.id.clone()
+        let _ = ticks(mut s, T0 + HOUR_MS, 1, 12)?
+        overlay_up(mut s, id, T0 + HOUR_MS + 12 * MIN_MS)?
+        let _ = news(mut s)
+        assert close_open_sessions(mut s, T0 + 3 * HOUR_MS)? == 1
+        assert news(mut s) == "" && answer_words(mut s)? == "ignored 0" && s.memory.lockin.showing is .None
+    }
+}
+
+test "a Stop that cannot be written changes nothing and can be pressed again" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let id = start_session(mut s, econ, T0)?.id.clone()
+        let _ = ticks(mut s, T0, 1, 12)?
+        overlay_up(mut s, id, T0 + 12 * MIN_MS)?
+        let _ = news(mut s)
+        s.script("CREATE TRIGGER refuse BEFORE INSERT ON plants BEGIN SELECT RAISE(ABORT, 'refused'); END;")?
+        assert stop_words(mut s, T0 + 12 * MIN_MS) != ""
+        assert news(mut s) == "" && s.memory.lockin.showing is .Some(_) && answer_words(mut s)? == "none 0"
+        assert open_points(mut s)? == 12 && total(mut s)? == 12
+        s.script("DROP TRIGGER refuse")?
+        let done = stop_session(mut s, MIN, T0 + 13 * MIN_MS)?
+        assert done.stopped.session.points == 13 && done.stopped.planted is .Some(_)
+    }
+}

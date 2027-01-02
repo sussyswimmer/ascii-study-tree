@@ -1,0 +1,65 @@
+/// The tray, or a Mac's menu bar: its icon with and without the mark, its tooltip and its menu (spec 2.8).
+namespace app
+
+pub struct TrayIcon {
+    /// What it read last. None before the first look.
+    seen: Option<rules.desktop.View> = .None
+    /// The minute it was last looked at.
+    minute: i64 = -1
+    /// A line of its menu was just used: the system may have moved the tick by itself, so the menu is set again even if it reads the same.
+    again: bool = false
+}
+
+priv fn name_of(g: rules.Garden, id: str) -> Option<str> {
+    for s in g.subjects { if s.id == id { return .Some(s.name.clone()) } }
+    .None
+}
+
+/// The garden as the tray shows it. `read_at` is when it was read (Unix ms): a session that the clock drives has gone on since.
+pub fn glance_of(g: rules.Garden, read_at: i64, now: i64) -> rules.desktop.Glance {
+    let open: Option<rules.desktop.Open> = .None
+    if g.open_session is .Some(o) {
+        let subject: Option<str> = .None
+        if o.subject_id is .Some(id) { subject = name_of(g, id) }
+        open = .Some(rules.desktop.Open {
+            subject
+            manual: o.source is .Manual
+            focused_s: if o.source is .Manual && o.state is .None { rules.shell.live_seconds(o.focused_s, read_at, now) } else { o.focused_s }
+        })
+    }
+    let last: Option<(str, str)> = .None
+    if g.start_subject_id is .Some(id) && name_of(g, id) is .Some(name) { last = .Some((id.clone(), name.clone())) }
+    rules.desktop.Glance { open, last, today_s: g.today.focused_s, goal_s: g.today.goal_s, widget_on: g.settings.lookup_str(rules.desktop.WIDGET_KEY) == .Some("1") }
+}
+
+/// Puts the icon up, or changes its mark. False when there is no tray.
+priv fn show_icon(running: bool, mac: bool) -> bool needs { desk.Sys } {
+    let file = match (mac, running) {
+        (false, false) => app.png.read(assets.TRAY)
+        (false, true) => app.png.read(assets.TRAY_RUNNING)
+        (true, false) => app.png.read(assets.TRAY_MAC)
+        (true, true) => app.png.read(assets.TRAY_MAC_RUNNING)
+    }
+    let .Some(icon) = file else { return false }
+    desk.tray_show(icon.rgba, icon.w, icon.h, running)
+}
+
+/// Puts the icon up for the first time.
+pub fn TrayIcon.put_up(mut t: TrayIcon, mac: bool) -> bool needs { desk.Sys } {
+    let up = show_icon(false, mac)
+    let none: Vec<rules.desktop.MenuItem> = []
+    // Screen readers on Windows say an icon's first tooltip before its current one, so the first is the name alone.
+    if up { desk.tray_view(rules.desktop.FIRST_TOOLTIP, none) }
+    up
+}
+
+/// Makes the tray read as the garden now stands. It is looked at when something changed, and once a minute.
+pub fn TrayIcon.look(mut t: TrayIcon, view: rules.desktop.View, mac: bool) needs { desk.Sys } {
+    let marked = if t.seen is .Some(was) { was.running } else { false }
+    let same = t.seen is .Some(was) && was == view
+    if same && !t.again { return }
+    t.again = false
+    if marked != view.running { let _ = show_icon(view.running, mac) }
+    desk.tray_view(view.line, rules.desktop.menu_of(view))
+    t.seen = .Some(view.clone())
+}

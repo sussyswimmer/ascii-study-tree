@@ -1,0 +1,69 @@
+/// What the base plants cost: building each, and a frame's choice once they are built.
+namespace scene.plants
+
+/// Every species once, whole.
+pub fn bench_whole_24(mut b: std.perf.Bencher) -> u64 { build_all(mut b, .Whole) }
+
+/// Every species once, as its middle-distance shape.
+pub fn bench_far_24(mut b: std.perf.Bencher) -> u64 { build_all(mut b, .Far) }
+
+/// The heaviest whole plant, which a frame builds in one go.
+pub fn bench_heaviest(mut b: std.perf.Bencher) -> u64 {
+    let (pal, list, land) = (scene.mesh.palette(), catalog(), scene.world.Land.of(7))
+    let (most, at) = (0u32, 0u64)
+    let plants = demo_plants(list, 24)
+    for i in 0..24 {
+        let m = build_plant(mut pal, list, land, plants[i], .Whole)
+        if m.verts > most {
+            most = m.verts
+            at = i
+        }
+    }
+    let n: u64 = 0
+    while b.step() { n += build_plant(mut pal, list, land, plants[at], .Whole).verts.to_u64() }
+    n
+}
+
+/// A frame over 500 plants with every mesh already built.
+pub fn bench_pick_500(mut b: std.perf.Bencher) -> u64 {
+    let (pal, list) = (scene.mesh.palette(), catalog())
+    let rig = scene.camera.Rig.new(.{ top: 4.0, floor: -3.0 })
+    rig.fit(2560.0, 1600.0)
+    let view_ = scene.camera.view_of(rig.cam)
+    let bed = PlantBed.new(7)
+    let _ = bed.set(demo_plants(list, 500))
+    let _ = bed.pick(mut pal, rig.cam, view_, 0.0, 1e9)
+    let n: u64 = 0
+    while b.step() { n += bed.pick(mut pal, rig.cam, view_, 0.0).len() }
+    n
+}
+
+/// Giving the bed its 500 plants again with one more, as each planting does.
+pub fn bench_set_500(mut b: std.perf.Bencher) -> u64 {
+    let list = catalog()
+    let bed = PlantBed.new(7)
+    let (some, more) = (demo_plants(list, 500), demo_plants(list, 501))
+    let n: u64 = 0
+    while b.step() {
+        n += bed.set(more)
+        n += bed.set(some)
+    }
+    n
+}
+
+/// Reading the catalogue, once at the start.
+pub fn bench_catalog(mut b: std.perf.Bencher) -> u64 {
+    let n: u64 = 0
+    while b.step() { n += catalog().len() }
+    n
+}
+
+priv fn build_all(mut b: std.perf.Bencher, detail: Detail) -> u64 {
+    let (pal, list, land) = (scene.mesh.palette(), catalog(), scene.world.Land.of(7))
+    let plants = demo_plants(list, 24)
+    let n: u64 = 0
+    while b.step() {
+        for p in plants { n += build_plant(mut pal, list, land, p, detail).verts.to_u64() }
+    }
+    n
+}

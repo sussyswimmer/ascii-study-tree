@@ -1,0 +1,510 @@
+namespace rules.stats
+
+@derive(std.Json)
+priv struct WantSpan { from_ms: i64, offset_s: i64 }
+@derive(std.Json)
+priv struct WantRows { now: i64, today: str, sections: Vec<str>, subjects: Vec<str>, rules: Vec<str>, sessions: Vec<str>, daily: Vec<str> }
+@derive(std.Json)
+priv struct WantAsk { ask: str, range: str, views: Vec<str> }
+@derive(std.Json)
+priv struct WantCase { zone: Vec<WantSpan>, rows: WantRows, asks: Vec<WantAsk> }
+@derive(std.Json)
+priv struct WantStats { made: Vec<WantCase>, slept: WantCase, unread: WantCase, missed: WantCase, read_streak: str, reread: Vec<str> }
+@derive(std.Json)
+priv struct WantLimb { subject: u64, len: f64 }
+@derive(std.Json)
+priv struct WantGarden { points: i64, plants: i64, sections: Vec<str>, subjects: Vec<str>, unlocks: Vec<str>, tree_height: f64, limbs: Vec<WantLimb>, lines: Vec<str> }
+@derive(std.Json)
+priv struct WantDemo { demo: WantCase, sessions: i64, streak: str, today: str, gardens: Vec<WantGarden> }
+
+// ---- rows from text ----
+
+priv fn int(text: str) -> i64 { std.text.parse_i64(text) ?? -999 }
+priv fn maybe(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
+
+priv fn session_of(line: str) -> rules.StatsSession {
+    let f = std.text.split(line, ";")
+    let start = int(f[4])
+    let days: Vec<rules.StatsDay> = []
+    for part in std.text.split(f[9], ",") {
+        let p = std.text.split(part, "=")
+        if p.len() == 2 { days.push(rules.StatsDay { date: p[0].clone(), focused_s: int(p[1]) }) }
+    }
+    let runs: Vec<rules.StatsRun> = []
+    for part in std.text.split(f[10], ",") {
+        let p = std.text.split(part, ":")
+        if p.len() == 3 { runs.push(rules.StatsRun { started_at: start + int(p[0]), ended_at: start + int(p[1]), ended_by: maybe(p[2]) }) }
+    }
+    let blocks: Vec<rules.StatsBlock> = []
+    for part in std.text.split(f[11], ",") {
+        let p = std.text.split(part, ":")
+        if p.len() == 4 {
+            let responded_at: Option<i64> = if p[3] == "" { .None } else { .Some(start + int(p[3])) }
+            blocks.push(rules.StatsBlock { rule_id: p[0].clone(), at: start + int(p[1]), response: rules.parse_block_response(p[2]), responded_at })
+        }
+    }
+    rules.StatsSession {
+        id: f[0].clone(),
+        subject_id: f[1].clone(),
+        source: rules.parse_source(f[2]) ?? .Manual,
+        open: f[3] == "1",
+        started_at: start,
+        ended_at: start + int(f[5]),
+        focused_s: int(f[6]),
+        idle_s: int(f[7]),
+        distracted_s: int(f[8]),
+        days,
+        runs,
+        blocks,
+    }
+}
+
+priv fn data_from(w: WantRows) -> rules.StatsData {
+    let sections: Vec<rules.StatsSection> = []
+    for line in w.sections {
+        let f = std.text.split(line, ";")
+        sections.push(rules.StatsSection { id: f[0].clone(), name: f[1].clone(), sort: int(f[2]), deleted: f[3] == "1" })
+    }
+    let subjects: Vec<rules.StatsSubject> = []
+    for line in w.subjects {
+        let f = std.text.split(line, ";")
+        subjects.push(rules.StatsSubject { id: f[0].clone(), section_id: maybe(f[1]), name: f[2].clone(), color: f[3].clone(), sort: int(f[4]), archived: f[5] == "1", deleted: f[6] == "1", points: int(f[7]) })
+    }
+    let named_rules: Vec<rules.StatsRule> = []
+    for line in w.rules {
+        let f = std.text.split(line, ";")
+        named_rules.push(rules.StatsRule { id: f[0].clone(), label: f[1].clone(), deleted: f[2] == "1" })
+    }
+    let sessions: Vec<rules.StatsSession> = []
+    for line in w.sessions { sessions.push(session_of(line)) }
+    let daily: Vec<rules.StatsDaily> = []
+    for line in w.daily {
+        let f = std.text.split(line, ";")
+        daily.push(rules.StatsDaily { date: f[0].clone(), focused_s: int(f[1]), goal_s: int(f[2]), streak_day: f[3] == "1", freeze_used: f[4] == "1" })
+    }
+    rules.StatsData { now: w.now, today: w.today.clone(), sections, subjects, rules: named_rules, sessions, daily }
+}
+
+priv fn zone_of(list: [WantSpan]) -> base.zone.Zone {
+    let spans: Vec<base.zone.Span> = []
+    for s in list { spans.push(base.zone.Span { from_ms: s.from_ms, offset_s: s.offset_s }) }
+    base.zone.Zone.of(move spans)
+}
+
+// "range;from;to;section;subject;source;term", with "*" where nothing is picked.
+priv fn ask_of(line: str) -> Query {
+    let f = std.text.split(line, ";")
+    Query {
+        range: parse_range_kind(f[0]) ?? .Custom,
+        from: maybe(f[1]),
+        to: maybe(f[2]),
+        section_id: if f[3] == "*" { .None } else { .Some(f[3].clone()) },
+        subject_id: if f[4] == "*" { .None } else { .Some(f[4].clone()) },
+        source: rules.parse_source(f[5]),
+    }
+}
+
+// ---- what each view says, one line each ----
+
+priv fn num(x: f64) -> str { csv_cell(.Number(x)) }
+priv fn or_dash(x: Option<f64>) -> str { match x { .Some(n) => num(n), .None => "-" } }
+priv fn commas(list: Vec<str>) -> str { std.text.join(list, ",") }
+priv fn unit_word(u: rules.shell_stats.Unit) -> str { if u == .Day { "day" } else { "week" } }
+
+// Long lines are kept as their hash.
+priv fn short(line: str) -> str { if line.utf16_count() > 900 { "#${base.fnv1a(line)}" } else { line.clone() } }
+
+priv fn grid_line(grid: HourGrid) -> str {
+    let out: Vec<str> = []
+    for d in 0..grid.rows.len() {
+        for h in 0..grid.rows[d].len() {
+            if grid.rows[d][h] != 0.0 { out.push("${d * 24 + h}=${num(grid.rows[d][h])}") }
+        }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn choices_line(c: Choices) -> str {
+    let a: Vec<str> = []
+    for s in c.sections { a.push("${s.id}=${s.label}") }
+    let b: Vec<str> = []
+    for s in c.subjects { b.push("${s.id}=${s.label}=${s.color}") }
+    "choices ${commas(a)} | ${commas(b)}"
+}
+priv fn overview_line(o: Overview) -> str {
+    "overview ${o.empty} ${o.total_s} ${o.sessions} ${or_dash(o.average_s)} ${or_dash(o.ratio)} ${o.today.focused_s} ${o.today.goal_s} ${o.today.streak_day} ${o.streak.current} ${o.streak.best}"
+}
+priv fn subjects_line(v: BySubject) -> str {
+    let a: Vec<str> = []
+    for s in v.subjects { a.push("${s.id}=${s.label}=${s.color}=${s.section}=${s.deleted}=${s.focused_s}=${num(s.share)}") }
+    let b: Vec<str> = []
+    for s in v.sections { b.push("${s.id}=${s.label}=${s.focused_s}=${num(s.share)}") }
+    "subjects ${v.empty} ${v.total_s} ${commas(a)} | ${commas(b)}"
+}
+priv fn trend_line(t: Trend) -> str {
+    let a: Vec<str> = []
+    for p in t.points { a.push("${p.label}=${num(p.focused_s)}=${or_dash(p.average)}=${or_dash(p.goal_s)}") }
+    "trend ${t.empty} ${unit_word(t.unit)} ${commas(a)}"
+}
+priv fn days_line(t: Trend) -> str {
+    let a: Vec<str> = []
+    for d in t.days { a.push("${d.date}=${d.focused_s}") }
+    "days ${commas(a)}"
+}
+priv fn lockin_line(l: Lockin) -> str {
+    let a: Vec<str> = []
+    for b in l.bins { a.push("${b.count}") }
+    let longest = match l.longest { .Some(r) => "${num(r.seconds)} ${r.started_at} ${r.day} ${r.subject}", .None => "-" }
+    "lockin ${l.empty} ${l.runs} $longest ${commas(a)} ${l.over25} ${l.over60} ${l.over90}"
+}
+priv fn blocked_line(v: Blocked) -> str {
+    let a: Vec<str> = []
+    for r in v.by_rule { a.push("${r.id}=${r.label}=${r.attempts}=${r.back}=${r.allow5}=${r.ignored}") }
+    let b: Vec<str> = []
+    for r in v.top() { b.push(r.id.clone()) }
+    "blocked ${v.empty} ${v.attempts} ${v.back} ${v.allow5} ${v.ignored} ${commas(a)} ${commas(b)} ${unit_word(v.unit)} ${num(v.reclaimed_s)} ${num(v.given_away_s)}"
+}
+priv fn attempts_line(v: Blocked) -> str {
+    let a: Vec<str> = []
+    for d in v.by_day { a.push("${d.label}=${d.attempts}") }
+    "attempts ${commas(a)}"
+}
+priv fn rhythm_line(v: Rhythm) -> str {
+    let a: Vec<str> = []
+    for b in v.best { a.push("${b.hour}=${b.label}=${num(b.focused_s)}") }
+    let b: Vec<str> = []
+    for h in v.hours { b.push(num(h)) }
+    "rhythm ${v.empty} ${commas(a)} ${commas(b)}"
+}
+priv fn distraction_line(v: Distraction) -> str {
+    let a: Vec<str> = []
+    for w in v.worst { a.push("${w.weekday}=${w.hour}=${w.label}=${num(w.lost_s)}") }
+    "distraction ${v.empty} ${v.idle_s} ${v.distracted_s} ${commas(a)}"
+}
+priv fn lost_line(v: Distraction) -> str {
+    let a: Vec<str> = []
+    for s in v.sessions { a.push("${s.id}=${s.subject}=${s.color}=${s.started_at}=${s.day}=${s.focused_s}=${s.idle_s}=${s.distracted_s}") }
+    "lost ${commas(a)}"
+}
+priv fn records_line(v: Records) -> str {
+    let session = match v.longest_session { .Some(s) => "${s.id} ${s.subject} ${s.started_at} ${s.day} ${s.focused_s}", .None => "-" }
+    let day = match v.best_day { .Some(d) => "${d.date} ${d.focused_s}", .None => "-" }
+    let week = match v.best_week { .Some(w) => "${w.from} ${w.to} ${w.focused_s}", .None => "-" }
+    let streak = match v.longest_streak { .Some(s) => "${s.days} ${s.from} ${s.to}", .None => "-" }
+    "records ${v.empty} $session $day $week $streak"
+}
+
+priv fn views_of(data: rules.StatsData, q: Query, r: Range, zone: base.zone.Zone) -> Vec<str> {
+    let o = overview(data, q, r, zone)
+    let by = by_subject(data, q, r)
+    let t = trend(data, q, r)
+    let l = lockin(data, q, r, zone)
+    let b = blocked(data, q, r, zone)
+    let h = rhythm(data, q, r, zone)
+    let d = distraction(data, q, r, zone)
+    let rec = records(data, q, zone)
+    let hashes: Vec<str> = []
+    for csv in [
+        overview_csv(o), subjects_csv(by), sections_csv(by), trend_csv(t), calendar_csv(t), runs_csv(l), blocked_rules_csv(b), blocked_days_csv(b), after_blocked_csv(b),
+        rhythm_csv(h), lost_hours_csv(d), lost_sessions_csv(d, zone), records_csv(rec),
+    ] { hashes.push("${base.fnv1a(csv)}") }
+    [
+        choices_line(filter_choices(data, q)),
+        overview_line(o),
+        subjects_line(by),
+        short(trend_line(t)),
+        short(days_line(t)),
+        lockin_line(l),
+        blocked_line(b),
+        short(attempts_line(b)),
+        rhythm_line(h),
+        short("hours ${grid_line(h.grid)}"),
+        distraction_line(d),
+        short(lost_line(d)),
+        short("lost hours ${grid_line(d.grid)}"),
+        records_line(rec),
+        "csv ${std.text.join(hashes, " ")}",
+    ]
+}
+
+priv fn check_case(name: str, c: WantCase) {
+    let data = data_from(c.rows)
+    let zone = zone_of(c.zone)
+    for a in c.asks {
+        let q = ask_of(a.ask)
+        let term = std.text.split(a.ask, ";")[6].clone()
+        let got = match resolve_range(data, q, term, zone) { .Some(r) => "${r.from} to ${r.to}", .None => "" }
+        assert "$name ${a.ask} $got" == "$name ${a.ask} ${a.range}"
+        if resolve_range(data, q, term, zone) is .Some(r) {
+            let views = views_of(data, q, r, zone)
+            assert views.len() == a.views.len()
+            for i in 0..views.len() { assert "$name ${a.ask} ${views[i]}" == "$name ${a.ask} ${a.views[i]}" }
+        }
+    }
+}
+
+priv fn stats_want() -> WantStats needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<WantStats>(std.sys.Fs.read_text("pkg/rules/vectors/stats.json")?)?
+}
+priv fn demo_want() -> WantDemo needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<WantDemo>(std.sys.Fs.read_text("pkg/rules/vectors/stats-demo.json")?)?
+}
+
+test "made-up rows across clock changes in New York, in Lord Howe and in Kathmandu count as the original counts them" {
+    provide { std.sys.Host } {
+        let w = stats_want()?
+        for i in 0..w.made.len() { check_case("rows $i", w.made[i]) }
+    }
+}
+
+test "the store's own rows: idle time before and after a sleep is on its own hours" {
+    provide { std.sys.Host } {
+        let w = stats_want()?
+        check_case("slept", w.slept)
+        let data = data_from(w.slept.rows)
+        let r = Range { from: "2026-12-20", to: "2026-12-21" }
+        let v = distraction(data, Query { range: .All }, r, base.zone.Zone.utc())
+        let lost: Vec<str> = []
+        for s in v.sessions { lost.push("${s.focused_s} ${s.idle_s}") }
+        assert commas(lost) == "3600 300,1800 1200"
+        let worst: Vec<str> = []
+        for x in v.worst { worst.push("${x.label} ${base.round_up(x.lost_s).to_i64()}") }
+        // No hour asleep, and none left off.
+        assert commas(worst) == "Monday 15:00 to 16:00 1200,Sunday 22:00 to 23:00 300"
+        // The marks of a sleep are no runs.
+        assert lockin(data, Query { range: .All }, r, base.zone.Zone.utc()).runs == 3
+    }
+}
+
+test "the store's own rows: the streak by the user's goals and freezes when the garden was not read for days" {
+    provide { std.sys.Host } {
+        let w = stats_want()?
+        let zone = base.zone.Zone.utc()
+        check_case("unread", w.unread)
+        check_case("missed", w.missed)
+        let all = Query { range: .All }
+        // Rest days by the user's own goals.
+        let unread = data_from(w.unread.rows)
+        assert overview(unread, all, Range { from: "2026-06-01", to: "2026-06-07" }, zone).streak == StreakStats { current: 3, best: 3 }
+        assert (match records(unread, all, zone).longest_streak { .Some(s) => s.days, .None => 0 }) == 3
+        // A week on, Monday was missed and its week's freeze covers it.
+        let missed = data_from(w.missed.rows)
+        let frozen: Vec<str> = []
+        for d in missed.daily {
+            if d.freeze_used { frozen.push(d.date.clone()) }
+        }
+        assert commas(frozen) == "2026-06-08"
+        let streak = overview(missed, all, Range { from: "2026-06-01", to: "2026-06-09" }, zone).streak
+        assert "${streak.current} ${streak.best}" == "3 3"
+        // As the garden says once it is read, which leaves the same days.
+        assert w.read_streak == "3 3"
+        assert commas(w.reread.clone()) == commas(w.missed.rows.daily.clone())
+    }
+}
+
+test "200 days of history count as the original counts them" {
+    provide { std.sys.Host } { check_case("demo", demo_want()?.demo) }
+}
+
+priv fn total_of(data: rules.StatsData, q: Query, r: Range) -> i64 { overview(data, q, r, base.zone.Zone.utc()).total_s }
+
+test "200 days of history: days add up to their rows, parts to the whole, and the streaks agree" {
+    provide { std.sys.Host } {
+        let w = demo_want()?
+        let data = data_from(w.demo.rows)
+        let zone = base.zone.Zone.utc()
+        let all = Query { range: .All }
+        let r = resolve_range(data, all, "", zone) ?? Range { from: "", to: "" }
+        assert w.sessions > 200
+        assert w.sessions == data.sessions.len().to_i64()
+        let daily: Map<str, i64> = Map.new()
+        let total: i64 = 0
+        for d in data.daily {
+            daily.insert(d.date.clone(), d.focused_s)
+            total = total + d.focused_s
+        }
+        for d in trend(data, all, r).days { assert "${d.date} ${d.focused_s}" == "${d.date} ${daily.get_cloned_str(d.date) ?? 0}" }
+        let o = overview(data, all, r, zone)
+        assert "${o.total_s} ${by_subject(data, all, r).total_s} ${o.sessions}" == "$total $total ${w.sessions}"
+        assert total_of(data, Query { range: .All, source: .Some(.Manual) }, r) + total_of(data, Query { range: .All, source: .Some(.Auto) }, r) == total
+        let parts = total_of(data, Query { range: .All, section_id: .Some(NO_SECTION) }, r)
+        for s in data.sections { parts = parts + total_of(data, Query { range: .All, section_id: .Some(s.id.clone()) }, r) }
+        assert parts == total
+        // The runs hold the focused time, so the grid does too; the lost time is laid whole wherever a session has a gap that is not sleep.
+        let run_ms: i64 = 0
+        let runs: i64 = 0
+        for s in data.sessions {
+            for x in s.runs { run_ms = run_ms + x.ended_at - x.started_at }
+            runs = runs + s.runs.len().to_i64()
+        }
+        assert base.round_up(grid_sum(rhythm(data, all, r, zone).grid)) == base.round_up(run_ms.to_f64() / 1000.0)
+        assert lockin(data, all, r, zone).runs == runs
+        let lost = distraction(data, all, r, zone)
+        assert (grid_sum(lost.grid) - (lost.idle_s + lost.distracted_s).to_f64()).abs() < 1.0
+        assert "${o.streak.current} ${o.streak.best}" == w.streak
+        assert "${(match records(data, all, zone).longest_streak { .Some(s) => s.days, .None => 0 })}" == std.text.split(w.streak, " ")[1]
+        assert "${o.today.focused_s} ${o.today.goal_s} ${o.today.streak_day}" == w.today
+        let b = blocked(data, all, r, zone)
+        assert b.attempts > 100 && b.back > b.allow5 && b.reclaimed_s > 0.0 && b.given_away_s > 0.0
+        assert b.reclaimed_s <= (b.back * 300).to_f64() && b.given_away_s <= (b.allow5 * 300).to_f64()
+        let removed = false
+        for s in by_subject(data, all, r).subjects { removed = removed || s.label.ends_with("(removed)") }
+        assert removed
+    }
+}
+
+priv fn grid_sum(grid: HourGrid) -> f64 {
+    let sum = 0.0
+    for row in grid.rows {
+        for x in row { sum = sum + x }
+    }
+    sum
+}
+
+// ---- the garden ----
+
+/// A garden with these sections, subjects, plants and unlocks, and nothing else going on.
+priv fn garden_of(w: WantGarden) -> rules.Garden {
+    let sections: Vec<rules.Section> = []
+    for line in w.sections {
+        let f = std.text.split(line, ";")
+        sections.push(rules.Section { id: f[0].clone(), name: f[1].clone(), sort: int(f[2]) })
+    }
+    let subjects: Vec<rules.Subject> = []
+    for line in w.subjects {
+        let f = std.text.split(line, ";")
+        subjects.push(rules.Subject { id: f[0].clone(), section_id: maybe(f[1]), name: f[2].clone(), color: f[3].clone(), sort: int(f[4]), archived: f[5] == "1", points: int(f[6]), minutes7d: 0, last_studied_at: .None, week: [] })
+    }
+    let plants: Vec<rules.Plant> = []
+    for slot in 0..w.plants { plants.push(rules.Plant { id: "p$slot", session_id: "s$slot", species: "clover", rarity: .Common, slot, planted_at: 0 }) }
+    let unlocks: Vec<rules.Unlock> = []
+    for line in w.unlocks {
+        let f = std.text.split(line, ";")
+        unlocks.push(rules.Unlock { kind: rules.parse_unlock_kind(f[0]) ?? .Species, ref_id: f[1].clone(), at: 0 })
+    }
+    rules.Garden {
+        seed: 7,
+        total_points: w.points,
+        sections,
+        subjects,
+        open_session: .None,
+        start_subject_id: .None,
+        settings: Map.new(),
+        today: rules.Today { date: "2026-12-21", focused_s: 0, goal_s: 0, streak_day: false },
+        streak: rules.Streak { current: 0, best: 0, freeze_left: 1 },
+        goals: [],
+        plants,
+        unlocks,
+        animals_max: 3,
+        visit: .None,
+        stretch_s: 0,
+        inbox_count: 0,
+        tracker: rules.Tracker { on: true, available: true, titles: .On },
+    }
+}
+priv fn limbs_of(w: WantGarden) -> Vec<Limb> {
+    let out: Vec<Limb> = []
+    for l in w.limbs { out.push(Limb { subject: l.subject, len: l.len }) }
+    out
+}
+priv fn earned_line(list: [Earned]) -> str {
+    let a: Vec<str> = []
+    for e in list { a.push("${e.id}=${e.name}=${e.hours}=${e.unlocked}") }
+    commas(a)
+}
+priv fn groups_line(g: GardenStats) -> str {
+    let a: Vec<str> = []
+    for d in g.decor_groups { a.push("${d.name}=${d.here}=${d.total}=${(match d.next_hours { .Some(h) => "$h", .None => "-" })}") }
+    commas(a)
+}
+priv fn garden_lines(g: GardenStats) -> Vec<str> {
+    let out: Vec<str> = ["tree ${num(g.tree_height)} ${g.points} ${g.plants}"]
+    for b in g.branches { out.push("${b.id} ${b.label} ${b.color} ${num(b.length)} ${b.limbs}") }
+    let species: Vec<str> = []
+    for s in g.species { species.push("${s.rarity.word()}=${s.found}=${s.total}") }
+    out.push("species ${commas(species)}")
+    out.push("animals ${earned_line(g.animals)}")
+    out.push("decor ${earned_line(g.decorations)}")
+    out.push("groups ${groups_line(g)}")
+    out.push(branches_csv(g))
+    out.push(species_csv(g))
+    out.push(animals_csv(g))
+    out.push(decorations_csv(g))
+    out
+}
+
+test "the Garden view counts limbs, species, animals and decorations as the original does" {
+    provide { std.sys.Host } {
+        let w = demo_want()?
+        for g in w.gardens {
+            let got = garden_lines(garden_stats(garden_of(g), g.tree_height, limbs_of(g)))
+            assert got.len() == g.lines.len()
+            for i in 0..got.len() { assert got[i] == g.lines[i] }
+        }
+    }
+}
+
+test "the garden of 200 days: its branches, species and animals" {
+    provide { std.sys.Host } {
+        let w = demo_want()?
+        let garden = garden_of(w.gardens[0])
+        let g = garden_stats(garden, w.gardens[0].tree_height, limbs_of(w.gardens[0]))
+        assert "${g.points} ${g.plants} ${g.branches.len()}" == "${garden.total_points} ${garden.plants.len()} ${garden.subjects.len()}"
+        let totals: Vec<str> = []
+        let found: i64 = 0
+        for s in g.species {
+            totals.push("${s.rarity.word()} ${s.total}")
+            found = found + s.found
+        }
+        assert commas(totals) == "common 6,uncommon 6,rare 5,epic 4,legendary 3"
+        let species: i64 = 0
+        let animals: i64 = 0
+        for u in garden.unlocks {
+            if u.kind == .Species { species = species + 1 }
+            if u.kind == .Animal { animals = animals + 1 }
+        }
+        assert found == species
+        let here: i64 = 0
+        for a in g.animals {
+            if a.unlocked { here = here + 1 }
+        }
+        assert here == animals
+        for b in g.branches { assert b.length > 0.0 && b.limbs >= 1 && b.limbs <= 13 }
+    }
+}
+
+test "a small garden: one bough, nothing earned, and decorations a line for each name" {
+    provide { std.sys.Host } {
+        let w = demo_want()?
+        let small = w.gardens[1].clone()
+        let g = garden_stats(garden_of(small), small.tree_height, limbs_of(small))
+        // 0.17 * sqrt(100) with the sprout's 0.45 blended in; a branch of 0.2 * sqrt(25) with no fork yet.
+        assert std.text.fmt_f64_fixed(g.tree_height, 3) == std.text.fmt_f64_fixed((0.45f64 * 0.45 + 1.7 * 1.7).sqrt(), 3)
+        assert branches_csv(g) == "Subject,Branch length,Limbs\r\nA,1,1\r\nB,0,0\r\n"
+        assert std.text.split(species_csv(g), "\r\n")[5] == "legendary,0,3"
+        assert std.text.split(animals_csv(g), "\r\n")[1] == "Snail,1,No"
+        assert groups_line(g) == "Bench=0=1=30,Lantern=0=16=50,Fence=0=1=60,Pond=0=1=70,Birdbath=0=1=80,Beehive=0=1=90"
+        assert csv_name_on(.Decorations, "2026-12-21") == "tilth-decorations-2026-12-21.csv"
+
+        let some = garden_stats(earned(small, 8), small.tree_height, limbs_of(small))
+        // Three of the eight are lanterns, the next at 130 hours.
+        assert groups_line(some) == "Bench=1=1=-,Lantern=3=16=130,Fence=1=1=-,Pond=1=1=-,Birdbath=1=1=-,Beehive=1=1=-"
+        assert groups_line(garden_stats(earned(small, 4), 1.0, [])) == "Bench=1=1=-,Lantern=1=16=110,Fence=1=1=-,Pond=1=1=-,Birdbath=0=1=80,Beehive=0=1=90"
+        for d in garden_stats(earned(small, rules.plants.decor_catalog().decorations.len()), 1.0, []).decor_groups { assert d.here == d.total && d.next_hours is .None }
+        let rows = std.text.split(decorations_csv(some), "\r\n")
+        assert rows.len() == 23
+        assert "${rows[0]}|${rows[1]}|${rows[8]}|${rows[9]}|${rows[21]}|${rows[22]}" == "Decoration,Unlocks at hours,Unlocked|Bench,30,Yes|Lantern,120,Yes|Lantern,130,No|Lantern,250,No|"
+        // Decorations do not unlock animals.
+        for a in some.animals { assert !a.unlocked }
+    }
+}
+
+// The small garden with the first `n` decorations. An animal and a species under a decoration's id are not that decoration.
+priv fn earned(w: WantGarden, n: u64) -> rules.Garden {
+    let garden = garden_of(w)
+    let all = rules.plants.decor_catalog()
+    for i in 0..n { garden.unlocks.push(rules.Unlock { kind: .Decor, ref_id: all.decorations[i].id.clone(), at: i.to_i64() }) }
+    garden.unlocks.push(rules.Unlock { kind: .Animal, ref_id: "beehive", at: 0 })
+    garden.unlocks.push(rules.Unlock { kind: .Species, ref_id: "beehive", at: 0 })
+    garden
+}

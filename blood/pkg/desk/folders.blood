@@ -1,0 +1,123 @@
+/// The folders Tilth reads and writes. Where the system itself answers (Windows, macOS) its answer stands; on Linux they follow from the environment and the
+/// user's own list of folders, by the XDG rules.
+namespace desk.folders
+
+/// This Tilth's own name among programs: its folder under the apps' data, with the garden, its backups and the lock that one copy runs at a time in it, and what
+/// pipes and a Mac's bundle are called by. The Tilth that is installed today is another program, with its garden in `com.tilth.app`, and the two must never open
+/// each other's: one would write into a garden that the other holds open. Until this one takes its place it keeps a folder, and every name the system remembers,
+/// of its own. `desk.h` has the same name for C, and the browser's side of the link lock calls it by the same (`link.setup.HOST_NAME`).
+pub const APP_ID: str = "com.tilth.app.blood"
+/// What the system lists this Tilth as where it starts programs at login.
+pub const APP_NAME: str = "Tilth Blood"
+
+priv const HOME: i32 = 0
+priv const DATA: i32 = 1
+priv const DOWNLOADS: i32 = 2
+priv const APPS: i32 = 3
+priv const ALL_APPS: i32 = 4
+
+priv fn told(which: i32) -> Option<str> needs { desk.Sys } {
+    let room: [u8; 4096] = [0; 4096]
+    let n = desk.Sys.raw_folder(which, mut room)
+    if n == 0 || n > room.len() { .None } else { .Some(std.text.from_utf8_lossy(room[..n])) }
+}
+
+/// `child` in the folder `dir`, as this system writes paths.
+pub fn under(dir: str, child: str) -> str { std.path.join_in(std.path.host_flavor(), dir, child) }
+
+/// The user's own folder.
+pub fn home() -> Option<str> needs { desk.Sys } { told(HOME) }
+
+/// A folder that an environment variable names. The XDG rules pass over one that is not absolute.
+priv fn named(name: str) -> Option<str> needs { std.sys.Env } {
+    let dir = std.sys.Env.var(name) ?? ""
+    if dir.starts_with("/") { .Some(dir) } else { .None }
+}
+
+/// The folder that the garden, its backups and the lock are in. It may not be there yet: make it before use. None when the system names no place for it.
+pub fn data() -> Option<str> needs { desk.Sys, std.sys.Env } {
+    let base = told(DATA)
+    if base is .None && std.os.target() is .Linux {
+        base = named("XDG_DATA_HOME")
+        if base is .None { base = home().map { move h => under(h, ".local/share") } }
+    }
+    base.map { move b => under(b, APP_ID) }
+}
+
+/// Where the user's settings of other programs are, on Linux: the autostart files and the list of folders.
+pub fn config() -> Option<str> needs { desk.Sys, std.sys.Env } {
+    let own = named("XDG_CONFIG_HOME")
+    if own is .Some { own } else { home().map { move h => under(h, ".config") } }
+}
+
+/// The folder that exports are written to: Downloads, else the user's own folder. None when neither is there.
+pub fn downloads() -> Option<str> needs { desk.Sys, std.sys.Env, std.sys.Fs } {
+    let own = home()
+    let down = told(DOWNLOADS)
+    if down is .None && std.os.target() is .Linux && own is .Some(h) && config() is .Some(c) {
+        let text = (try std.sys.Fs.read(under(c, "user-dirs.dirs"))).ok()
+        if text is .Some(t) { down = user_dir(std.text.from_utf8_lossy(t), h, "XDG_DOWNLOAD_DIR") }
+    }
+    if down is .Some(d) && is_dir(d) { return .Some(d.clone()) }
+    if own is .Some(h) && is_dir(h) { return .Some(h.clone()) }
+    .None
+}
+
+/// A link to a folder counts as that folder: Downloads is often one, to a bigger disk.
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let there = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok()
+    if there is .Some(s) { s.kind is .Dir } else { false }
+}
+
+/// The folders with the menus' entries for apps, the user's own first: the Start menu on Windows, `applications` under every data folder on Linux.
+pub fn menus() -> Vec<str> needs { desk.Sys, std.sys.Env } {
+    let out: Vec<str> = []
+    if std.os.target() is .Windows {
+        for which in [APPS, ALL_APPS] { if told(which) is .Some(d) { out.push(d) } }
+    }
+    if std.os.target() is .Linux {
+        let own = std.sys.Env.var_non_empty("XDG_DATA_HOME")
+        if own is .None { own = home().map { move h => under(h, ".local/share") } }
+        let shared = std.sys.Env.var_non_empty("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share"
+        if own is .Some(d) { out.push(under(d, "applications")) }
+        for d in shared.split(":") { if d.len > 0 { out.push(under(d, "applications")) } }
+    }
+    out
+}
+
+/// A folder in the text of `user-dirs.dirs`: lines as `XDG_DOWNLOAD_DIR="$HOME/Downloads"`. None when it is not named, or is the home folder itself, which
+/// is how a folder is turned off.
+pub fn user_dir(text: str, home: str, name: str) -> Option<str> {
+    for line in text.split("\n") {
+        let at = (try line.find("=")).ok() ?? continue
+        if blank_trimmed(line[..at]) != name { continue }
+        let value = blank_trimmed(line[at + 1..])
+        if value.len() < 2 || !value.starts_with("\"") || !value.ends_with("\"") { continue }
+        let inside: view str = value[1..value.len() - 1]
+        if inside == r"$HOME/" { continue }
+        if inside.starts_with(r"$HOME/") { return .Some(std.path.join_in(.Posix, home, unescaped(inside[r"$HOME/".len()..]))) }
+        if inside.starts_with("/") { return .Some(unescaped(inside)) }
+    }
+    .None
+}
+
+/// Spaces and tabs off both ends.
+priv fn blank_trimmed(s: str) -> str {
+    let b: [u8] = s
+    let from: u64 = 0
+    let to = b.len
+    while from < to && (b[from] == ' ' || b[from] == '\t') { from += 1 }
+    while to > from && (b[to - 1] == ' ' || b[to - 1] == '\t') { to -= 1 }
+    s[from..to].clone()
+}
+
+/// A shell's `\x` read as `x`.
+priv fn unescaped(s: str) -> str {
+    let out = ""
+    let taken = false
+    for c: u32 in s.chars() {
+        taken = c == 92 && !taken
+        if !taken { out.push_scalar(c) }
+    }
+    out
+}

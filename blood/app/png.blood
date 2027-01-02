@@ -1,0 +1,62 @@
+/// Reads the pictures that Tilth carries for the tray: PNG files of 8-bit RGBA that are not interlaced, which is all that tools/embed writes.
+namespace app.png
+
+/// A picture as rows of RGBA, from the top.
+@derive(Eq)
+pub struct Image { pub w: u32, pub h: u32, pub rgba: Vec<u8> }
+
+/// The picture in `file`, or none when it is not one of those.
+pub fn read(file: [u8]) -> Option<app.png.Image> {
+    let w: u64 = 0
+    let h: u64 = 0
+    let packed: Vec<u8> = []
+    let at: u64 = 8
+    while at + 12 <= file.len() {
+        let size = std.bytes.load_u32_be(file, at).to_u64()
+        let body = at + 8
+        if size > file.len() - body - 4 { return .None }
+        let kind = file[at + 4..at + 8]
+        if kind == b"IHDR" {
+            if size < 13 || file[body + 8] != 8 || file[body + 9] != 6 || file[body + 12] != 0 { return .None }
+            w = std.bytes.load_u32_be(file, body).to_u64()
+            h = std.bytes.load_u32_be(file, body + 4).to_u64()
+        } else if kind == b"IDAT" {
+            for i in body..body + size { packed.push(file[i]) }
+        }
+        at = body + size + 4
+    }
+    if w == 0 || h == 0 || w > 1024 || h > 1024 { return .None }
+    let row = w * 4
+    let .Some(lines) = (try std.compress.deflate.inflate_into_exact(packed, h * (row + 1), 64)).ok() else { return .None }
+    let out: Vec<u8> = []
+    for y in 0..h {
+        let from = y * (row + 1)
+        let filter = lines[from]
+        if filter > 4 { return .None }
+        for x in 0..row {
+            let left: u8 = if x >= 4 { out[y * row + x - 4] } else { 0 }
+            let up: u8 = if y > 0 { out[(y - 1) * row + x] } else { 0 }
+            let corner: u8 = if y > 0 && x >= 4 { out[(y - 1) * row + x - 4] } else { 0 }
+            let guess: u8 = match filter {
+                1 => left
+                2 => up
+                3 => ((left.to_u32() + up.to_u32()) / 2).to_u8()
+                4 => nearest(left, up, corner)
+                _ => 0
+            }
+            out.push(lines[from + 1 + x].wrapping_add(guess))
+        }
+    }
+    .Some(Image { w: w.to_u32(), h: h.to_u32(), rgba: move out })
+}
+
+/// The one of the three neighbours that lies nearest to left + up - corner (PNG's fourth filter).
+priv fn nearest(left: u8, up: u8, corner: u8) -> u8 {
+    let a = left.to_i32()
+    let b = up.to_i32()
+    let c = corner.to_i32()
+    let to_a = (b - c).abs()
+    let to_b = (a - c).abs()
+    let to_c = (a + b - c - c).abs()
+    if to_a <= to_b && to_a <= to_c { left } else if to_b <= to_c { up } else { corner }
+}

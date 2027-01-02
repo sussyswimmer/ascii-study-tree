@@ -1,0 +1,533 @@
+/// How onboarding is drawn: one card at the window's left over the dimmed garden, with the mark and the step at its head, the step's
+/// own words and controls, and at its foot the quiet way out first and the way on last. What it keeps and does is in onboarding.blood.
+namespace app.onboarding_draw
+
+/// The card's width where the window has room for it.
+pub const CARD_W: f32 = 600.0
+/// The narrowest the card gets in a window smaller than any the app opens in.
+const CARD_MIN_W: f32 = 280.0
+/// A window this tall or less closes the card up.
+pub const SHORT_H: f32 = 640.0
+/// The way on is never narrower than this.
+pub const FORWARD_W: f32 = 96.0
+pub const CHECK: f32 = 18.0
+pub const CHECK_ROW_H: f32 = 32.0
+/// What a list reaches past its left, where the keyboard's ring goes round the first thing in a row: the list clips what it holds.
+pub const RING_ROOM: f32 = 5.0
+
+// ---- where things are, for the keyboard ----
+
+pub fn wrap_id() -> ui.Id { app.over_at("onboarding").child("wrap") }
+pub fn card_id() -> ui.Id { wrap_id().child("card") }
+/// The list of rows: its scroll is the child "body", so a row the keyboard moves to can be brought into sight.
+pub fn list_id() -> ui.Id { card_id().child("rows") }
+priv fn rows_id() -> ui.Id { list_id().child("body").child("in") }
+pub fn entry_id() -> ui.Id { card_id().child("entry").child("name").child("in") }
+pub fn section_id() -> ui.Id { card_id().child("section").child("name").child("in") }
+pub fn forward_id() -> ui.Id { card_id().child("foot").child("forward").child("action") }
+pub fn skip_id() -> ui.Id { card_id().child("foot").child("skip").child("action") }
+pub fn restart_id() -> ui.Id { card_id().child("foot").child("restart").child("action") }
+pub fn template_id(i: u64) -> ui.Id { card_id().child("templates").child("t$i").child("action") }
+pub fn add_id() -> ui.Id { card_id().child("entry").child("add").child("action") }
+pub fn add_section_id() -> ui.Id { card_id().child("section").child("add").child("action") }
+/// A section's row by its key, and a subject's.
+pub fn group_id(key: i64) -> ui.Id { rows_id().child("g$key") }
+pub fn row_id(key: i64) -> ui.Id { rows_id().child("r$key") }
+pub fn remove_id(key: i64) -> ui.Id { row_id(key).child("in").child("line").child("remove").child("action") }
+pub fn remove_group_id(key: i64) -> ui.Id { group_id(key).child("line").child("remove").child("action") }
+/// The box a row's name is typed in: a section's or a subject's, whichever has this key.
+pub fn name_id(s: app.State, key: i64) -> ui.Id {
+    for g in s.onboarding.draft.sections { if g.key == key { return group_id(key).child("line").child("name").child("in") } }
+    row_id(key).child("in").child("line").child("name").child("in")
+}
+pub fn pick_id(who: app.onboarding.Pick) -> ui.Id {
+    match who {
+        .Entry => card_id().child("entry").child("pick").child("action")
+        .Row(key) => row_id(key).child("in").child("line").child("pick").child("action")
+    }
+}
+/// The box of the step about launching at login.
+pub fn login_id() -> ui.Id { card_id().child("login").child("box").child("action") }
+
+/// The apps step's box for a rule, by the rule's id: the boxes stand two to a row, the study apps and then the ones that pull away.
+pub fn check_id(all: [rules.Rule], id: str) -> ui.Id {
+    let choices = rules.shell_onboard.app_choices(all)
+    let rows = rows_id()
+    for i in 0..choices.allow.len() { if all[choices.allow[i]].id == id { return rows.child("allow").index(i / 2).child("c-$id").child("action") } }
+    for i in 0..choices.block.len() { if all[choices.block[i]].id == id { return rows.child("block").index(i / 2).child("c-$id").child("action") } }
+    ui.Id.none()
+}
+
+/// The first box of the apps step: the first allow rule, else the first block rule.
+pub fn first_check(all: [rules.Rule]) -> Option<str> {
+    let choices = rules.shell_onboard.app_choices(all)
+    if choices.allow.len() > 0 { return .Some(all[choices.allow[0]].id.clone()) }
+    if choices.block.len() > 0 { return .Some(all[choices.block[0]].id.clone()) }
+    .None
+}
+
+/// The subjects' keys in the order their rows stand: each section's, then those in no section.
+pub fn row_order(s: app.State) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in rules.shell_onboard.draft_order(s.onboarding.draft) { out.push(s.onboarding.draft.subjects[i].key) }
+    out
+}
+
+// ---- parts ----
+
+priv fn gap(mut v: ui.View<app.onboarding.Msg>, key: str, h: f32) { v.spacer(key, .Fill, .Fixed(h)) }
+
+priv fn words(mut v: ui.View<app.onboarding.Msg>, key: str, text: str, pt: f32, line: f32, ink: ui.Color) {
+    let st = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: line, trim_line_height: false, ..app.theme.sans(pt) }, ink), text))
+    app.faces.write_box(mut v, key, text, .Fill, .Hug, st)
+}
+
+/// A quiet line under a step's controls.
+priv fn label(mut v: ui.View<app.onboarding.Msg>, key: str, text: str) { words(mut v, key, text, app.theme.T_SMALL, 18.125, app.theme.ink2()) }
+
+/// Where a name is typed, at a height of the row's own. The field is the child "in".
+priv fn field(mut v: ui.View<app.onboarding.Msg>, key: str, name: str, value: str, hint: str, w: ui.Sizing, h: f32, heavy: bool, wrong: bool, send: |move str| -> app.onboarding.Msg, move enter: Option<app.onboarding.Msg>) {
+    v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
+        let look = app.theme.field()
+        // An empty field shows its hint in the style's own colour, so that is the quiet one until something is typed.
+        let ink: Option<ui.Color> = if value == "" { .Some(app.theme.ink3()) } else { look.color }
+        let st = v.style(ui.Style { font: app.faces.of(if heavy { app.theme.semi(app.theme.T_BODY) } else { look.font }, value), color: ink, ..look })
+        v.field("in", hint, value, ui.FieldSpec { w: .Fill, h: .Fixed(h), style: st }, send)
+        v.describe_label(if wrong { "$name, needs a fix" } else { name })
+        if move enter is .Some(msg) { v.on_key(.Enter, ui.Mods {}, move msg) }
+    }
+}
+
+/// A box that opens a list of sections under itself: it shows the one picked, and a small arrow. Its press, focus and name are "action".
+priv fn pick(mut v: ui.View<app.onboarding.Msg>, key: str, name: str, word: str, w: f32, h: f32, who: app.onboarding.Pick) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), ..app.theme.field() })
+        v.button_box("action", "", .Fill, .Fill, st, app.onboarding.Msg.OpenPick { who, x: 24.0, y: 24.0 })
+        v.cursor(.Pointer)
+        // The list opens under the box, wherever the rows have scrolled it to.
+        v.on_input({ (move e: ui.InputEvent) -> ui.Reply<app.onboarding.Msg> =>
+            let open = app.onboarding.Msg.OpenPick { who, x: e.rect.x, y: e.rect.y + e.rect.h + 2.0 }
+            match e.kind {
+                .Down { button: _, clicks: _ } => .Send(open)
+                .Key { key, repeat: _ } => if key is .Enter || key is .Space || key is .Down { .Send(open) } else { .Pass }
+                _ => .Pass
+            }
+        })
+        v.describe_label(name)
+        v.describe(0u8, word)
+        app.kit.select_face(mut v, word, app.theme.sans(app.theme.T_BODY), w)
+    }
+}
+
+/// A checkbox with its name and, under it, a quiet word about it. The whole row is pressed; its press, focus and name are "action".
+priv fn check(mut v: ui.View<app.onboarding.Msg>, key: str, name: str, flag: str, on: bool, w: ui.Sizing, move msg: app.onboarding.Msg) {
+    v.stack(key, ui.Box { w, h: .Hug, min_h: CHECK_ROW_H }) { mut v =>
+        let id = v.scope_id().child("action")
+        // The whole row is pressed; the ring of the keyboard goes round the box alone.
+        let st = v.style(ui.Style { focus_for: ui.Id.none(), radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.cursor(.Pointer)
+        v.describe_switch(on)
+        v.describe_label(if flag == "" { name } else { "$name. $flag" })
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(0.0, 5.0) })
+        v.col("face", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.decorative()
+            v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                v.col("lead", ui.Box { w: .Fixed(CHECK), h: .Fixed(CHECK + 1.0), justify: .End }) { mut v =>
+                    let lit = v.is_hovered(id)
+                    let frame = v.style(app.kit.tick_look(on, lit, id))
+                    v.stack("box", ui.Box { style: frame, w: .Fixed(CHECK), h: .Fixed(CHECK) }) { mut v =>
+                        if on { v.canvas_static("tick", ui.Size { w: CHECK, h: CHECK }) { mut c => app.kit.paint_tick(mut c, CHECK) } }
+                    }
+                }
+                words(mut v, "name", name, app.theme.T_BODY, 20.3, app.theme.ink())
+            }
+            if flag != "" {
+                let under = v.style(ui.Style { pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+                v.col("flag", ui.Box { style: under, w: .Fill, h: .Hug }) { mut v => words(mut v, "words", flag, app.theme.T_SMALL, 18.125, app.theme.ink3()) }
+            }
+        }
+    }
+}
+
+/// A problem said in place, and what the store refused.
+priv fn problem(mut v: ui.View<app.onboarding.Msg>, key: str, text: str) { app.kit.problem(mut v, key, text) }
+
+/// The card's head: the garden's mark, and where this step stands.
+priv fn head(s: app.State, mut v: ui.View<app.onboarding.Msg>) {
+    v.row("head", ui.Box { w: .Fill, h: .Fixed(18.0), align: .Center }) { mut v =>
+        app.kit.text(mut v, "mark", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
+        v.decorative()
+        v.spacer("room", .Fill, .Fixed(0.0))
+        app.kit.steps(mut v, "steps", app.onboarding.step_at(s), app.onboarding.steps(s).len())
+    }
+}
+
+/// The step's question and what it is about. `short` closes them up in a low window.
+priv fn title(mut v: ui.View<app.onboarding.Msg>, short: bool, question: str, lede: str) {
+    gap(mut v, "g-title", if short { 10.0 } else { 16.0 })
+    let pt: f32 = if short { 18.0 } else { 21.0 }
+    let st = v.style(app.theme.text(ui.Font { line_height: pt * 1.25, trim_line_height: false, ..app.theme.mono(pt) }, app.theme.ink()))
+    v.text_box("title", question, .Fill, .Hug, st)
+    v.describe_heading()
+    gap(mut v, "g-lede", if short { 6.0 } else { 8.0 })
+    let size: f32 = if short { app.theme.T_BODY } else { 15.0 }
+    words(mut v, "lede", lede, size, size * 1.55, app.theme.ink2())
+}
+
+/// The card's foot: the quiet way out first, the way on last. A button that waits keeps its place and its focus.
+priv fn foot(s: app.State, mut v: ui.View<app.onboarding.Msg>, short: bool, dead: bool) {
+    let busy = s.onboarding.busy
+    gap(mut v, "g-foot", (if short { 10.0 } else { 16.0 }) + 6.0)
+    v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+        app.kit.button(mut v, "skip", "Skip", app.kit.Btn { kind: .Quiet, waits: busy }, app.onboarding.Msg.Skip)
+        let word = rules.settings_ui.forward_word(app.onboarding.steps(s), s.onboarding.step)
+        app.kit.button(mut v, "forward", word, app.kit.Btn { kind: .Primary, disabled: dead, waits: busy, w: .Fixed(FORWARD_W) }, app.onboarding.Msg.Forward)
+    }
+}
+
+// ---- the subjects step ----
+
+priv fn typed(move t: str) -> app.onboarding.Msg { app.onboarding.Msg.Entry(move t) }
+priv fn typed_section(move t: str) -> app.onboarding.Msg { app.onboarding.Msg.SectionName(move t) }
+priv fn in_menu(m: app.kit.MenuMsg) -> app.onboarding.Msg { app.onboarding.Msg.Menu(m) }
+
+/// A name as a button says it of its row.
+priv fn spoken(name: str, none: str) -> str {
+    let clean = rules.classify.trim(name)
+    if clean == "" { none.clone() } else { clean }
+}
+
+/// One subject's row: its name, its section where there are sections, and the way to take it out. What is wrong with it stands under it.
+priv fn subject_row(s: app.State, mut v: ui.View<app.onboarding.Msg>, row: rules.shell_onboard.DraftSubject, inset: bool) {
+    let key = row.key
+    let wrong = s.onboarding.problems.lookup(key)
+    v.row("r$key", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if inset {
+            // A section's subjects hang from a rule at their left.
+            v.spacer("lead", .Fixed(10.0), .Fixed(0.0))
+            let line = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+            v.rect("rule", ui.Box { style: line, w: .Fixed(1.0), h: .Fill })
+            v.decorative()
+            v.spacer("air", .Fixed(12.0), .Fixed(0.0))
+        }
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(0.0, 3.0) })
+        v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                field(mut v, "name", "Subject name", row.name, "", .Fill, app.theme.FIELD_H, false, wrong is .Some(_), { (move t: str) -> app.onboarding.Msg => app.onboarding.Msg.RowName { key, name: move t } }, .None)
+                if s.onboarding.draft.sections.len() > 0 {
+                    let now = app.onboarding.section_known(s, row.section)
+                    pick(mut v, "pick", "Section for ${spoken(row.name, "this subject")}", section_name(s, now), 150.0, app.theme.FIELD_H, .Row(key))
+                }
+                app.kit.button_named(mut v, "remove", "Remove", "Remove ${spoken(row.name, "this subject")}", app.kit.Btn { kind: .Quiet, small: true }, app.onboarding.Msg.RemoveRow(key))
+            }
+            if wrong is .Some(why) { problem(mut v, "problem", why) }
+        }
+    }
+}
+
+/// The name a box shows for the section picked in it.
+priv fn section_name(s: app.State, key: Option<i64>) -> str {
+    if key is .Some(k) {
+        for g in s.onboarding.draft.sections { if g.key == k { return app.onboarding.section_word(g.name) } }
+    }
+    "No section"
+}
+
+/// The rows: each section with its subjects under it, then the subjects in no section.
+priv fn rows(s: app.State, mut v: ui.View<app.onboarding.Msg>, most: f32) {
+    let draft = s.onboarding.draft
+    // Room for a row's focus ring at the left, and for the scroll's own at the right.
+    v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: most }) { mut v =>
+            v.margin_x(-RING_ROOM, 0.0)
+            let pad = v.style(ui.Style { pad: ui.Insets { left: RING_ROOM, top: 2.0, right: 6.0, bottom: 2.0 } })
+            v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+                let first = true
+                for g in draft.sections {
+                    let key = g.key
+                    if !first { gap(mut v, "above-$key", 12.0) }
+                    first = false
+                    let wrong = s.onboarding.problems.lookup(key)
+                    let head = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0) })
+                    v.col("g$key", ui.Box { style: head, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            field(mut v, "name", "Section name", g.name, "", .Fill, app.theme.FIELD_H, true, wrong is .Some(_), { (move t: str) -> app.onboarding.Msg => app.onboarding.Msg.GroupName { key, name: move t } }, .None)
+                            app.kit.button_named(mut v, "remove", "Remove section", "Remove section ${spoken(g.name, "Untitled")}", app.kit.Btn { kind: .Quiet, small: true }, app.onboarding.Msg.RemoveGroup(key))
+                        }
+                        if wrong is .Some(why) { problem(mut v, "problem", why) }
+                    }
+                    let any = false
+                    for row in draft.subjects {
+                        if row.section == .Some(key) {
+                            if !any { gap(mut v, "under-$key", 2.0) }
+                            any = true
+                            subject_row(s, mut v, row, true)
+                        }
+                    }
+                }
+                let loose = false
+                for row in draft.subjects {
+                    if app.onboarding.section_known(s, row.section) is .None {
+                        if !loose {
+                            if !first { gap(mut v, "above-loose", 12.0) }
+                            if draft.sections.len() > 0 { label(mut v, "loose", "No section") }
+                        }
+                        loose = true
+                        first = false
+                        subject_row(s, mut v, row, false)
+                    }
+                }
+                if draft.subjects.len() == 0 && draft.sections.len() == 0 {
+                    let quiet = v.style(ui.Style { pad: ui.Insets.xy(0.0, 6.0) })
+                    v.col("empty", ui.Box { style: quiet, w: .Fill, h: .Hug }) { mut v => words(mut v, "words", "Nothing added yet.", app.theme.T_BODY, 20.3, app.theme.ink3()) }
+                }
+            }
+        }
+    }
+}
+
+priv fn subjects(s: app.State, mut v: ui.View<app.onboarding.Msg>, short: bool, room: f32) {
+    let between: f32 = if short { 10.0 } else { 16.0 }
+    let tall: f32 = if short { app.theme.FIELD_H } else { 40.0 }
+    title(mut v, short, "What are you studying for?", "Type your subjects, one at a time or one a line. Each one grows a branch on your tree. You can change them all later.")
+    gap(mut v, "g-entry", between)
+    v.row("entry", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        field(mut v, "name", "Add a subject", s.onboarding.entry, "A subject, then Enter", .Fill, tall, false, false, typed, .Some(app.onboarding.Msg.Add))
+        if s.onboarding.draft.sections.len() > 0 {
+            let now = app.onboarding.section_known(s, s.onboarding.into)
+            pick(mut v, "pick", "Section for new subjects", section_name(s, now), 117.0, tall, .Entry)
+        }
+        app.kit.button(mut v, "add", "Add", app.kit.Btn { h: tall }, app.onboarding.Msg.Add)
+    }
+    gap(mut v, "g-templates", between)
+    v.row("templates", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+        v.row("label", ui.Box { style: pad, w: .Hug, h: .Hug }) { mut v => app.kit.text(mut v, "from", "Or start from", app.theme.small()) }
+        let all = rules.shell_onboard.templates()
+        for i in 0..all.len() {
+            let done = s.onboarding.applied.contains(all[i].id)
+            let says = if done { "${all[i].name} added" } else { "Add the ${all[i].name} template" }
+            app.kit.button_named(mut v, "t$i", all[i].name, says, app.kit.Btn { small: true, disabled: done }, app.onboarding.Msg.Template(i))
+        }
+    }
+    let wrong = s.onboarding.problems.len() > 0
+    let said: f32 = (if s.onboarding.error != "" { 30.0 + between } else { 0.0 }) + (if wrong { 30.0 + between } else { 0.0 })
+    gap(mut v, "g-rows", between)
+    rows(s, mut v, list_max(v.vp().h, short, room - said))
+    gap(mut v, "g-section", between)
+    v.row("section", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        field(mut v, "name", "New section name", s.onboarding.section_name, "A section, like a course or exam", .Fill, tall, false, false, typed_section, .Some(app.onboarding.Msg.AddSection))
+        app.kit.button(mut v, "add", "Add section", app.kit.Btn { h: tall }, app.onboarding.Msg.AddSection)
+    }
+    if s.onboarding.error != "" {
+        gap(mut v, "g-error", between)
+        problem(mut v, "error", s.onboarding.error)
+    }
+    if wrong {
+        gap(mut v, "g-wrong", between)
+        problem(mut v, "wrong", "Some names need a fix before Tilth can plant them.")
+    }
+    foot(s, mut v, short, app.onboarding.count(s) == 0)
+}
+
+/// How tall the list of rows may be: two fifths of the window, three tenths in a low one, and never more than the card has left, so the
+/// list gives way and the buttons stay in sight.
+pub fn list_max(window_h: f32, short: bool, left: f32) -> f32 {
+    let share = window_h * (if short { 0.3 } else { 0.4 })
+    (if left < share { left } else { share }).max(44.0)
+}
+
+/// What the subjects step takes besides its list of rows, in a window of this height.
+pub fn subjects_fixed(short: bool) -> f32 {
+    if short { 14.0 + 18.0 + 10.0 + 22.5 + 6.0 + 43.4 + 10.0 + 36.0 + 10.0 + 30.0 + 10.0 + 10.0 + 36.0 + 16.0 + 36.0 + 14.0 + 2.0 } else {
+        24.0 + 18.0 + 16.0 + 26.25 + 8.0 + 46.5 + 16.0 + 40.0 + 16.0 + 30.0 + 16.0 + 16.0 + 40.0 + 22.0 + 36.0 + 22.0 + 2.0
+    }
+}
+
+// ---- the apps step ----
+
+/// Two columns of boxes, in rule order, row by row.
+priv fn checks(s: app.State, mut v: ui.View<app.onboarding.Msg>, key: str, name: str, all: [rules.Rule], places: [u64]) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 8.0 } })
+    v.col(key, ui.Box { style: pad, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.describe_label(name)
+        let i: u64 = 0
+        while i < places.len() {
+            v.row_ix(i / 2, ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+                for j in i..std.num.min(i + 2, places.len()) {
+                    let r = all[places[j]]
+                    let on = app.onboarding.is_on(s, r)
+                    check(mut v, "c-${r.id}", r.label, rules.shell_detect.flag_text(r.kind, r.flag), on, .Fill, app.onboarding.Msg.Check { id: r.id.clone(), on: !on })
+                }
+                if i + 1 >= places.len() { v.spacer("odd", .Fill, .Fixed(0.0)) }
+            }
+            i += 2
+        }
+    }
+}
+
+/// What the apps step says under its question.
+const APPS_LEDE: str = "Tilth can notice study on its own and keep it for you to review. It keeps which rule matched, never a window title."
+
+/// What the apps step takes besides its list of boxes, in a card this wide inside.
+pub fn apps_fixed(short: bool, inner_w: f32, error: bool) -> f32 {
+    let between: f32 = if short { 10.0 } else { 16.0 }
+    let size: f32 = if short { app.theme.T_BODY } else { 15.0 }
+    let lede = app.visits_words.wrap(APPS_LEDE, inner_w, size, .Sans).len().to_f32() * size * 1.55
+    let said: f32 = if error { 30.0 + between } else { 0.0 }
+    let pads: f32 = if short { 14.0 + 14.0 } else { 24.0 + 22.0 }
+    let head: f32 = if short { 10.0 + 22.5 + 6.0 } else { 16.0 + 26.25 + 8.0 }
+    pads + 18.0 + head + lede + between + between + 18.125 + said + between + 6.0 + app.theme.BTN_H + 2.0
+}
+
+priv fn apps(s: app.State, mut v: ui.View<app.onboarding.Msg>, short: bool, room: f32) {
+    let between: f32 = if short { 10.0 } else { 16.0 }
+    title(mut v, short, "Which apps count as study?", APPS_LEDE)
+    if s.onboarding.apps is .Some(all) {
+        let choices = rules.shell_onboard.app_choices(all)
+        gap(mut v, "g-rows", between)
+        // The list has all the room the card has left, and gives way before the buttons do.
+        v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: room.max(CHECK_ROW_H * 2.0) }) { mut v =>
+                v.margin_x(-RING_ROOM, 0.0)
+                let pad = v.style(ui.Style { pad: ui.Insets { left: RING_ROOM, top: 2.0, right: 6.0, bottom: 2.0 } })
+                v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+                    checks(s, mut v, "allow", "Which apps count as study?", all, choices.allow)
+                    gap(mut v, "g-sub", 14.0)
+                    app.kit.text(mut v, "sub", "Which ones pull you away?", ui.Style { font: ui.Font { line_height: 20.3, trim_line_height: false, ..app.theme.semi(app.theme.T_BODY) }, color: .Some(app.theme.ink()) })
+                    v.describe_heading()
+                    gap(mut v, "g-block", 4.0)
+                    checks(s, mut v, "block", "Which ones pull you away?", all, choices.block)
+                }
+            }
+        }
+    }
+    gap(mut v, "g-note", between)
+    label(mut v, "note", "You can change these any time in Rules.")
+    if s.onboarding.error != "" {
+        gap(mut v, "g-error", between)
+        problem(mut v, "error", s.onboarding.error)
+    }
+    foot(s, mut v, short, s.onboarding.apps is .None)
+}
+
+// ---- launch at login ----
+
+priv fn login(s: app.State, mut v: ui.View<app.onboarding.Msg>, short: bool) {
+    let between: f32 = if short { 10.0 } else { 16.0 }
+    let (tray, mac) = if s.onboarding.desktop is .Some(d) { (d.tray, d.mac) } else { (true, false) }
+    title(mut v, short, "Launch Tilth at login?", rules.mac.login_lede(tray, mac))
+    gap(mut v, "g-login", between)
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 4.0 } })
+    v.row("login", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+        check(mut v, "box", "Launch at login", "", s.onboarding.login_on, .Hug, app.onboarding.Msg.Login(!s.onboarding.login_on))
+    }
+    gap(mut v, "g-note", between)
+    label(mut v, "note", "You can change this any time in Settings.")
+    if s.onboarding.error != "" {
+        gap(mut v, "g-error", between)
+        problem(mut v, "error", s.onboarding.error)
+    }
+    foot(s, mut v, short, false)
+}
+
+// ---- window titles, on a Mac ----
+
+priv fn titles(s: app.State, mut v: ui.View<app.onboarding.Msg>, short: bool) {
+    let between: f32 = if short { 10.0 } else { 16.0 }
+    let list: Option<rules.TitlesList> = if s.onboarding.desktop is .Some(d) { d.titles_list } else { .None }
+    let given = app.onboarding.titles_given(s)
+    let busy = s.onboarding.busy
+    title(mut v, short, rules.mac.TITLES_TITLE, rules.mac.titles_lede(list))
+    gap(mut v, "g-points", between - 2.0)
+    // What the permission does and does not allow: three short lines, each behind a small mark of the garden's kind.
+    let frame = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0), radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.line_raised()), bg: .Some(app.theme.raise()) })
+    v.col("points", ui.Box { style: frame, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        for i in 0..rules.mac.TITLES_POINTS.len() {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                let mark = v.style(app.theme.text(ui.Font { line_height: 21.0, trim_line_height: false, ..app.theme.mono(10.0) }, app.theme.ink2()))
+                v.text("mark", "\u{25c6}", mark)
+                v.decorative()
+                words(mut v, "words", rules.mac.TITLES_POINTS[i], app.theme.T_BODY, 21.0, app.theme.ink())
+            }
+        }
+    }
+    if !given {
+        gap(mut v, "g-without", between)
+        label(mut v, "without", "${rules.mac.TITLES_WITHOUT} ${rules.mac.TITLES_LATER}")
+    }
+    // What to do once System Settings is open, and that it worked: read out as it comes.
+    let open: Option<rules.Source> = .None
+    if s.read is .Some(g) { if g.open_session is .Some(x) { open = .Some(x.source) } }
+    let ends = rules.mac.restart_note(open)
+    let next = if ends == "" { rules.mac.titles_asked(list) } else { "${rules.mac.titles_asked(list)} $ends" }
+    let told = if given { rules.mac.TITLES_GIVEN } else if s.onboarding.asked { next } else { "" }
+    if told != "" {
+        gap(mut v, "g-asked", between)
+        words(mut v, "asked", told, app.theme.T_BODY, 22.4, app.theme.ink())
+        v.describe_live_polite()
+    }
+    if s.onboarding.error != "" && !given {
+        gap(mut v, "g-error", between)
+        problem(mut v, "error", s.onboarding.error)
+    }
+    gap(mut v, "g-foot", between + 6.0)
+    v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+        if given {
+            app.kit.button(mut v, "forward", "Done", app.kit.Btn { kind: .Primary, w: .Fixed(FORWARD_W) }, app.onboarding.Msg.Forward)
+        } else {
+            app.kit.button(mut v, "skip", "Not now", app.kit.Btn { kind: .Quiet }, app.onboarding.Msg.Forward)
+            if s.onboarding.asked { app.kit.button(mut v, "restart", rules.mac.TITLES_RESTART, app.kit.Btn { waits: busy }, app.onboarding.Msg.Restart) }
+            app.kit.button(mut v, "forward", rules.mac.TITLES_OPEN, app.kit.Btn { kind: .Primary, waits: busy }, app.onboarding.Msg.AskTitles)
+        }
+    }
+}
+
+// ---- the card ----
+
+/// Onboarding's card over the dimmed garden. Everything behind it is out of the pointer's and the keyboard's reach.
+pub fn draw(s: app.State, mut v: ui.View<app.onboarding.Msg>) {
+    if !app.onboarding.ready(s) { return }
+    let vp = v.vp()
+    let short = vp.h <= SHORT_H
+    let edge: f32 = if short { 12.0 } else { 24.0 }
+    // The card's hairline lies outside its place, so it starts one point sooner.
+    // On the way in it comes in the rail's place: the dimming fades in with the card, and the card rises to where it stands.
+    let come = s.garden.shares().rail
+    let low = app.short_of(come, 10.0)
+    let dim = v.style(app.standing(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(app.theme.dim(0.6)), pad: ui.Insets { top: edge - 1.0 + low, bottom: edge - 1.0 - low, ..ui.Insets.all(edge - 1.0) }
+    }, come))
+    v.row("wrap", ui.Box { style: dim, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        let pad = if short { ui.Insets.xy(22.0, 14.0) } else { ui.Insets { left: 30.0, top: 24.0, right: 30.0, bottom: 22.0 } }
+        // As wide as the window lets it be, up to its own width.
+        let card_w = CARD_W.min(vp.w - 2.0 * edge).max(CARD_MIN_W)
+        let inner_w = card_w - pad.left - pad.right
+        app.kit.card(mut v, "card", ui.Box { w: .Fixed(card_w + 2.0), h: .Hug }, pad) { mut v =>
+            v.describe_dialog()
+            v.describe_label(match s.onboarding.step {
+                .Subjects => "What are you studying for?"
+                .Apps => "Which apps count as study?"
+                .Login => "Launch Tilth at login?"
+                .Titles => rules.mac.TITLES_TITLE
+            })
+            head(s, mut v)
+            match s.onboarding.step {
+                .Subjects => subjects(s, mut v, short, vp.h - 2.0 * edge - subjects_fixed(short))
+                .Apps => apps(s, mut v, short, vp.h - 2.0 * edge - apps_fixed(short, inner_w, s.onboarding.error != ""))
+                .Login => login(s, mut v, short)
+                .Titles => titles(s, mut v, short)
+            }
+        }
+    }
+    // On the way in the garden shows through the dimming and the card alike.
+    app.garden_again(s, mut v, "garden", come, 0.0, .Fill, .Fill, true)
+    app.veil_left(mut v, "veil", come, vp.w + 10.0, true)
+    let name = match s.onboarding.menu_for {
+        .Entry => "Section for new subjects"
+        .Row(_) => "Section"
+    }
+    app.kit.menu(mut v, "menu", name, "", s.onboarding.menu, app.onboarding.pick_items(s, app.onboarding.picked_now(s)), in_menu)
+}

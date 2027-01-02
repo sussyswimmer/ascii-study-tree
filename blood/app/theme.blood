@@ -1,0 +1,454 @@
+/// The Night look: one near-black world with the garden, bone ink, hairline rules and no hue but a subject's own.
+/// Every token of the shell is here, as colours, type, sizes and the styles built from them. Sizes are in points, one to a CSS pixel.
+namespace app.theme
+
+// ---- ground ----
+
+/// Soil at night. Opaque, so the garden's glyphs never run through the words.
+pub fn ground() -> ui.Color { ui.Color.from_rgb(0x0e0d0bu32, 1.0) }
+/// A step up: a group of rows, a form opened in place.
+pub fn raise() -> ui.Color { ui.Color.from_rgb(0x181613u32, 1.0) }
+/// A step down: where something is typed.
+pub fn well() -> ui.Color { ui.Color.from_rgb(0x060605u32, 1.0) }
+/// The one hairline that parts the shell from the garden.
+pub fn rim() -> ui.Color { ui.Color.from_rgb(0x3f3a32u32, 1.0) }
+/// The garden's own black: the plate under the top line and under the picture.
+pub fn black() -> ui.Color { ui.Color.from_rgb(0x000000u32, 1.0) }
+
+// ---- ink ----
+
+/// Bone white, and its two quieter steps. On the ground 15.5, 9.7 and 7.1 to 1.
+pub fn ink() -> ui.Color { ui.Color.from_rgb(0xece5d6u32, 1.0) }
+pub fn ink2() -> ui.Color { ui.Color.from_rgb(0xbeb6a6u32, 1.0) }
+pub fn ink3() -> ui.Color { ui.Color.from_rgb(0xa49c8du32, 1.0) }
+/// Decoration only (an unlit meter cell, an empty ring): never text.
+pub fn ink4() -> ui.Color { ui.Color.from_rgb(0x57524au32, 1.0) }
+/// The line that shows where a field, a button or a switch is.
+pub fn edge_line() -> ui.Color { ui.Color.from_rgb(0x7a7366u32, 1.0) }
+/// A tick box, which the original leaves to the browser: a grey well with a grey edge that lights under the pointer and dims when
+/// pressed, and ticked, bone with a grey tick, lighter under the pointer and darker when pressed.
+pub fn box_well() -> ui.Color { ui.Color.from_rgb(0x3b3b3bu32, 1.0) }
+pub fn box_edge() -> ui.Color { ui.Color.from_rgb(0x858585u32, 1.0) }
+pub fn box_edge_hover() -> ui.Color { ui.Color.from_rgb(0xacacacu32, 1.0) }
+pub fn box_edge_press() -> ui.Color { ui.Color.from_rgb(0x6e6e6eu32, 1.0) }
+pub fn box_on_hover() -> ui.Color { ui.Color.from_rgb(0xfefdfcu32, 1.0) }
+pub fn box_on_press() -> ui.Color { ui.Color.from_rgb(0xdacdb0u32, 1.0) }
+/// Ticked and not to be changed: all grey, with the same tick.
+pub fn box_on_dead() -> ui.Color { ui.Color.from_rgb(0x757575u32, 1.0) }
+pub fn box_tick() -> ui.Color { ui.Color.from_rgb(0x3b3b3bu32, 1.0) }
+pub fn focus_ring() -> ui.Color { ui.Color.from_rgb(0xece5d6u32, 1.0) }
+
+/// What grows the tree where no subject lends its colour: plain bone, with the ground's black for the words on it.
+pub fn accent() -> ui.Color { ui.Color.from_rgb(0xece5d6u32, 1.0) }
+pub fn accent_hover() -> ui.Color { ui.Color.from_rgb(0xfffaf0u32, 1.0) }
+pub fn on_accent() -> ui.Color { ui.Color.from_rgb(0x0e0d0bu32, 1.0) }
+/// Growth as ink (a figure, a mark): bone, and said by its glyph or its word.
+pub fn leaf() -> ui.Color { ui.Color.from_rgb(0xece5d6u32, 1.0) }
+/// Time pulled away, as ink. Always beside a word or a glyph of its own.
+pub fn warn() -> ui.Color { ui.Color.from_rgb(0xe39a63u32, 1.0) }
+/// The ground of a problem said in place.
+pub fn warn_ground() -> ui.Color { ui.Color.from_rgb(0x2a1c12u32, 1.0) }
+pub fn white() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.0) }
+
+/// How much bone lies over a ground for a rule between rows, the stronger rule between parts, a hovered row and a pressed one.
+pub const LINE: f32 = 0.1
+pub const LINE_2: f32 = 0.2
+pub const HOVER: f32 = 0.07
+pub const PRESS: f32 = 0.12
+/// How much white lies over a filled button while the pointer is on it.
+pub const LIT: f32 = 0.16
+
+/// Bone laid over `bg` at `share`, mixed as a page mixes it. The tokens above with a ground of their own.
+pub fn over(bg: ui.Color, share: f32) -> ui.Color { ui.Color.over_srgb(bg, ink(), share) }
+pub fn line() -> ui.Color { over(ground(), LINE) }
+/// The hairline round a raised slip: it lies over the slip's own ground, so it is lighter than the line on the card.
+pub fn line_raised() -> ui.Color { over(raise(), LINE) }
+pub fn line2() -> ui.Color { over(ground(), LINE_2) }
+pub fn hover() -> ui.Color { over(ground(), HOVER) }
+pub fn press() -> ui.Color { over(ground(), PRESS) }
+/// A button that stands on a ground of its own, such as a raised slip: what the pointer lays over it lies over that ground.
+pub fn on_ground(look: ui.Style, bg: ui.Color) -> ui.Style { ui.Style { hover_bg: .Some(over(bg, HOVER)), pressed_bg: .Some(over(bg, PRESS)), ..look } }
+/// A filled button's fill with the pointer on it.
+pub fn lit(fill: ui.Color) -> ui.Color { ui.Color.over_srgb(fill, white(), LIT) }
+
+// ---- what shows through ----
+
+// The window adds up light where a page adds up the numbers of a colour, so the same share of ink looks far brighter here and the same
+// share of black far thinner. These give a layer the look its share has on a page.
+
+/// The opacity of something bone on the ground that is to be as faint as `share` is on a page.
+pub fn faint(share: f32) -> f32 {
+    let g = ground().r
+    (over(ground(), share).r - g) / (ink().r - g)
+}
+
+/// Black over the garden, or over anything, that takes `share` of its brightness.
+pub fn dim(share: f32) -> ui.Color { black().with_alpha(1.0 - ui.Color.over_srgb(white(), black(), share).r) }
+
+/// The ground laid over whatever is there, hiding `share` of it as a page would: worked out for bone ink, and near enough for every
+/// bright thing a list holds.
+pub fn veil(share: f32) -> ui.Color {
+    let i = ink().r
+    let g = ground().r
+    ground().with_alpha(((i - ui.Color.over_srgb(ink(), ground(), share).r) / (i - g)).max(0.0).min(1.0))
+}
+
+/// A colour of something that lies on the ground at `share`, mixed here so a dark word on a bright fill keeps its place between them.
+pub fn faded(c: ui.Color, share: f32) -> ui.Color { if c.a == 0.0 { c } else { ui.Color.over_srgb(ground(), c, share) } }
+
+priv fn faded_if(c: Option<ui.Color>, share: f32) -> Option<ui.Color> { if c is .Some(x) { .Some(faded(x, share)) } else { .None } }
+
+/// A button that does nothing for now: its own look at `share`, the same with the pointer on it.
+pub fn dead(look: ui.Style, share: f32) -> ui.Style {
+    let bg = faded_if(look.bg, share)
+    let border = faded_if(look.border, share)
+    let color = faded_if(look.color, share)
+    ui.Style { bg, hover_bg: bg, pressed_bg: bg, border, hover_border: border, color, hover_color: color, ..look }
+}
+
+/// How faint a button is that cannot be pressed, and a switch.
+pub const DEAD: f32 = 0.45
+pub const DEAD_SWITCH: f32 = 0.55
+
+// ---- type ----
+
+/// IBM Plex Sans carries running words, in three weights. JetBrains Mono names things and carries figures, times, counts and keys.
+pub const SANS: u8 = 16u8
+pub const SANS_MEDIUM: u8 = 17u8
+pub const SANS_SEMI: u8 = 18u8
+pub const MONO: u8 = 19u8
+/// The semibold one leaned over, for a word set apart by its slant. It holds Latin letters alone.
+pub const SLANT: u8 = 20u8
+
+pub const T_SMALL: f32 = 12.5
+pub const T_BODY: f32 = 14.0
+pub const T_ROW: f32 = 14.0
+pub const T_TITLE: f32 = 16.0
+pub const T_CLOCK: f32 = 22.0
+
+pub fn sans(pt: f32) -> ui.Font { ui.Font.sized(pt, SANS) }
+pub fn medium(pt: f32) -> ui.Font { ui.Font.sized(pt, SANS_MEDIUM) }
+pub fn semi(pt: f32) -> ui.Font { ui.Font.sized(pt, SANS_SEMI) }
+pub fn mono(pt: f32) -> ui.Font { ui.Font.sized(pt, MONO) }
+pub fn slant(pt: f32) -> ui.Font { ui.Font.sized(pt, SLANT) }
+/// Running words that may wrap: the body's line is 1.45 of its size.
+pub fn prose(pt: f32) -> ui.Font { ui.Font { line_height: pt * 1.45, trim_line_height: false, ..ui.Font.sized(pt, SANS) } }
+pub fn centered(f: ui.Font) -> ui.Font { ui.Font { align: .Center, ..f } }
+pub fn righted(f: ui.Font) -> ui.Font { ui.Font { align: .Right, ..f } }
+
+// ---- shape and layout ----
+
+/// Drawn with a ruler: a control's corner and a card's.
+pub const R_CTL: f32 = 2.0
+pub const R_CARD: f32 = 3.0
+/// A card's corner at its hairline, which lies a point outside the card.
+pub const R_RULED: f32 = 4.0
+
+pub const RAIL: f32 = 52.0
+pub const SIDE: f32 = 272.0
+pub const TOP_H: f32 = 52.0
+pub const GOAL_H: f32 = 28.0
+pub const NAV_H: f32 = 44.0
+pub const NAV_H_SHORT: f32 = 38.0
+pub const LISTS_HEAD_H: f32 = 30.0
+pub const HEAD_H: f32 = 32.0
+pub const ROW_H: f32 = 34.0
+pub const NONE_H: f32 = 26.0
+pub const PANEL_W: f32 = 340.0
+pub const PANEL_WIDE: f32 = 384.0
+pub const PANEL_W_NARROW: f32 = 320.0
+pub const PANEL_WIDE_NARROW: f32 = 340.0
+/// The one hairline, where a part that lies on the garden wears it round its box and outside it, taking no room.
+pub const HAIR: f32 = 1.0
+/// The composer's bar, the gap under it and its greatest width.
+pub const COMPOSER_H: f32 = 52.0
+pub const COMPOSER_GAP: f32 = 16.0
+pub const COMPOSER_W: f32 = 680.0
+/// What the composer covers at the window's foot, which the camera frames the island above.
+pub const COMPOSER_PX: f32 = 68.0
+pub const BTN_H: f32 = 36.0
+pub const BTN_SMALL_H: f32 = 30.0
+pub const FIELD_H: f32 = 36.0
+/// How far a field's words stand in from its outer edge.
+pub const FIELD_PAD: f32 = 13.0
+pub const ICON_BTN: f32 = 34.0
+pub const ICON: f32 = 18.0
+
+/// A nav entry's height: it closes up in a window under 600 tall.
+pub fn nav_h(window_h: f32) -> f32 { if window_h <= 600.0 { NAV_H_SHORT } else { NAV_H } }
+/// A card's width beside the garden: narrower in a window up to 1000 wide.
+pub fn panel_w(window_w: f32, wide: bool) -> f32 {
+    if window_w <= 1000.0 { if wide { PANEL_WIDE_NARROW } else { PANEL_W_NARROW } } else if wide { PANEL_WIDE } else { PANEL_W }
+}
+
+// ---- a subject's colour ----
+
+/// A colour and the ink that reads on it. The only strong colour in the shell is a subject's own.
+@derive(Copy, Eq, Show)
+pub struct Tint {
+    /// The colour as the shell shows it, in whole steps of 255.
+    pub rgb: [u8; 3]
+    /// The ink a word on it is written in: 4.5 to 1 off it or more.
+    pub ink_rgb: [u8; 3]
+}
+
+pub fn Tint.fill(t: Tint) -> ui.Color { ui.Color.srgb(t.rgb[0], t.rgb[1], t.rgb[2], 1.0) }
+pub fn Tint.ink(t: Tint) -> ui.Color { ui.Color.srgb(t.ink_rgb[0], t.ink_rgb[1], t.ink_rgb[2], 1.0) }
+
+/// The inks a word may be written in on a colour: the shell's own black, white, and black for the few colours between.
+pub const BADGE_INKS: [[u8; 3]; 3] = [[14u8, 13u8, 11u8], [255u8, 255u8, 255u8], [0u8, 0u8, 0u8]]
+/// The least a word stands off the colour under it (small text).
+pub const BADGE_LEAST: f64 = 4.5
+/// The grey of a colour that cannot be read.
+pub const NO_COLOR: [u8; 3] = [142u8, 149u8, 140u8]
+pub const GROUND_RGB: [u8; 3] = [14u8, 13u8, 11u8]
+
+priv fn channel(v: f64) -> f64 { if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) } }
+
+/// How bright a colour is, 0 to 1, from its channels 0 to 1.
+pub fn luminance(r: f64, g: f64, b: f64) -> f64 { 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b) }
+
+priv fn lum8(c: [u8; 3]) -> f64 { luminance(c[0].to_f64() / 255.0, c[1].to_f64() / 255.0, c[2].to_f64() / 255.0) }
+
+/// How far two colours stand apart, 1 to 21.
+pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let la = lum8(a)
+    let lb = lum8(b)
+    if la >= lb { (la + 0.05) / (lb + 0.05) } else { (lb + 0.05) / (la + 0.05) }
+}
+
+/// The ink a word is written in on `rgb`: the first of the three that stands 4.5 to 1 off it. Black or white always does.
+pub fn ink_on(rgb: [u8; 3]) -> [u8; 3] {
+    for ink in BADGE_INKS { if contrast(rgb, ink) >= BADGE_LEAST { return ink } }
+    BADGE_INKS[2]
+}
+
+priv fn hex_digit(b: u8) -> Option<u32> {
+    if b >= 48u8 && b <= 57u8 { return .Some((b - 48u8).to_u32()) }
+    if b >= 97u8 && b <= 102u8 { return .Some((b - 87u8).to_u32()) }
+    if b >= 65u8 && b <= 70u8 { return .Some((b - 55u8).to_u32()) }
+    .None
+}
+
+/// "#rrggbb" as three bytes, or none when it is anything else.
+pub fn parse_hex(hex: str) -> Option<[u8; 3]> {
+    let b: [u8] = hex
+    if b.len() != 7 || b[0] != 35u8 { return .None }
+    let out: [u8; 3] = [0u8, 0u8, 0u8]
+    for i in 0u64..3 {
+        let .Some(hi) = hex_digit(b[1 + i * 2]) else { return .None }
+        let .Some(lo) = hex_digit(b[2 + i * 2]) else { return .None }
+        out[i] = (hi * 16 + lo).to_u8()
+    }
+    .Some(out)
+}
+
+/// A subject's colour in the shell: lifted to full strength as its leaves are in the garden, and for the few colours still too dark to be seen
+/// on the shell's ground, paled until it stands 3 to 1 off it. Grey for a colour that cannot be read. The rule itself is the shell's own.
+pub fn shown(hex: str) -> [u8; 3] {
+    let c = rules.shell.ui_rgb(hex)
+    [(c.x * 255.0 + 0.5).floor().to_u8(), (c.y * 255.0 + 0.5).floor().to_u8(), (c.z * 255.0 + 0.5).floor().to_u8()]
+}
+
+/// A subject's colour ("#rrggbb") with the ink that reads on it.
+pub fn tint(hex: str) -> Tint {
+    let rgb = shown(hex)
+    Tint { rgb, ink_rgb: parse_hex(rules.shell.badge_ink(hex)) ?? ink_on(rgb) }
+}
+
+/// Plain bone with the ground's black: the button that grows the tree where no subject is in sight.
+pub fn bone() -> Tint { Tint { rgb: [236u8, 229u8, 214u8], ink_rgb: GROUND_RGB } }
+
+// ---- styles ----
+
+/// A part that lies on the garden: the ground, ruled round with the one hairline. Its corner is a card's.
+pub fn card() -> ui.Style {
+    ui.Style { bg: .Some(ground()), border_w: 1.0, border: .Some(rim()), radius: R_RULED, color: .Some(ink()), font: sans(T_BODY), clip_children: true }
+}
+
+/// The composer's bar, and a card that stands on it: the ground with the hairline round it, outside the box the page measures, so the
+/// box that is drawn is a hair larger on every side and its corner a hair rounder. `ring` makes the hairline bright and two wide, one
+/// hair inside the box: the bar shows so that it has the keyboard, whatever the garden is doing behind.
+pub fn haired(ring: bool) -> ui.Style {
+    ui.Style { border_w: if ring { 2.0 * HAIR } else { HAIR }, border: .Some(if ring { focus_ring() } else { rim() }), radius: R_CARD + HAIR, ..card() }
+}
+
+/// Words in an ink and a face.
+pub fn text(font: ui.Font, color: ui.Color) -> ui.Style { ui.Style { font, color: .Some(color) } }
+pub fn body() -> ui.Style { text(sans(T_BODY), ink()) }
+pub fn body2() -> ui.Style { text(sans(T_BODY), ink2()) }
+pub fn label() -> ui.Style { text(medium(T_BODY), ink()) }
+pub fn strong() -> ui.Style { text(semi(T_BODY), ink()) }
+pub fn note() -> ui.Style { text(sans(T_SMALL), ink3()) }
+pub fn small() -> ui.Style { text(sans(T_SMALL), ink2()) }
+/// A card's name, in the garden's hand.
+pub fn title() -> ui.Style { text(mono(T_TITLE), ink()) }
+/// A figure, a time, a count or a key.
+pub fn figure() -> ui.Style { text(mono(13.0), ink()) }
+
+/// A ruled box with its word: the plain button.
+pub fn button(height: f32) -> ui.Style {
+    let small = height < BTN_H
+    ui.Style {
+        pad: ui.Insets.xy(if small { 10.0 } else { 14.0 }, 0.0)
+        radius: R_CTL
+        border_w: 1.0
+        border: .Some(edge_line())
+        hover_border: .Some(ink2())
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(hover())
+        pressed_bg: .Some(press())
+        color: .Some(ink())
+        font: centered(medium(if small { T_SMALL } else { T_BODY }))
+    }
+}
+
+/// The one button that grows the tree or carries a screen forward: filled with `t`, its word in the ink that reads on it.
+pub fn button_primary(t: Tint, height: f32) -> ui.Style {
+    let small = height < BTN_H
+    let fill = t.fill()
+    ui.Style {
+        pad: ui.Insets.xy(if small { 10.0 } else { 14.0 }, 0.0)
+        radius: R_CTL
+        border_w: 1.0
+        border: .Some(fill)
+        hover_border: .Some(lit(fill))
+        bg: .Some(fill)
+        hover_bg: .Some(lit(fill))
+        pressed_bg: .Some(lit(fill))
+        color: .Some(t.ink())
+        font: centered(semi(if small { T_SMALL } else { T_BODY }))
+    }
+}
+
+/// A choice that takes something away: a bright edge, said in its word.
+pub fn button_strong(height: f32) -> ui.Style {
+    ui.Style { border: .Some(ink()), font: centered(semi(if height < BTN_H { T_SMALL } else { T_BODY })), ..button(height) }
+}
+
+/// The quiet way out: no edge, a dimmer word that brightens under the pointer.
+pub fn button_quiet(height: f32) -> ui.Style {
+    ui.Style { border: .Some(ui.Color.clear()), hover_border: .Some(ui.Color.clear()), color: .Some(ink3()), hover_color: .Some(ink()), ..button(height) }
+}
+
+/// A small thing beside a heading: a faint edge and a dim word, both brighter under the pointer.
+pub fn button_faint(height: f32) -> ui.Style {
+    ui.Style { border: .Some(line2()), hover_border: .Some(edge_line()), pressed_border: .Some(edge_line()), color: .Some(ink3()), hover_color: .Some(ink()), ..button(height) }
+}
+
+/// A square button that holds one icon.
+pub fn icon_button(on: bool) -> ui.Style {
+    ui.Style {
+        radius: R_CTL
+        bg: .Some(if on { press() } else { ui.Color.clear() })
+        hover_bg: .Some(if on { press() } else { hover() })
+        pressed_bg: .Some(press())
+        color: .Some(if on { ink() } else { ink3() })
+        hover_color: .Some(ink())
+        pad: ui.Insets.zero()
+    }
+}
+
+/// Where something is typed: one step darker than the ground it lies in, ruled round.
+pub fn field() -> ui.Style {
+    ui.Style {
+        // A page has 12 of room inside a line of 1; here the room is counted from the field's outer edge.
+        pad: ui.Insets.xy(FIELD_PAD, 0.0)
+        radius: R_CTL
+        border_w: 1.0
+        border: .Some(edge_line())
+        hover_border: .Some(ink2())
+        pressed_border: .Some(ink())
+        bg: .Some(well())
+        color: .Some(ink())
+        caret_ink: .Some(ink())
+        font: sans(T_BODY)
+    }
+}
+
+/// A text field as it stands now: the hint an empty one shows is in the quiet ink.
+pub fn field_look(empty: bool) -> ui.Style { ui.Style { color: .Some(if empty { ink3() } else { ink() }), ..field() } }
+
+/// A row that can be picked: bone at a low share under the pointer, a little more when pressed or current.
+pub fn row(current: bool) -> ui.Style {
+    ui.Style {
+        radius: R_CTL
+        bg: .Some(if current { press() } else { ui.Color.clear() })
+        hover_bg: .Some(if current { press() } else { hover() })
+        pressed_bg: .Some(press())
+        color: .Some(ink())
+        font: if current { semi(T_ROW) } else { sans(T_ROW) }
+    }
+}
+
+/// A problem said in place: a warm ground and plain ink, with a warm line at its left drawn by the kit.
+pub fn problem() -> ui.Style { ui.Style { bg: .Some(warn_ground()), color: .Some(ink()), font: prose(T_SMALL) } }
+
+// ---- the two typefaces ----
+
+pub const FONT_FILES: [str; 4] = ["IBMPlexSans-Regular.ttf", "IBMPlexSans-Medium.ttf", "IBMPlexSans-SemiBold.ttf", "JetBrainsMono-Regular.ttf"]
+pub const FONT_FACES: [u8; 4] = [SANS, SANS_MEDIUM, SANS_SEMI, MONO]
+/// The slanted one beside them (tools/slant.py). A folder without it still serves: the upright one stands in.
+pub const SLANT_FILE: str = "TilthSlant-SemiBold.ttf"
+
+/// Where an installed Tilth has its typefaces: `fonts` beside the program, and in a Mac's app `Contents/Resources/fonts`, because only programs
+/// may lie beside one there.
+pub fn fonts_beside(program: str) -> Vec<str> {
+    let flavor = std.path.host_flavor()
+    let .Some(dir) = std.path.parent_view_in(flavor, program) else { return [] }
+    let dirs: Vec<str> = [std.path.join_in(flavor, dir, "fonts")]
+    if dir.ends_with("/Contents/MacOS") { dirs.push("${dir[..dir.len() - 5]}Resources/fonts") }
+    dirs
+}
+
+/// The folders the typefaces may be in, first choice first: the one TILTH_FONTS names, those of an installed Tilth, and `app/fonts` or `fonts`
+/// under the folder the program was started in.
+pub fn font_dirs(from_env: Option<str>, program: Option<str>) -> Vec<str> {
+    let dirs: Vec<str> = []
+    if from_env is .Some(dir) && dir != "" { dirs.push(dir.clone()) }
+    if program is .Some(path) { for dir in fonts_beside(path) { dirs.push(dir.clone()) } }
+    dirs.push("app/fonts")
+    dirs.push("fonts")
+    dirs
+}
+
+/// The first of those folders that holds all four files, or none.
+pub fn font_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let program: Option<str> = try { .Some(std.sys.Process.self_path()?) } catch { _ => .None }
+    for dir in font_dirs(std.sys.Env.var("TILTH_FONTS"), program) {
+        let all = true
+        for file in FONT_FILES {
+            let there = std.sys.Fs.exists(std.path.join_in(std.path.host_flavor(), dir, file)) ?? false
+            if !there { all = false }
+        }
+        if all { return .Some(dir.clone()) }
+    }
+    .None
+}
+
+/// The faces to register on every window: each file's whole path, so the system's own fonts are never asked for them.
+pub fn font_set(dir: str) -> ui.app.FontSet needs { std.sys.Fs } {
+    let fonts = ui.app.FontSet.new()
+    for i in 0u64..4 { fonts.add(FONT_FACES[i], font_path(dir, FONT_FILES[i]), 0u8) }
+    let slant = font_path(dir, SLANT_FILE)
+    let there = std.sys.Fs.exists(slant) ?? false
+    fonts.add(SLANT, if there { slant } else { font_path(dir, FONT_FILES[2]) }, 0u8)
+    fonts
+}
+
+/// A path with no slash in it would be read as a family's name.
+priv fn font_path(dir: str, file: str) -> str {
+    let path = std.path.join_in(std.path.host_flavor(), dir, file)
+    if path.contains("/") || path.contains("\\") { path } else { "./$path" }
+}
+
+/// The same faces asked of the system by name, for when the files are not found: what it has nearest stands in.
+pub fn font_names() -> ui.app.FontSet {
+    let fonts = ui.app.FontSet.new()
+    fonts.add(SANS, "IBM Plex Sans", 0u8)
+    fonts.add(SANS_MEDIUM, "IBM Plex Sans Medium", 0u8)
+    fonts.add(SANS_SEMI, "IBM Plex Sans SemiBold", 0u8)
+    fonts.add(MONO, "JetBrains Mono", 0u8)
+    fonts.add(SLANT, "IBM Plex Sans SemiBold", 0u8)
+    fonts
+}

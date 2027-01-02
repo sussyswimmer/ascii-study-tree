@@ -1,0 +1,134 @@
+/// The page the garden's window shows in the garden's place when the garden cannot be opened (spec 2.11 "Recovery"): why, in the
+/// store's own words, what happens to the file, and the ways on. A new garden is asked about first. While the store works the page says
+/// so and its buttons wait; a failure is said in the store's words and the choices stand again.
+namespace app.visits_recovery
+
+pub const CARD_W: f32 = 580.0
+/// A window up to this wide closes the card's pads up.
+pub const NARROW_AT: f32 = 560.0
+/// The way on is never narrower than this.
+pub const FORWARD_W: f32 = 96.0
+/// The room between the reason's warm bar and its words, and to its right.
+pub const REASON_PAD: f32 = 12.0
+
+pub fn wrap_id() -> ui.Id { app.over_at("visits").child("recover") }
+pub fn card_id() -> ui.Id { wrap_id().child("card") }
+pub fn choice_id(i: u64) -> ui.Id { card_id().child("foot").child("c$i").child("action") }
+pub fn no_id() -> ui.Id { card_id().child("foot").child("no").child("action") }
+pub fn yes_id() -> ui.Id { card_id().child("foot").child("yes").child("action") }
+
+priv fn gap(mut v: ui.View<app.visits.Msg>, key: str, h: f32) { v.spacer(key, .Fill, .Fixed(h)) }
+
+priv fn para(mut v: ui.View<app.visits.Msg>, key: str, text: str, ink: ui.Color) {
+    let st = v.style(app.theme.text(ui.Font { line_height: 15.0 * 1.55, trim_line_height: false, ..app.theme.sans(15.0) }, ink))
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+/// A filled way on keeps a least width, and a long word its own.
+priv fn forward_w(label: str) -> ui.Sizing {
+    if app.visits_words.width(label, app.theme.T_BODY, .Medium) + 30.0 < FORWARD_W { .Fixed(FORWARD_W) } else { .Hug }
+}
+
+/// The bar that moves while the store works: a short lit run going round.
+priv fn working(mut v: ui.View<app.visits.Msg>, text: str, tick: u64) {
+    v.row("working", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        let cells = rules.visits.working_cells(tick.to_f64(), app.visits.WORKING_CELLS, app.visits.WORKING_RUN)
+        v.row("meter", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+            v.decorative()
+            let font = ui.Font { letter_spacing: -0.6, ..app.theme.mono(11.0) }
+            // Cells that are alike are written in one go.
+            let from: u64 = 0
+            while from < cells.len() {
+                let to = from + 1
+                while to < cells.len() && cells[to] == cells[from] { to += 1 }
+                let (cell, ink) = if cells[from] { ("\u{2501}", app.theme.leaf()) } else { ("\u{2500}", app.theme.ink4()) }
+                let st = v.style(app.theme.text(font, ink))
+                v.row_ix(from, ui.Box { w: .Hug, h: .Hug }) { mut v => v.text("run", cell.repeat(to - from), st) }
+                from = to
+            }
+        }
+        app.kit.text(mut v, "words", text, app.theme.body())
+        v.describe_live_polite()
+    }
+}
+
+/// The recovery page for the fault `r`.
+pub fn draw(s: app.State, r: rules.Recovery, mut v: ui.View<app.visits.Msg>) {
+    let vp = v.vp()
+    let view = rules.visits.recovery_view(r)
+    let rec = s.visits.rec
+    let waiting = rec.busy is .Some(_) || rec.quitting
+    let asking: Option<rules.visits.Confirm> = .None
+    if rec.asking is .Some(i) { if i < view.choices.len() { asking = view.choices[i].confirm.clone() } }
+    let over = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(app.theme.black()), pad: ui.Insets.all(23.0) })
+    v.row("recover", ui.Box { style: over, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        // Escape takes a question back. Not while the store works.
+        if asking is .Some(_) && rec.busy is .None { v.key(.Escape, ui.Mods {}, app.visits.Msg.No) }
+        let narrow = vp.w <= NARROW_AT
+        let pad = if narrow { ui.Insets { left: 18.0, top: 16.0, right: 18.0, bottom: 14.0 } } else { ui.Insets { left: 30.0, top: 24.0, right: 30.0, bottom: 22.0 } }
+        app.kit.card(mut v, "card", ui.Box { w: .Fixed(CARD_W.min(vp.w - 48.0) + 2.0), h: .Hug }, pad) { mut v =>
+            v.describe_dialog()
+            let title = if asking is .Some(q) { q.title.clone() } else { view.title.clone() }
+            v.describe_label(title)
+            // It is read out as it opens, and no button is under a stray Enter.
+            v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                app.kit.text(mut v, "mark", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
+                v.decorative()
+                v.spacer("room", .Fill, .Fixed(0.0))
+                app.kit.text(mut v, "kicker", "Tilth", app.theme.text(ui.Font { line_height: 17.4, trim_line_height: false, ..app.theme.mono(12.0) }, app.theme.ink2()))
+            }
+            gap(mut v, "g-title", 14.0)
+            let head = v.style(app.theme.text(ui.Font { line_height: 26.25, trim_line_height: false, ..app.theme.mono(21.0) }, app.theme.ink()))
+            v.text_box("title", title, .Fill, .Hug, head)
+            v.describe_heading()
+            gap(mut v, "g-body", 10.0)
+            v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                if asking is .Some(q) { para(mut v, "ask", q.text, app.theme.ink2()) } else {
+                    let ground = v.style(ui.Style { bg: .Some(app.theme.warn_ground()) })
+                    v.row("reason", ui.Box { style: ground, w: .Fill, h: .Hug }) { mut v =>
+                        let bar = v.style(ui.Style { bg: .Some(app.theme.warn()) })
+                        v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fill })
+                        v.decorative()
+                        // Twelve from the bar, as from the slip's other edges.
+                        let inner = v.style(ui.Style { pad: ui.Insets { left: REASON_PAD, top: 8.0, right: REASON_PAD, bottom: 8.0 } })
+                        v.col("in", ui.Box { style: inner, w: .Fill, h: .Hug }) { mut v => para(mut v, "words", view.reason, app.theme.ink()) }
+                    }
+                    for i in 0..view.notes.len() { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => para(mut v, "note", view.notes[i], app.theme.ink2()) } }
+                }
+            }
+            if rec.busy is .Some(action) {
+                gap(mut v, "g-status", 14.0)
+                working(mut v, rules.visits.working_text(action), rec.tick)
+            } else if rec.quitting {
+                gap(mut v, "g-status", 14.0)
+                app.kit.text(mut v, "closing", "Closing Tilth.", app.theme.body())
+                v.describe_live_polite()
+            }
+            if rec.error != "" {
+                gap(mut v, "g-error", 14.0)
+                app.kit.problem(mut v, "error", rec.error)
+            }
+            gap(mut v, "g-foot", 20.0)
+            v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+                if asking is .Some(q) {
+                    app.kit.button(mut v, "no", q.no, app.kit.Btn { disabled: waiting }, app.visits.Msg.No)
+                    app.kit.button(mut v, "yes", q.yes, app.kit.Btn { kind: .Strong, disabled: waiting }, app.visits.Msg.Yes)
+                    return
+                }
+                for i in 0..view.choices.len() {
+                    let c = view.choices[i]
+                    if c.primary {
+                        app.kit.button(mut v, "c$i", c.label, app.kit.Btn { kind: .Primary, disabled: waiting, w: forward_w(c.label) }, app.visits.Msg.Choose(i))
+                    } else if c.action is .None && view.choices.len() > 1 {
+                        // The quiet way out stands at the card's left, its word in line with the text above it.
+                        app.kit.button(mut v, "c$i", c.label, app.kit.Btn { kind: .Quiet, disabled: waiting }, app.visits.Msg.Choose(i))
+                        v.margin_x(-14.0, 0.0)
+                        v.spacer("room", .Fill, .Fixed(0.0))
+                    } else {
+                        app.kit.button(mut v, "c$i", c.label, app.kit.Btn { disabled: waiting }, app.visits.Msg.Choose(i))
+                    }
+                }
+            }
+        }
+    }
+}

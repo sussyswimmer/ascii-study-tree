@@ -1,0 +1,329 @@
+/// The picker of this computer's apps: a field that narrows a list as you type, with an arrow that shows all of them. The rule form and
+/// "Try a title" share it. The field is drawn in the card; its list is drawn over the window, where the app's look after each turn places it.
+namespace app.rulebook_apps
+
+/// The list's greatest height, the room under the field that is enough to keep it there, and the gap between the two.
+pub const TALL: f32 = 264.0
+pub const ENOUGH: f32 = 170.0
+pub const GAP: f32 = 4.0
+pub const OPT_H: f32 = 34.0
+pub const LIST_PAD: f32 = 6.0
+
+pub const LOOKING: str = "Looking for your apps."
+pub const NONE_HERE: str = "No apps were found here. Type a name."
+pub const LIST_LABEL: str = "Your apps"
+pub const APP_HINT: str = "Choose or type an app"
+
+/// One picker's state.
+@derive(Eq, Show)
+pub struct Picker {
+    pub open: bool = false
+    /// Opened by its arrow: all of them, whatever is typed.
+    pub all: bool = false
+    /// The row the keyboard is on; -1 for none, so Enter in an empty field picks nothing.
+    pub active: i64 = -1
+    /// The field has lost the keyboard and the list goes at the next look, unless a press on the list took it.
+    pub leaving: bool = false
+    /// Whether the pointer was down on the field at the last look.
+    pub pressed: bool = false
+    /// Where the list stands in the window, once the field has been seen.
+    pub placed: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = TALL
+    pub up: bool = false
+}
+
+/// What the user did in the field or its list.
+@derive(Eq, Show)
+pub enum PickMsg {
+    Typed(str)
+    /// The arrow: the whole list, or away with it.
+    Toggle
+    /// Up or Down.
+    Move(i64)
+    /// Enter on the row the keys are on.
+    Enter
+    /// Escape while the list shows: only the list goes.
+    Escape
+    Hover(u64)
+    Pick(u64)
+    Focus
+    Blur
+    /// Enter and Escape in a form's field while no list takes them.
+    Submit
+    Cancel
+}
+
+/// What the list shows for what is typed.
+pub struct Seen {
+    pub found: Vec<rules.App>
+    /// What stands in the list's place: while it is read, and when the system gave none.
+    pub note: str
+    pub listed: bool
+    pub shown: bool
+    /// The row the keys are on, within the list.
+    pub at: i64
+}
+
+/// `query` is what narrows the list: the word being typed, or "" for all of them (an app already chosen). `none` is said when no app matches.
+pub fn Picker.see(p: Picker, apps: Option<Vec<rules.App>>, query: str, none: str) -> Seen {
+    let q = if p.all { "" } else { query.clone() }
+    let found: Vec<rules.App> = match apps {
+        .Some(list) => rules.apps.find_apps(list, q)
+        .None => []
+    }
+    let listed = p.open && found.len() > 0
+    let note = if !p.open || found.len() > 0 { "" } else {
+        match apps {
+            .None => LOOKING.clone()
+            .Some(list) => if list.len() == 0 { if q == "" { NONE_HERE.clone() } else { "" } } else { none.clone() }
+        }
+    }
+    let at = std.num.min(p.active, found.len().to_i64() - 1)
+    let shown = listed || note != ""
+    Seen { found, note, listed, shown, at }
+}
+
+/// What came of a message.
+pub enum Did {
+    Nothing
+    Typed(str)
+    Picked(rules.App)
+    Submit
+    Cancel
+}
+
+priv fn Picker.show(mut p: Picker, row: i64, whole: bool) {
+    p.open = true
+    p.all = whole
+    p.active = row
+}
+
+/// Takes what the user did. `see` is what the list showed when they did it. After `Picked`, and after the arrow, the owner gives the field
+/// the keyboard back (`Picker.wants_focus`).
+pub fn Picker.on(mut p: Picker, move m: PickMsg, see: Seen) -> Did {
+    let n = see.found.len().to_i64()
+    match move m {
+        .Typed(text) => {
+            p.show(if rules.classify.trim(text) == "" { -1 } else { 0 }, false)
+            p.leaving = false
+            return .Typed(move text)
+        }
+        .Toggle => {
+            p.leaving = false
+            // This press is the arrow's, not one that opens the list by itself.
+            p.pressed = true
+            if see.shown { p.open = false } else { p.show(-1, true) }
+        }
+        .Move(step) => {
+            let down = step > 0
+            if !see.listed {
+                // The list is counted again once it shows: all of them after the arrow, the narrowed ones else.
+                p.show(if down { 0 } else { std.i64.MAX }, false)
+            } else if n > 0 {
+                p.active = if see.at < 0 { if down { 0 } else { n - 1 } } else { (see.at + (if down { 1 } else { -1 }) + n) % n }
+            }
+        }
+        .Enter => {
+            if see.listed && see.at >= 0 {
+                p.open = false
+                return .Picked(see.found[see.at.to_u64()].clone())
+            }
+        }
+        .Escape => { p.open = false }
+        .Hover(i) => { if see.listed && i < see.found.len() { p.active = i.to_i64() } }
+        .Pick(i) => {
+            p.leaving = false
+            if see.listed && i < see.found.len() {
+                p.open = false
+                return .Picked(see.found[i].clone())
+            }
+        }
+        .Focus => { p.leaving = false }
+        .Blur => { if p.open { p.leaving = true } }
+        .Submit => { return .Submit }
+        .Cancel => { return .Cancel }
+    }
+    .Nothing
+}
+
+/// Whether the field is to have the keyboard after this message: a pick, or the arrow, which a pointer pressed.
+pub fn wants_focus(m: PickMsg) -> bool {
+    match m {
+        .Toggle => true
+        .Pick(_) => true
+        .Enter => true
+        _ => false
+    }
+}
+
+priv fn typed(move t: str) -> PickMsg { PickMsg.Typed(move t) }
+
+/// How wide the arrow's end of the field is.
+pub const ARROW_W: f32 = 34.0
+
+// The arrow at the field's end is a pointer's way to the whole list. The keyboard's is the arrow keys, so it is no stop for Tab: it is
+// the end of the field itself.
+priv fn in_field(move e: ui.InputEvent) -> ui.Reply<PickMsg> {
+    match e.kind {
+        .Focus => .Send(PickMsg.Focus)
+        .Blur => .Send(PickMsg.Blur)
+        .Down { button: _, clicks: _ } => if e.x >= e.rect.w - ARROW_W { .Send(PickMsg.Toggle) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// A row of the list under the pointer: it is lit as the keys would light it, and a press picks it. The keyboard stays in the field.
+priv fn row_input(i: u64, move e: ui.InputEvent) -> ui.Reply<PickMsg> {
+    match e.kind {
+        .Down { button: _, clicks: _ } => .Send(PickMsg.Pick(i))
+        .Up { button: _ } => .Take
+        .Move => .Send(PickMsg.Hover(i))
+        _ => .Pass
+    }
+}
+
+/// What the field shows and says.
+pub struct Spec {
+    /// Its name for a screen reader.
+    pub label: str
+    pub hint: str = APP_HINT
+    pub value: str
+    /// In a form: Enter saves and Escape cancels while no list takes them.
+    pub form: bool = false
+}
+
+/// The field with its arrow. The field itself is the child "in"; a press on its end, where the arrow is drawn, opens and shuts the list.
+pub fn field(mut v: ui.View<PickMsg>, key: str, see: Seen, spec: Spec) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(app.theme.FIELD_H) }) { mut v =>
+        let st = v.style(ui.Style { pad: ui.Insets { left: app.theme.FIELD_PAD, top: 0.0, right: 37.0, bottom: 0.0 }, ..app.faces.styled(app.theme.field_look(spec.value == ""), spec.value) })
+        v.field("in", spec.hint, spec.value, ui.FieldSpec { w: .Fill, h: .Fixed(app.theme.FIELD_H), style: st }, typed)
+        v.describe_label(spec.label)
+        v.on_input(in_field)
+        v.on_key(.Down, ui.Mods {}, PickMsg.Move(1))
+        v.on_key(.Up, ui.Mods {}, PickMsg.Move(-1))
+        // Alt with an arrow moves a rule in its list, and opens a picker everywhere else: here it is the picker's.
+        v.on_key(.Down, ui.Mods { opt: true }, PickMsg.Move(1))
+        v.on_key(.Up, ui.Mods { opt: true }, PickMsg.Move(-1))
+        if see.listed && see.at >= 0 { v.on_key(.Enter, ui.Mods {}, PickMsg.Enter) } else if spec.form { v.on_key(.Enter, ui.Mods {}, PickMsg.Submit) }
+        if see.shown { v.on_key(.Escape, ui.Mods {}, PickMsg.Escape) } else if spec.form { v.on_key(.Escape, ui.Mods {}, PickMsg.Cancel) }
+        v.row("end", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            v.decorative()
+            v.col("more", ui.Box { w: .Fixed(ARROW_W), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                app.rulebook_parts.down_arrow(mut v, "icon", 15.0, app.theme.ink2())
+            }
+        }
+        // The row the keys are on, said as they move: the keyboard stays in the field.
+        let on_row = if see.listed && see.at >= 0 { "${see.found[see.at.to_u64()].name}, ${see.at + 1} of ${see.found.len()}" } else { "" }
+        app.rulebook_parts.unseen(mut v, "row", on_row, 1.0)
+    }
+}
+
+/// The list, over the window. Draw it where the window's own layers are drawn, in the field's own message scope.
+pub fn pop(mut v: ui.View<PickMsg>, key: str, p: Picker, see: Seen) {
+    if !see.shown || !p.placed { return }
+    let vp = v.vp()
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.stack(key, ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
+        let frame = v.style(ui.Style { pad: ui.Insets { left: p.x - 1.0, top: if p.up { 0.0 } else { p.y }, right: 0.0, bottom: if p.up { vp.h - p.y } else { 0.0 } } })
+        v.col("frame", ui.Box { style: frame, w: .Fill, h: .Fill, justify: if p.up { .End } else { .Start } }) { mut v =>
+            let panel = v.style(ui.Style { overlay: true, blocks_input: true, pad: ui.Insets.all(1.0), radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(app.theme.ground()), clip_children: true })
+            v.col("panel", ui.Box { style: panel, w: .Fixed(p.w + 2.0), h: .Hug }) { mut v =>
+                if see.listed {
+                    v.scroll("list", ui.Box { w: .Fill, h: .Hug, max_h: p.h }) { mut v =>
+                        let pad = v.style(ui.Style { pad: ui.Insets.all(LIST_PAD) })
+                        v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+                            v.describe_label(LIST_LABEL)
+                            for i in 0..see.found.len() {
+                                let here = i.to_i64() == see.at
+                                let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), radius: app.theme.R_CTL, bg: .Some(if here { app.theme.press() } else { ui.Color.clear() }) })
+                                v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed(OPT_H), align: .Center }) { mut v =>
+                                    let words = v.style(ui.Style { text_trim: .Cap, ..app.faces.styled(app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink()), see.found[i].name) })
+                                    app.faces.write_box(mut v, "name", see.found[i].name, .Fill, .Hug, words)
+                                    v.decorative()
+                                }
+                                v.on_input({ (move e: ui.InputEvent) -> ui.Reply<PickMsg> => row_input(i, move e) })
+                                v.cursor(.Pointer)
+                                // The keyboard stays in the field, which says the row the keys are on.
+                                v.decorative()
+                            }
+                        }
+                    }
+                } else {
+                    let pad = v.style(ui.Style { pad: ui.Insets.xy(14.0, 10.0) })
+                    v.col("note", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+                        app.kit.text(mut v, "words", see.note, app.theme.text(app.theme.prose(app.theme.T_BODY), app.theme.ink2()))
+                        v.describe_live_polite()
+                    }
+                }
+            }
+            app.kit.solid(mut v)
+        }
+    }
+}
+
+/// How far a list this tall is scrolled so that the row the keys are on is whole in sight, 6 clear of its ends.
+pub fn list_scroll(at: i64, scroll: f32, view_h: f32) -> f32 {
+    if at < 0 { return 0.0 }
+    let top = LIST_PAD + OPT_H * at.to_f32()
+    if top < scroll + 6.0 { return top - 6.0 }
+    if top + OPT_H > scroll + view_h - 6.0 { return top + OPT_H - view_h + 6.0 }
+    scroll
+}
+
+/// Where the list goes for a field drawn at `field` in a window `vh` tall: above it when the room under it is short and there is more over it.
+/// Gives (up, the list's greatest height, the list's top or, when up, its foot).
+pub fn place(field: ui.Rect, vh: f32) -> (bool, f32, f32) {
+    let under = vh - (field.y + field.h) - GAP - 8.0
+    let over = field.y - GAP - 8.0
+    let up = under < ENOUGH && over > under
+    let h = (if up { over } else { under }).min(TALL).max(80.0)
+    (up, h, if up { field.y - GAP } else { field.y + field.h + GAP })
+}
+
+/// After a turn of the window, with the field at `field` (the stack `Picker.field` drew) in the card `card`, and its list at `list`:
+/// a press on the field opens the list, a field that lost the keyboard closes it, and the list follows the field. True when something changed.
+pub fn Picker.look<Msg>(mut p: Picker, mut w: ui.Scene<Msg>, field: ui.Id, card: ui.Id, list: ui.Id, at: i64, shown: bool, t_ns: u64) -> bool {
+    let changed = false
+    let input = field.child("in")
+    let down = w.pressed() == input
+    if down && !p.pressed && !shown {
+        p.show(-1, false)
+        changed = true
+    }
+    p.pressed = down
+    if p.leaving {
+        p.leaving = false
+        if w.focused() != input && p.open {
+            p.open = false
+            changed = true
+        }
+    }
+    if !p.open { return changed }
+    let .Some(f) = w.rect_of(field) else { return changed }
+    if w.rect_of(card) is .Some(c) {
+        // Scrolled out of the card: the list would stand over nothing.
+        if f.y + f.h < c.y + 40.0 || f.y > c.y + c.h - 8.0 {
+            p.open = false
+            return true
+        }
+    }
+    let (up, h, y) = place(f, w.vp().h)
+    if !p.placed || p.up != up || p.h != h || p.y != y || p.x != f.x || p.w != f.w {
+        p.placed = true
+        p.up = up
+        p.h = h
+        p.y = y
+        p.x = f.x
+        p.w = f.w
+        changed = true
+    }
+    if w.rect_of(list) is .Some(l) {
+        let now = w.scroll_of(list)
+        let to = list_scroll(at, now, l.h)
+        if to != now && w.set_host_scroll(list, to, .Settled, t_ns) { changed = true }
+    }
+    changed
+}

@@ -1,0 +1,40 @@
+namespace desk.words
+
+test "words: a run is drawn whole, on its baseline, or not at all" {
+    provide { desk.Sys } {
+        // Which fonts there are is the machine's own affair, so either answer will do for one script. Windows and macOS bring some for most of them.
+        let drawn: u64 = 0
+        for text in ["中文", "한국어", "العربية", "עברית", "हिन्दी", "বাংলা", "ภาษาไทย"] {
+            let .Some(d) = draw(text) else { continue }
+            drawn += 1
+            std.test.assert_eq(text, d.mask.len(), d.w.to_u64() * d.h.to_u64())
+            std.test.assert_eq(text, d.width > EM.to_f64() / 2.0, true)
+            let inked: u64 = 0
+            let high: u64 = 0
+            for i in 0..d.mask.len() {
+                if d.mask[i] < 128 { continue }
+                inked += 1
+                if i / d.w.to_u64() < d.baseline.to_u64() { high += 1 }
+                // Nothing is cut: the mask's rim is clear.
+                let x = i % d.w.to_u64()
+                let y = i / d.w.to_u64()
+                std.test.assert_eq(text, x > 0 && x + 1 < d.w.to_u64() && y > 0 && y + 1 < d.h.to_u64(), true)
+            }
+            std.test.assert_eq(text, inked > 100, true)
+            std.test.assert_eq(text, high * 2 > inked, true)
+        }
+        std.test.assert_eq("scripts drawn: $drawn", drawn > 0 || std.os.target() is .Linux, true)
+    }
+}
+
+test "words: what no font can hold is not drawn, and nothing is no run" {
+    provide { desk.Sys } {
+        assert draw("") is .None
+        // A private letter far past every script.
+        assert draw("\u{10fffd}") is .None
+        assert family(["\u{10fffd}"]) is .None
+        assert family([]) is .None
+        assert !heavy("", "")
+        assert !heavy("no such family", "\u{10fffd}")
+    }
+}

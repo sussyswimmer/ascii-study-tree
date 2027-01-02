@@ -1,0 +1,277 @@
+/// What a read of the store changes in the garden's picture: the tree grows by what was studied, a new plant comes up, an animal or a
+/// decoration comes, and another garden takes this one's place.
+namespace app.garden
+
+/// How far from the trunk the animals roam, how far its roots spread for its girth, and how far from the trunk Replay growth still begins
+/// at the trunk's foot.
+const ROAM: f64 = 4.8
+const ROOT_FLARE: f64 = 1.6
+const HEART_REACH: f64 = 9.0
+
+/// The next garden shown is another one: an import, a restored backup, a new garden.
+pub fn Picture.another(mut p: Picture) { p.swapped = true }
+
+/// The garden cannot be opened: black, until another is shown.
+pub fn Picture.shut(mut p: Picture) {
+    p.end_opening()
+    p.closed = true
+    p.placed = []
+    p.stale = true
+}
+
+/// The garden as the store reads it. The first is drawn as it is and plays the opening; another one takes its place and grows in; the same
+/// one shows what is new in it. `wall_ms` is the time of the read: a visitor whose time is up is not drawn.
+pub fn Picture.show(mut p: Picture, g: rules.Garden, wall_ms: i64) {
+    let now = rules.visits.Seen { seed: g.seed, total_points: g.total_points }
+    let before: Option<rules.visits.Seen> = if p.there { .Some(.{ seed: p.seed, total_points: p.total.to_i64() }) } else { .None }
+    let swapped = std.mem.replace(mut p.swapped, false)
+    let back = p.closed
+    p.closed = false
+    if !p.there || back || rules.visits.replaced(before, now, swapped) {
+        // The first garden of a run opens with the opening; one that takes another's place, or comes back from the recovery page, grows in
+        // under the shell that is already there.
+        let first = !p.there && !back
+        plant(mut p, g, wall_ms)
+        p.play(!first)
+    } else {
+        follow(mut p, g, wall_ms)
+    }
+    p.session = !(g.open_session is .None)
+    p.seed = g.seed
+    p.total = g.total_points.to_f64()
+}
+
+/// What the picture draws its world from: the garden's own seed unless the command line gives one.
+priv fn seed_of(p: Picture, g: rules.Garden) -> u32 { p.asked.seed ?? g.seed }
+
+/// The points the land is drawn for.
+priv fn land_of(p: Picture, g: rules.Garden) -> f64 {
+    let own = if p.asked.placeholder { p.asked.points ?? 0.0 } else { g.total_points.to_f64() }
+    own.max(p.asked.land())
+}
+
+/// The whole garden from its seed.
+priv fn plant(mut p: Picture, g: rules.Garden, wall_ms: i64) {
+    if p.isle is .None {
+        let (isle, over) = scene.land.build_island(mut p.pal)
+        p.isle = .Some(move isle)
+        p.over = .Some(move over)
+        p.zoo = .Some(scene.animals.Zoo.new(mut p.pal))
+    }
+    let seed = seed_of(p, g)
+    p.world = seed
+    p.there = true
+    p.branches = p.asked.branches(g)
+    p.unread = true
+    p.land = land_of(p, g)
+    p.total = g.total_points.to_f64()
+    let shape = grown(p, g)
+    let tree = scene.skin.TreeMeshes.new()
+    tree.build(mut p.pal, shape, colours_of(p.branches)[..], seed, Set.new())
+    p.tree = move tree
+    p.glinted = .Some(shape.clone())
+    p.shape = .Some(move shape)
+    p.lit = Set.new()
+    p.lit_at = .None
+    p.ring = .None
+    // --rain is a shower like any other: it counts, and the count picks its drops.
+    p.rain_at = .None
+    if p.asked.rain && !p.paused {
+        p.showers += 1
+        p.rain_at = .Some(p.now)
+    }
+    p.terrain = scene.terrain.Terrain.new(seed, p.land)
+    p.bed = scene.plants.PlantBed.new(seed)
+    p.plants = p.asked.planted(g)
+    let _ = p.bed.set(p.plants[..])
+    p.decor = scene.decor.DecorBed.new(seed)
+    let _ = p.decor.set_land(p.land)
+    p.decorations = p.asked.decorations(g)
+    let _ = p.decor.set(p.decorations[..])
+    p.herd = scene.herd.Herd.new(seed)
+    call_animals(mut p, g)
+    call_visitor(mut p, g, wall_ms, false)
+    lay_land(mut p)
+    p.placed = []
+    p.held = Map.new()
+    p.hot = -1
+    p.pinned = -1
+    let rig = scene.camera.Rig.new(bounds(p))
+    rig.heading = p.asked.yaw * (std.f64.PI / 180.0)
+    rig.zoom_to(rig.cam.home / p.asked.zoom)
+    rig.limit = .Land { seed, points: p.land }
+    p.rig = move rig
+    p.eye = .None
+    p.fit()
+    p.sky_hour = -1.0
+    p.skies()
+    p.view_moved()
+    p.stale = true
+}
+
+/// The same garden, read again: only what is new changes.
+priv fn follow(mut p: Picture, g: rules.Garden, wall_ms: i64) {
+    let plants = p.asked.planted(g)
+    if !same_plants(plants[..], p.plants[..]) {
+        p.plants = move plants
+        let _ = p.bed.set(p.plants[..], arriving(p))
+        lay_land(mut p)
+        p.stale = true
+    }
+    call_animals(mut p, g)
+    call_visitor(mut p, g, wall_ms, true)
+    let decorations = p.asked.decorations(g)
+    if decorations != p.decorations {
+        p.decorations = move decorations
+        let _ = p.decor.set(p.decorations[..], arriving(p))
+        lay_land(mut p)
+        p.stale = true
+    }
+    if p.session && g.open_session is .None { p.celebrate() }
+    // Placeholder subjects grow by --live alone.
+    if p.asked.placeholder { return }
+    let branches = p.asked.branches(g)
+    // Labels are known by their place in the order, so a new subject or a new order starts them afresh.
+    if !same_order(branches[..], p.branches[..]) {
+        p.held = Map.new()
+        p.hot = -1
+        p.pinned = -1
+        p.placed = []
+    }
+    p.branches = move branches
+    p.unread = true
+    spread(mut p, land_of(p, g))
+    regrow(mut p, grown(p, g))
+}
+
+/// When a new plant or decoration starts to grow in. With motion paused it is simply there.
+priv fn arriving(p: Picture) -> Option<f64> { if p.paused { .None } else { .Some(p.now) } }
+
+priv fn same_plants(a: [scene.plants.Plant], b: [scene.plants.Plant]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].id != b[i].id || a[i].species != b[i].species || a[i].slot != b[i].slot { return false } }
+    true
+}
+
+priv fn same_order(a: [app.garden_flags.Branch], b: [app.garden_flags.Branch]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].key != b[i].key { return false } }
+    true
+}
+
+priv fn colours_of(list: Vec<app.garden_flags.Branch>) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in list { out.push(b.color.clone()) }
+    out
+}
+
+/// The tree's skeleton for the subjects as they are. The trunk follows the garden's whole total, which a deleted subject stays in.
+priv fn grown(p: Picture, g: rules.Garden) -> scene.tree.TreeShape {
+    shape_of(p, if p.asked.placeholder { 0.0 } else { g.total_points.to_f64() })
+}
+
+priv fn shape_of(p: Picture, total: f64) -> scene.tree.TreeShape {
+    let subjects: Vec<scene.tree.SubjectIn> = []
+    for b in p.branches { subjects.push(.{ key: b.key.clone(), points: b.points, leaf: b.leaf }) }
+    scene.tree.tree_shape(.{ seed: p.world, subjects, total })
+}
+
+/// The animals that are out.
+priv fn call_animals(mut p: Picture, g: rules.Garden) {
+    let .Some(zoo) = p.zoo else { return }
+    let most = std.num.min(std.num.max(p.asked.animals_max ?? g.animals_max, 0), zoo.max_limit)
+    p.herd.set_animals(p.asked.unlocked(g, zoo)[..], most)
+}
+
+/// The lucky visitor that is here. One that has come since the last read comes in from the island's edge; with motion paused, or when the
+/// garden is opened with one here, it is simply there.
+priv fn call_visitor(mut p: Picture, g: rules.Garden, wall_ms: i64, news: bool) {
+    let who: Option<str> = p.asked.visitor.clone()
+    let key: str = p.asked.visitor.clone() ?? ""
+    if who is .None && g.visit is .Some(v) && v.leaves_at > wall_ms {
+        who = .Some(v.visitor.clone())
+        key = "${v.visitor}@${v.arrived_at}"
+    }
+    if news && key == p.visit { return }
+    p.visit = move key
+    if p.zoo is .Some(zoo) { p.herd.set_visitor(zoo, who, news && !p.paused) }
+    p.stale = true
+}
+
+/// Tells the animals what stands in the garden.
+priv fn lay_land(mut p: Picture) {
+    let .Some(shape) = p.shape else { return }
+    let spots: Vec<scene.herd.Spot> = []
+    for plant in p.plants {
+        let at = scene.plants.place_for(plant.slot)
+        spots.push(.{ x: at.x, z: at.z })
+    }
+    p.herd.set_land(.{
+        radius: ROAM, trunk: ROOT_FLARE * shape.girth, trunk_top: shape.height, plants: spots, obstacles: p.decor.obstacles(),
+        perches: scene.herd.perches_of(shape),
+    })
+}
+
+/// The land grows to a new number of points.
+priv fn spread(mut p: Picture, points: f64) {
+    if points == p.land { return }
+    p.land = points
+    p.terrain.grow(points)
+    p.rig.limit = .Land { seed: p.world, points }
+    // A decoration that had no ground under it yet stands once the land reaches it.
+    if p.decor.set_land(points) { lay_land(mut p) }
+    p.stale = true
+}
+
+/// The tree as it is now. Only the parts that changed are built again. Once it has gained about a cell of wood since it last glinted, the
+/// limbs that grew glint; with motion paused the growth just appears.
+priv fn regrow(mut p: Picture, move next: scene.tree.TreeShape) {
+    let gained = if p.glinted is .Some(was) { next.wood - was.wood >= GLINT_EVERY || next.limbs.len() != was.limbs.len() } else { true }
+    if gained {
+        p.lit = if p.paused { Set.new() } else { scene.tree.newest_growth(p.glinted, next) }
+        p.lit_at = if p.lit.len() > 0 { .Some(p.now) } else { .None }
+        p.glinted = .Some(next.clone())
+    } else if p.lit_at is .None {
+        p.lit = Set.new()
+    }
+    p.tree.build(mut p.pal, next, colours_of(p.branches)[..], p.world, p.lit)
+    p.shape = .Some(move next)
+    lay_land(mut p)
+    // A taller tree needs the view a little further back.
+    p.rig.frame(bounds(p))
+    p.view_moved()
+    p.stale = true
+}
+
+/// --live: so many points studied in the first subject.
+fn study(mut p: Picture, points: f64) {
+    if p.branches.len() == 0 { return }
+    p.branches[0].points += points
+    p.branches[0].minutes += points
+    spread(mut p, p.land + points)
+    regrow(mut p, shape_of(p, 0.0))
+}
+
+/// What the view is fitted to: the island and the tree on it.
+priv fn bounds(p: Picture) -> scene.camera.Bounds {
+    let head = std.f64.NEG_INFINITY
+    p.tree.each { m, _ => { head = head.max(m.top) } }
+    let (top, floor) = if p.isle is .Some(isle) { (isle.top, isle.floor) } else { (0.0f64, 0.0f64) }
+    let (reach, height) = scene.mesh.ISLAND_EDGE
+    .{ top: top.max(head), floor, head: .Some(head), edge: .Some(.{ reach, height }) }
+}
+
+/// The tree as the opening sees it: how tall, and the grow value at which all of it is there.
+fn tree_size(p: Picture) -> scene.opening.OpeningIn {
+    let full: f64 = 0.0
+    p.tree.each { m, _ => { for i in 0..m.birth.len() { full = full.max(m.birth[i].to_f64() + m.span[i].to_f64()) } } }
+    .{ height: if p.shape is .Some(s) { s.height } else { 0.0 }, full: full.min(1.0) }
+}
+
+/// Where the opening's seed lands: the trunk's foot, or for a replay far out on the land, where the view rests.
+fn heart_of(p: Picture, replay: bool) -> base.V3 {
+    let x = p.rig.cam.target.x
+    let z = p.rig.cam.target.z
+    if replay && (x * x + z * z).sqrt() > HEART_REACH { return base.v3(x, scene.plants.ground_for(scene.world.Land.of(p.world), x, z), z) }
+    base.v3(0.0, scene.mesh.ground_at(0.0), 0.0)
+}

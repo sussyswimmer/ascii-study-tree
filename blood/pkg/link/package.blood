@@ -1,0 +1,20 @@
+/// The link lock's way to the browser: the connection to the browser's extension, the program the browser starts for it, what sets the extension up, and the driver
+/// that runs `rules.link.Lock` for the app.
+Package {
+    name: "link"
+    version: "0.1.0"
+    deps: [Dep { name: "assets" }, Dep { name: "desk", allow_ffi: true }, Dep { name: "rules" }]
+    caps: []
+    test_caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    ffi: Ffi {
+        symbols: ["tilth_link_*"]
+        common: Link { include_dirs: ["c"] }
+        linux: Link { c_sources: ["c/link_unix.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+        macos: Link { c_sources: ["c/link_unix.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+        windows: Link {
+            c_sources: ["c/link_win.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-Wall", "-Wextra"]
+            libs: ["advapi32"]
+        }
+    }
+}

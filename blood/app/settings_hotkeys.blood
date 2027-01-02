@@ -1,0 +1,407 @@
+/// The Hotkeys section of Settings (spec 2.8): one row an action. Pressing a row's field records: the keys pressed then are its hotkey,
+/// saved when they are let go. Escape cancels, and the small button at the field's end clears the hotkey, or cancels while it records.
+/// Keys that do not work say why in their row, with a way to try them again.
+///
+/// While a row records, the field has the keyboard and every key the window hears goes to `rules.settings_ui.record_step`. Tilth's own
+/// hotkeys are let go for that time (`Ask.RecordHotkey`), or the system would keep them from the window.
+namespace app.settings_hotkeys
+
+pub struct State {
+    /// The row that records, and the one that waits for the hotkeys to be let go.
+    pub live: Option<rules.HotkeyAction> = .None
+    pub asked: Option<rules.HotkeyAction> = .None
+    pub rec: rules.settings_ui.Recording
+    /// The modifiers held when the last key was heard: bit 0 Ctrl, 1 Alt, 2 Shift, 3 Cmd or Win.
+    pub mods: u8 = 0
+    /// What the store said to the last change of each row, in the order toggle, open, widget, link.
+    pub errors: Vec<str>
+    /// A change is on its way to the store.
+    pub busy: bool = false
+    /// The row whose recording ended because the keyboard left its field, and when: its small button, pressed just then, cancels and
+    /// does not clear.
+    pub left: Option<rules.HotkeyAction> = .None
+    pub left_ns: u64 = 0
+    /// The field that records was pressed with the pointer, and no key but one with Ctrl, Alt or Win has been pressed since: it has no ring.
+    pub by_hand: bool = false
+    /// Whether the window had the keyboard when it was last looked at.
+    pub front: bool = false
+}
+
+pub fn State.new() -> State { State { rec: rules.settings_ui.Recording.new(), errors: ["", "", "", ""] } }
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// A row's field was pressed: it records, or stops.
+    Begin(rules.HotkeyAction)
+    /// The small button at the field's end.
+    Small(rules.HotkeyAction)
+    Again(rules.HotkeyAction)
+    /// A key went down or came up while a row records. `key` and `code` are as `rules.settings_ui.KeyPress` has them.
+    Key { down: bool, key: str, code: str, mods: u8, repeat: bool }
+    /// A key that types went down: the window gives its text and no key.
+    Typed { text: str, mods: u8 }
+    /// The modifiers held changed.
+    Mods(u8)
+    /// The keyboard left the field.
+    Left
+}
+
+/// The small button counts as Cancel for this long after the keyboard left a recording field.
+priv const LEFT_NS: u64 = 1500000000
+
+pub fn ix(a: rules.HotkeyAction) -> u64 { match a { .Toggle => 0, .Open => 1, .Widget => 2, .Link => 3 } }
+pub fn word(a: rules.HotkeyAction) -> str { match a { .Toggle => "toggle", .Open => "open", .Widget => "widget", .Link => "link" } }
+priv fn action(word: str) -> Option<rules.HotkeyAction> {
+    match word { "toggle" => .Some(.Toggle), "open" => .Some(.Open), "widget" => .Some(.Widget), "link" => .Some(.Link), _ => .None }
+}
+
+/// A row's field, which records, and the small button at its end.
+pub fn recorder_id(block: ui.Id, a: rules.HotkeyAction) -> ui.Id { block.child("rows").child(word(a)).child("row").child("keys").child("rec") }
+/// The keys written in the recorder of `a`.
+pub fn keys_words_id(block: ui.Id, a: rules.HotkeyAction) -> ui.Id { block.child("rows").child(word(a)).child("row").child("keys").child("face").child("words") }
+
+pub fn small_id(block: ui.Id, a: rules.HotkeyAction) -> ui.Id { block.child("rows").child(word(a)).child("row").child("keys").child("x").child("at").child("b") }
+pub fn again_id(block: ui.Id, a: rules.HotkeyAction) -> ui.Id { block.child("rows").child(word(a)).child("problem").child("slip").child("again").child("action") }
+priv fn block() -> ui.Id { app.settings.block_id(2) }
+
+/// The first control of the section: the first row's field.
+pub fn first(s: app.State, block: ui.Id) -> Option<ui.Id> {
+    let .Some(d) = s.desktop.desktop else { return .None }
+    if d.hotkeys.len() == 0 { return .None }
+    .Some(recorder_id(block, d.hotkeys[0].action))
+}
+
+priv fn row_of(s: app.State, a: rules.HotkeyAction) -> Option<rules.Hotkey> {
+    let .Some(d) = s.desktop.desktop else { return .None }
+    for h in d.hotkeys { if h.action == a { return .Some(h.clone()) } }
+    .None
+}
+
+/// The modifiers as the rules name them, from the window's: off a Mac its Cmd is the Ctrl key and its Ctrl the Win key.
+pub fn mod_bits(m: ui.Mods, mac: bool) -> u8 {
+    let ctrl = if mac { m.ctrl } else { m.cmd }
+    let meta = if mac { m.cmd } else { m.ctrl }
+    (if ctrl { 1u8 } else { 0u8 }) | (if m.opt { 2u8 } else { 0u8 }) | (if m.shift { 4u8 } else { 0u8 }) | (if meta { 8u8 } else { 0u8 })
+}
+
+/// A key as the rules name it: what it types, and where it is on the keyboard ("KeyG", "Digit1", "ArrowUp", "F5"). None for a key that
+/// is no part of a hotkey.
+pub fn key_names(k: ui.KeyIn) -> Option<(str, str)> {
+    match k {
+        .Tab => .Some(("Tab", "Tab")), .Enter => .Some(("Enter", "Enter")), .Escape => .Some(("Escape", "Escape")),
+        .Backspace => .Some(("Backspace", "Backspace")), .Space => .Some((" ", "Space")), .Insert => .Some(("Insert", "Insert")),
+        .Delete => .Some(("Delete", "Delete")), .Home => .Some(("Home", "Home")), .End => .Some(("End", "End")),
+        .PageUp => .Some(("PageUp", "PageUp")), .PageDown => .Some(("PageDown", "PageDown")),
+        .Left => .Some(("ArrowLeft", "ArrowLeft")), .Right => .Some(("ArrowRight", "ArrowRight")),
+        .Up => .Some(("ArrowUp", "ArrowUp")), .Down => .Some(("ArrowDown", "ArrowDown")),
+        .F { n } => .Some(("F${n}", "F${n}")),
+        .Char { ch } => {
+            // With Ctrl held some systems send the control character for a letter.
+            let c = if ch >= 1u32 && ch <= 26u32 { ch + 96u32 } else { ch }
+            if c == 32u32 { return .Some((" ", "Space")) }
+            let text = std.text.from_scalar(c)
+            if c >= 97u32 && c <= 122u32 { return .Some((text, "Key${std.text.from_scalar(c - 32u32)}")) }
+            if c >= 65u32 && c <= 90u32 { return .Some((text, "Key${text}")) }
+            if c >= 48u32 && c <= 57u32 { return .Some((text, "Digit${text}")) }
+            .Some((text, ""))
+        }
+        _ => .None
+    }
+}
+
+priv fn press(key: str, code: str, mods: u8, repeat: bool) -> rules.settings_ui.KeyPress {
+    rules.settings_ui.KeyPress { key: key.clone(), code: code.clone(), ctrl: (mods & 1u8) != 0u8, alt: (mods & 2u8) != 0u8, shift: (mods & 4u8) != 0u8, meta: (mods & 8u8) != 0u8, repeat }
+}
+
+priv const MOD_NAMES: [str; 4] = ["Control", "Alt", "Shift", "Meta"]
+
+/// What a key event on the recording field comes to. Tab is left to the window, so the keyboard moves on and the recording ends.
+priv fn heard(move e: ui.InputEvent, mac: bool) -> ui.Reply<app.settings.Msg> {
+    let mods = mod_bits(e.mods, mac)
+    match e.kind {
+        .Key { key, repeat } => {
+            if key is .Tab && (mods & 11u8) == 0u8 { return .Pass }
+            let .Some((k, code)) = key_names(key) else { return .Take }
+            .Send(app.settings.Msg.Hot(.Key { down: true, key: k, code, mods, repeat }))
+        }
+        .KeyUp { key } => {
+            let .Some((k, code)) = key_names(key) else { return .Take }
+            .Send(app.settings.Msg.Hot(.Key { down: false, key: k, code, mods, repeat: false }))
+        }
+        // A key that types is heard as its text: with none of Ctrl, Alt and Win there is nothing else to wait for.
+        .Text { text } => .Send(app.settings.Msg.Hot(.Typed { text, mods }))
+        .Mods => .Send(app.settings.Msg.Hot(.Mods(mods)))
+        .Blur => .Send(app.settings.Msg.Hot(.Left))
+        _ => .Pass
+    }
+}
+
+pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
+    app.kit.text(mut v, "lede", "They work anywhere on this computer while Tilth runs.", app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_SMALL), app.settings.LINE_TAIL), app.theme.ink3()))
+    let .Some(d) = s.desktop.desktop else {
+        app.settings.waiting(s, mut v, true)
+        return
+    }
+    v.spacer("air", .Fill, .Fixed(8.0))
+    v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for h in d.hotkeys { hot_row(s, mut v, h, d.mac) }
+    }
+}
+
+priv fn hot_row(s: app.State, mut v: ui.View<app.settings.Msg>, h: rules.Hotkey, mac: bool) {
+    let st = s.settings.hot
+    let a = h.action
+    let on = st.live == .Some(a)
+    let name = rules.desktop.name_of(a)
+    let shown = rules.desktop.hotkey_text(h.keys, mac) ?? h.keys.clone()
+    let trouble = rules.settings_ui.hotkey_trouble(on, st.errors[ix(a)], h.problem)
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(0.0, 8.0) })
+    v.col(word(a), ui.Box { style: pad, w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+        v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+            app.kit.text(mut v, "label", name, app.theme.label())
+            v.spacer("gap", .Fill, .Fixed(0.0))
+            let rec = v.scope_id().child("keys").child("rec")
+            let frame = v.style(ui.Style {
+                radius: app.theme.R_CTL
+                bg: .Some(app.theme.well())
+                border_w: if on { 2.0 } else { 1.0 }
+                border: .Some(if on { app.theme.ink() } else if v.is_hovered(rec) { app.theme.ink2() } else { app.theme.edge_line() })
+                focus_for: rec
+            })
+            let has_small = on || h.keys != ""
+            let edge: f32 = if on { 0.0 } else { 1.0 }
+            let words = if on { if st.rec.shown != "" { st.rec.shown.clone() } else { "Press keys" } } else if h.keys != "" { shown.clone() } else { rules.settings_ui.HOTKEY_UNSET }
+            let plain = on || h.keys == ""
+            let look = if plain { app.theme.text(app.theme.medium(app.theme.T_SMALL), if on { app.theme.ink() } else { app.theme.ink3() }) } else { app.theme.text(app.theme.mono(12.0), app.theme.ink()) }
+            // Keys too long for the field widen it, by whole points, so its sides stay sharp.
+            let wide = (v.measure_text(words, look.font) + 20.0 + 2.0 * edge + (if has_small { 23.0 } else { 0.0 }) + 0.5).floor().max(140.0)
+            v.stack("keys", ui.Box { style: frame, w: .Fixed(wide), h: .Fixed(34.0) }) { mut v =>
+                let clear = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
+                v.button_box("rec", "", .Fill, .Fill, clear, app.settings.Msg.Hot(.Begin(a)))
+                v.cursor(.Pointer)
+                v.describe_label(rules.settings_ui.recorder_label(a, h.keys, on))
+                if on {
+                    v.describe(ui.SELECTABLE | ui.SELECTED, "")
+                    v.on_input { move e => heard(move e, mac) }
+                }
+                // The field's width keeps the keys clear of the small button. They are given all the room to its right side, so the half
+                // point the width may have lost never breaks them in two.
+                let face = v.style(ui.Style { pad: ui.Insets { left: 10.0 + edge, top: 0.0, right: 0.0, bottom: 0.0 } })
+                v.row("face", ui.Box { style: face, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                    v.decorative()
+                    app.kit.text(mut v, "words", words, look)
+                }
+                if has_small {
+                    v.row("x", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
+                        let id = v.scope_id().child("b")
+                        let round = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), radius: 12.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.press()), pressed_bg: .Some(app.theme.press()) })
+                        v.stack("at", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+                            v.button_box("b", "", .Fill, .Fill, round, app.settings.Msg.Hot(.Small(a)))
+                            v.cursor(.Pointer)
+                            v.describe_label(if on { "Cancel recording" } else { "Clear the hotkey for ${name}" })
+                            v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.decorative()
+                                app.kit.small_cross(mut v, "icon", s.room.scale, if v.is_hovered(id) { app.theme.ink() } else { app.theme.ink3() })
+                            }
+                        }
+                        v.spacer("end", .Fixed(4.0 + edge), .Fixed(0.0))
+                    }
+                }
+            }
+        }
+        let hint = if on { if st.rec.missed { rules.settings_ui.RECORD_MISSED } else { rules.settings_ui.RECORD_HINT } } else { rules.settings_ui.hotkey_note(a) }
+        app.kit.text(mut v, "note", hint, app.theme.text(app.settings.small_lines(), if on { app.theme.ink() } else { app.theme.ink3() }))
+        if on { v.describe_live_polite() }
+        // What went wrong stands six points under the note's line: two more than the note under its field.
+        if trouble.error != "" {
+            let lead = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } })
+            v.col("wrong", ui.Box { style: lead, w: .Fill, h: .Hug }) { mut v => app.settings.refused(mut v, "error", trouble.error) }
+        }
+        if trouble.problem != "" || trouble.retry {
+            // A problem on a row: its words, and the way out at its right.
+            let around = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 2.0 } })
+            v.col("problem", ui.Box { style: around, w: .Fill, h: .Hug }) { mut v =>
+                let ground = v.style(ui.Style { bg: .Some(app.theme.warn_ground()) })
+                v.row("slip", ui.Box { style: ground, w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    let bar = v.style(ui.Style { bg: .Some(app.theme.warn()) })
+                    v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fill })
+                    v.decorative()
+                    let inner = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 6.0, right: 0.0, bottom: 6.0 } })
+                    v.row("body", ui.Box { style: inner, w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                        let words = v.style(app.theme.text(app.settings.small_lines(), app.theme.ink()))
+                        v.text_box("words", trouble.problem, .Fill, .Hug, words)
+                        v.describe_live_polite()
+                    }
+                    if trouble.retry {
+                        v.spacer("gap", .Fixed(8.0), .Fixed(app.theme.BTN_SMALL_H + 12.0))
+                        app.kit.button_named(mut v, "again", "Try again", "Try ${shown} again for ${name}", app.kit.Btn { small: true }, app.settings.Msg.Hot(.Again(a)))
+                    }
+                    v.spacer("end", .Fixed(10.0), .Fixed(0.0))
+                }
+            }
+        }
+    }
+}
+
+/// Drops the recording: the hotkeys Tilth let go of come back.
+priv fn cancel(mut s: app.State) {
+    if s.settings.hot.live is .None { return }
+    s.settings.hot.live = .None
+    s.settings.hot.rec = rules.settings_ui.Recording.new()
+    app.settings.say(mut s, "Recording cancelled.")
+    s.ask(.Settings, "hot:rec:off", .RecordHotkey { on: false })
+}
+
+/// Sends a row's keys to the store, which ends the recording itself, saved or refused.
+priv fn save(mut s: app.State, a: rules.HotkeyAction, keys: str, again: bool) {
+    if s.settings.hot.busy { return }
+    s.settings.hot.busy = true
+    s.settings.hot.live = .None
+    s.settings.hot.rec = rules.settings_ui.Recording.new()
+    s.settings.hot.errors[ix(a)] = ""
+    if again { app.settings.say(mut s, "") }
+    s.ask(.Settings, "hot:set:${word(a)}:${if again { "again" } else { "new" }}", .SetHotkey { action: a, keys: keys.clone() })
+}
+
+priv fn step(mut s: app.State, down: bool, e: rules.settings_ui.KeyPress) {
+    let .Some(a) = s.settings.hot.live else { return }
+    let kind: rules.settings_ui.KeyType = if down { .Down } else { .Up }
+    match rules.settings_ui.record_step(s.settings.hot.rec, kind, e, s.desktop.mac) {
+        .Wait(next) => s.settings.hot.rec = next
+        .Cancel => cancel(mut s)
+        .Leave => cancel(mut s)
+        .Save(keys) => save(mut s, a, keys, false)
+    }
+}
+
+/// The modifiers held are now `mods`: each one that went down or came up is a key of its own to the rules.
+priv fn mods_to(mut s: app.State, mods: u8) {
+    let before = s.settings.hot.mods
+    s.settings.hot.mods = mods
+    for i in 0..4 {
+        let bit = 1u8 << i.to_u8()
+        if (before & bit) != (mods & bit) { step(mut s, (mods & bit) != 0u8, press(MOD_NAMES[i], "", mods, false)) }
+    }
+}
+
+/// Any key shows where the keyboard is, but a hotkey's own keys say nothing of how the field was reached: a field pressed with the
+/// pointer stays without its ring while they are held and after they are saved or refused.
+priv fn hush(mut s: app.State, mods: u8) {
+    let .Some(a) = s.settings.hot.live else { return }
+    if (mods & 11u8) == 0u8 { s.settings.hot.by_hand = false } else if s.settings.hot.by_hand { s.card_focus.quiet = recorder_id(block(), a) }
+}
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    match move m {
+        .Begin(a) => {
+            if s.settings.hot.live == .Some(a) { return cancel(mut s) }
+            if s.settings.hot.busy || !(s.settings.hot.asked is .None) { return }
+            if !(s.settings.hot.live is .None) { cancel(mut s) }
+            s.settings.hot.errors[ix(a)] = ""
+            s.settings.hot.left = .None
+            s.settings.hot.asked = .Some(a)
+            app.card_focus.note(mut s, recorder_id(block(), a), [])
+            s.settings.hot.by_hand = s.card_focus.noted
+            s.ask(.Settings, "hot:rec:on", .RecordHotkey { on: true })
+        }
+        .Small(a) => {
+            app.card_focus.hand(mut s, small_id(block(), a), recorder_id(block(), a), mut cmds)
+            let just_left = s.settings.hot.left == .Some(a) && s.now_ns - s.settings.hot.left_ns <= LEFT_NS
+            s.settings.hot.left = .None
+            if s.settings.hot.live == .Some(a) { return cancel(mut s) }
+            if just_left { return }
+            if row_of(s, a) is .Some(h) && h.keys != "" { save(mut s, a, "", false) }
+        }
+        .Again(a) => {
+            app.card_focus.note(mut s, again_id(block(), a), [])
+            if row_of(s, a) is .Some(h) { save(mut s, a, h.keys, true) }
+        }
+        .Key { down, key, code, mods, repeat } => {
+            if down {
+                hush(mut s, mods)
+                mods_to(mut s, mods)
+                step(mut s, true, press(key, code, mods, repeat))
+            } else {
+                step(mut s, false, press(key, code, mods, false))
+                mods_to(mut s, mods)
+            }
+        }
+        .Typed { text, mods } => {
+            hush(mut s, mods)
+            mods_to(mut s, mods)
+            for ch: u32 in text.chars() {
+                let .Some((key, code)) = key_names(.Char { ch }) else { return }
+                step(mut s, true, press(key, code, mods, false))
+                step(mut s, false, press(key, code, mods, false))
+                return
+            }
+        }
+        .Mods(mods) => mods_to(mut s, mods)
+        .Left => {
+            if s.settings.hot.live is .Some(a) {
+                s.settings.hot.left = .Some(a)
+                s.settings.hot.left_ns = s.now_ns
+                cancel(mut s)
+            }
+        }
+    }
+}
+
+/// The answers: "hot:rec:on", "hot:rec:off" and "hot:set:<action>:<again or new>".
+pub fn answer(mut s: app.State, p: Vec<str>, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    if p.len() < 3 { return }
+    if p[1] == "rec" {
+        if p[2] != "on" { return }
+        let .Some(act) = std.mem.replace(mut s.settings.hot.asked, .None) else { return }
+        match move a {
+            .Good(_) => {
+                // The card closed meanwhile: nothing is listening for the keys, so the hotkeys go back.
+                if !s.settings.live || !(s.panel is .Settings) {
+                    s.ask(.Settings, "hot:rec:off", .RecordHotkey { on: false })
+                    return
+                }
+                s.settings.hot.live = .Some(act)
+                s.settings.hot.rec = rules.settings_ui.Recording.new()
+                s.settings.hot.mods = 0u8
+                s.settings.hot.front = s.room.focused
+                // A press already left the keyboard on the field: asking for it again would ring it as the keyboard does.
+                if s.settings.focus_seen != recorder_id(block(), act) { cmds.focus(recorder_id(block(), act)) }
+                app.settings.say(mut s, "Recording the hotkey for ${rules.desktop.name_of(act)}. Press the keys, or Escape to cancel.")
+            }
+            .Bad(why) => s.settings.hot.errors[ix(act)] = why
+        }
+        return
+    }
+    if p.len() < 4 { return }
+    let .Some(act) = action(p[2]) else { return }
+    let again = p[3] == "again"
+    s.settings.hot.busy = false
+    let before = row_of(s, act)
+    match move a {
+        .Good(.Desktop(d)) => {
+            s.desktop.hear(move d)
+            let keys = if row_of(s, act) is .Some(h) { h.keys.clone() } else { "" }
+            app.settings.say(mut s, rules.settings_ui.hotkey_said(act, keys))
+            // Try again goes when its keys work: the keyboard goes to the row's field, as it does from Clear.
+            if again { app.card_focus.arrive(mut s, recorder_id(block(), act), mut cmds) }
+        }
+        .Good(_) => ()
+        .Bad(why) => {
+            if again && before is .Some(h) { app.settings.say(mut s, rules.settings_ui.retry_said(act, h.keys, why)) }
+            s.settings.hot.errors[ix(act)] = why
+        }
+    }
+}
+
+/// After a turn of the window: a recording ends when the window loses the keyboard, and the row says why nothing came of the keys.
+pub fn watch(mut s: app.State, w: ui.Scene<app.Msg>) -> bool {
+    let _ = w.focused()
+    let front = s.room.focused
+    let lost = s.settings.hot.front && !front
+    s.settings.hot.front = front
+    if !lost { return false }
+    let .Some(a) = s.settings.hot.live else { return false }
+    cancel(mut s)
+    s.settings.hot.errors[ix(a)] = rules.settings_ui.RECORD_LOST
+    true
+}

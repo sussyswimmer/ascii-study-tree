@@ -1,0 +1,261 @@
+/// The animals' catalogue, meshes, rigs and choice, held to what the garden builds (tools/vectors/animals.ts).
+namespace scene.animals
+
+@derive(std.Json)
+priv struct WantPart {
+    name: str, verts: u32, tris: u32, dots: u64,
+    index: f64, colours: f64, dot: f64, dot_colours: f64, gust: f64, kind: f64,
+    sums: Vec<f64>, bounds: Vec<f64>, at: Vec<Vec<f64>>,
+}
+@derive(std.Json)
+priv struct WantCreature {
+    id: str, name: str, halo: u8, tall: f64, size: f64, scale: f64, rows: f64,
+    pivots: Vec<Vec<f64>>, parts: Vec<WantPart>, rig: Vec<Vec<f64>>,
+}
+@derive(std.Json)
+priv struct WantChoice { seed: u32, cap: i64, night: bool, unlocked: Vec<str>, want: Vec<u64> }
+@derive(std.Json)
+priv struct Want { moments: Vec<Vec<f64>>, creatures: Vec<WantCreature>, choices: Vec<WantChoice> }
+
+const IDS: [str; 7] = ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"]
+const GUESTS: [str; 3] = ["gold-hare", "silver-fox", "white-stag"]
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
+
+/// Every value weighted by its place in the list, so a swap shows.
+priv fn sum(list: [f64]) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..list.len() { s += list[i] * (i % 89 + 1).to_f64() }
+    s
+}
+priv fn sum32(list: [f32]) -> f64 { sum(list.map { x => x.to_f64() }) }
+
+/// The colours of some ramps, a third of the way along and at their top, weighted by their places.
+priv fn colours(pal: scene.Palette, ramps: [u16]) -> f64 {
+    let out: Vec<f64> = []
+    for ramp in ramps {
+        for tone in [5u64, scene.TONES.to_u64() - 1] { for c in 0u64..3 { out.push(pal.rgb[(ramp.to_u64() * scene.TONES.to_u64() + tone) * 3 + c]) } }
+    }
+    sum(out)
+}
+
+priv fn same(mut wrong: Vec<str>, who: str, pal: scene.Palette, m: scene.Mesh, w: WantPart) {
+    let name = "${who} ${w.name}"
+    if !(m.verts == w.verts) { wrong.push("${name}: verts") }
+    if !(m.tris == w.tris) { wrong.push("${name}: tris") }
+    if !(m.dots.len() == w.dots) { wrong.push("${name}: dots") }
+    if !(sum(m.index.map { x => x.to_f64() }) == w.index) { wrong.push("${name}: index") }
+    if !(sum(m.dots.map { x => x.to_f64() }) == w.dot) { wrong.push("${name}: dot") }
+    if !(sum(m.gust.map { x => x.to_f64() }) == w.gust) { wrong.push("${name}: gust") }
+    if !(sum(m.kind.map { x => x.to_f64() }) == w.kind) { wrong.push("${name}: kind") }
+    if !(near(colours(pal, m.ramp), w.colours, 1e-6)) { wrong.push("${name}: colours ${colours(pal, m.ramp)} are not ${w.colours}") }
+    if !(near(colours(pal, m.dot_ramp), w.dot_colours, 1e-6)) { wrong.push("${name}: dot colours") }
+    // Each value may be a last place of an f32 off.
+    let slack = 1e-5 * m.verts.to_f64()
+    let sums = [sum32(m.pos), sum32(m.from), sum32(m.via), sum32(m.nrm), sum32(m.birth), sum32(m.span), sum32(m.ao), sum32(m.sway), sum32(m.tone)]
+    for i in 0..9 { if !(near(sums[i], w.sums[i], slack)) { wrong.push("${name} list ${i}: ${sums[i]} is not ${w.sums[i]}") } }
+    let bounds = [m.top, m.floor, m.ball.x, m.ball.y, m.ball.z, m.ball.r]
+    for i in 0..6 { if !(near(bounds[i], w.bounds[i], 1e-9)) { wrong.push("${name} bound ${i}") } }
+    for row in w.at {
+        let v = row[0].to_u64()
+        let got = [
+            m.pos[v * 3].to_f64(), m.pos[v * 3 + 1].to_f64(), m.pos[v * 3 + 2].to_f64(),
+            m.from[v * 3].to_f64(), m.from[v * 3 + 1].to_f64(), m.from[v * 3 + 2].to_f64(),
+            m.nrm[v * 3].to_f64(), m.nrm[v * 3 + 1].to_f64(), m.nrm[v * 3 + 2].to_f64(),
+            m.birth[v].to_f64(), m.span[v].to_f64(), m.ao[v].to_f64(), m.sway[v].to_f64(), m.tone[v].to_f64(), m.kind[v].to_f64(), m.gust[v].to_f64(),
+        ]
+        for i in 0..16 { if !(near(got[i], row[1 + i], 1e-5)) { wrong.push("${name} vertex ${v} value ${i}: ${got[i]} is not ${row[1 + i]}") } }
+    }
+}
+
+priv fn first_of(list: [str]) -> str {
+    let out: str = ""
+    for i in 0..std.num.min(list.len(), 6) { out.push("${list[i]}; ") }
+    out
+}
+
+test "every part, size and rig is the garden's" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/scene/vectors/animals.json")? }
+    let want = std.json.decode<Want>(text)?
+    let pal = scene.mesh.palette()
+    let zoo = scene.animals.Zoo.new(mut pal)
+    let wrong: Vec<str> = []
+    std.test.assert_eq("creatures", zoo.all.len(), 10)
+    std.test.assert_eq("wanted", want.creatures.len(), 10)
+    for n in 0..want.creatures.len() {
+        let w = want.creatures[n]
+        let c = zoo.all[n]
+        std.test.assert_eq("id", c.id, w.id)
+        std.test.assert_eq("name", c.name, w.name)
+        std.test.assert_eq("halo", c.halo, w.halo)
+        std.test.assert_eq("parts of ${w.id}", c.parts.len(), w.parts.len())
+        if !(near(c.tall, w.tall, 1e-9) && near(c.size, w.size, 1e-6) && c.look.scale == w.scale && c.look.rows == w.rows) { wrong.push("${w.id}: size ${c.tall} ${c.size}") }
+        for i in 0..w.parts.len() {
+            let p = c.parts[i]
+            std.test.assert_eq("part of ${w.id}", "${p.member}", "Member.${w.parts[i].name}")
+            if !(p.pivot.x == w.pivots[i][0] && p.pivot.y == w.pivots[i][1] && p.pivot.z == w.pivots[i][2]) { wrong.push("${w.id} ${p.member}: pivot") }
+            same(mut wrong, w.id, pal, p.mesh, w.parts[i])
+        }
+        for i in 0..want.moments.len() {
+            let q = want.moments[i]
+            let m = scene.animals.Motion { t: q[0], going: q[1], phase: q[2], sit: q[3], fly: q[4], look: q[5], nod: q[6] }
+            let got: Vec<f64> = [sum(scene.animals.rig_body(c.kind, m).m)]
+            for p in c.parts { if p.member != .Body { got.push(sum(scene.animals.rig_part(c.kind, m, p.member).m)) } }
+            for k in 0..got.len() { if !(near(got[k], w.rig[i][k], 1e-9)) { wrong.push("${w.id} rig ${i} part ${k}: ${got[k]} is not ${w.rig[i][k]}") } }
+        }
+    }
+    std.test.assert_eq("wrong", first_of(wrong), "")
+    for c in want.choices {
+        let ids: Vec<str> = []
+        for id in c.unlocked { ids.push(id.clone()) }
+        std.test.assert_eq("choice of ${c.seed} at ${c.cap}", zoo.choose(ids, c.cap, c.night, c.seed), c.want)
+    }
+}
+
+/// How low the body of a creature reaches.
+priv fn floor_of(c: scene.animals.Creature) -> f64 {
+    let low = std.f64.INFINITY
+    for p in c.parts {
+        if p.member.aura() { continue }
+        for v in 0..p.mesh.kind.len() { low = low.min(p.mesh.pos[v * 3 + 1].to_f64()) }
+    }
+    low
+}
+
+priv fn same_parts(a: scene.animals.Creature, b: scene.animals.Creature) -> bool {
+    if a.parts.len() != b.parts.len() { return false }
+    for i in 0..a.parts.len() {
+        let p = a.parts[i].mesh
+        let q = b.parts[i].mesh
+        if !(p.pos == q.pos && p.nrm == q.nrm && p.tone == q.tone && p.index == q.index && p.kind == q.kind) { return false }
+    }
+    true
+}
+
+test "catalogue: seven animals in order, each built the same every time, on the ground" {
+    let pal = scene.mesh.palette()
+    let zoo = scene.animals.Zoo.new(mut pal)
+    // A palette that already holds other colours changes the ramps' numbers and nothing else.
+    let other = scene.mesh.palette()
+    let _ = scene.mesh.hex_ramp(mut other, ["#123456", "#654321"], 0.0)
+    let again = scene.animals.Zoo.new(mut other)
+    std.test.assert_eq("cap", zoo.max_default, 3)
+    std.test.assert_eq("limit", zoo.max_limit, 5)
+    let hours = [1.0f64, 5.0, 10.0, 20.0, 40.0, 75.0, 100.0]
+    for i in 0u64..7 {
+        let c = zoo.all[i]
+        std.test.assert_eq("animal ${i}", c.id, IDS[i])
+        assert c.hours == hours[i]
+        assert !c.visitor
+        assert c.look.colors.len() > 0
+        assert same_parts(c, again.all[i])
+        assert c.parts.len() >= 2
+        let body = false
+        for p in c.parts {
+            if p.member == .Body { body = true }
+            assert p.mesh.verts > 0 && p.mesh.tris > 0
+            assert p.mesh.verts < 1200
+        }
+        assert body
+        // Nothing reaches more than a hair below the ground, and the lowest part touches it.
+        assert floor_of(c) > -0.02 && floor_of(c) < 0.05
+        assert c.look.rows == scene.animals.MIN_ROWS
+    }
+    let tall = zoo.all.map { c => c.tall }
+    assert tall[2] > 0.45 && tall[2] < 0.58
+    assert tall[5] > 0.55 && tall[5] < 0.68
+    assert tall[0] > 0.25 && tall[6] > 0.45
+    assert tall[0] < tall[2] && tall[1] < tall[2]
+    assert zoo.find("dragon") is .None
+    // The animals that live here are lit as solid things.
+    let solid = false
+    for p in zoo.all[2].parts { for k in p.mesh.kind { if k == scene.SOLID { solid = true } } }
+    assert solid
+}
+
+test "choice: at most the cap, seeded, the owl only at night" {
+    let pal = scene.mesh.palette()
+    let zoo = scene.animals.Zoo.new(mut pal)
+    let picks: std.Set<str> = std.Set.new()
+    for seed in 0u32..200 {
+        for cap: i64 in -1..8 {
+            for night in [false, true] {
+                let out = zoo.choose(IDS, cap, night, seed)
+                let most = std.num.max(0, std.num.min(5, cap))
+                assert out.len().to_i64() == std.num.min(most, if night { 7 } else { 6 })
+                for i in 0..out.len() {
+                    assert night || out[i] != 6
+                    assert i == 0 || out[i - 1] < out[i]
+                }
+                assert zoo.choose(IDS, cap, night, seed) == out
+            }
+        }
+        assert zoo.choose(IDS, 0, true, seed).len() == 0
+        assert zoo.choose(["owl", "snail"], 5, true, seed) == [0, 6]
+        assert zoo.choose(["owl", "snail", "dragon"], 5, false, seed) == [0]
+        let three = zoo.choose(IDS, 3, false, seed)
+        let _ = picks.insert("${three[0]} ${three[1]} ${three[2]}")
+    }
+    assert picks.len() > 5
+}
+
+test "visitors: three in order, built the same every time, self-lit, larger than any animal that lives here" {
+    let pal = scene.mesh.palette()
+    let zoo = scene.animals.Zoo.new(mut pal)
+    let other = scene.mesh.palette()
+    let _ = scene.mesh.hex_ramp(mut other, ["#123456", "#654321"], 0.0)
+    let again = scene.animals.Zoo.new(mut other)
+    std.test.assert_eq("creatures", zoo.all.len(), 10)
+    let tallest: f64 = 0.0
+    for i in 0u64..7 { tallest = tallest.max(zoo.all[i].tall) }
+    for i in 7u64..10 {
+        let v = zoo.all[i]
+        std.test.assert_eq("visitor", v.id, GUESTS[i - 7])
+        assert v.visitor
+        for name in ["fur", "glow", "mote"] { assert v.look.colors.get_view(name) is .Some(_) }
+        assert v.look.scale > 0.0 && v.look.speed > 0.0 && v.look.foot > 0.0
+        assert v.look.glow > 0.0 && v.look.glow <= 0.3
+        assert v.look.rows > scene.animals.MIN_ROWS
+        assert same_parts(v, again.all[i])
+        let (bodies, body, head, lit, top) = (0i64, false, false, 0i64, 0.0f64)
+        let auras: Vec<str> = []
+        for p in v.parts {
+            // Motes are specks: points, with no triangles.
+            assert p.mesh.verts > 0 && (p.mesh.tris > 0 || p.member == .Motes)
+            assert p.mesh.verts < 2000
+            if p.member.aura() {
+                auras.push("${p.member}")
+                if p.member == .Pool { assert p.mesh.top < 0.08 }
+                continue
+            }
+            bodies += 1
+            if p.member == .Body { body = true }
+            if p.member == .Head { head = true }
+            top = top.max(p.mesh.top)
+            for k in 0..p.mesh.kind.len() {
+                assert p.mesh.kind[k] != scene.SOLID
+                if p.mesh.kind[k] == scene.BUSH { lit += 1 }
+                let n = base.v3(p.mesh.nrm[k * 3].to_f64(), p.mesh.nrm[k * 3 + 1].to_f64(), p.mesh.nrm[k * 3 + 2].to_f64())
+                assert near(n.len(), 1.0, 1e-3)
+            }
+        }
+        assert bodies >= 2 && body && head && lit > 0
+        assert auras == ["Member.Pool", "Member.Motes"]
+        assert floor_of(v) > -0.02 && floor_of(v) < 0.05
+        // Its size is its body's: the light round it never makes it count as larger than it is.
+        assert v.tall == top * v.look.scale
+        assert v.tall > 1.25 * tallest
+        // Its coat's shade and its body colour are its own. White lights are shared.
+        if v.look.colors.get_view("fur") is .Some(fur) {
+            for c in 0u64..2 {
+                for a in 0u64..7 {
+                    zoo.all[a].look.colors.for_each { _, stops => for s in stops { assert s != fur[c] } }
+                }
+            }
+        }
+    }
+    let tall = zoo.all.map { c => c.tall }
+    assert tall[7] > 1.5 * tall[2]
+    assert tall[8] > 1.5 * tall[5]
+    assert tall[9] > tall[8] && tall[9] > tall[7]
+}

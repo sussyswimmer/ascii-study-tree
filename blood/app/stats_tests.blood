@@ -1,0 +1,1141 @@
+namespace app.stats_tests
+
+fn draw_it(s: app.State, mut v: ui.View<app.Msg>) { app.draw(.Garden, s, mut v) }
+
+fn drive(mut s: app.State, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.on(mut s, move m, mut cmds)
+    move cmds
+}
+
+/// A window with the sample behind it: what the card asks for is answered after every touch, as the loop does.
+struct Desk { w: ui.Scene<app.Msg>, sh: ui.FakeShell, world: app.sample.World }
+
+fn open_at(width: f32, height: f32) -> (app.State, Desk) {
+    let (s, world) = app.sample.stage(.Stats)
+    s.room = app.Room { w: width, h: height }
+    s.garden.resize(width, height, 1.0, app.theme.COMPOSER_PX)
+    let w = ui.Scene.open<app.Msg>(4096, width, height)
+    w.prefer(.Instant)
+    let d = Desk { w, sh: ui.FakeShell {}, world }
+    d.turn(mut s)
+    (s, d)
+}
+
+fn open() -> (app.State, Desk) { open_at(app.WINDOW_W, app.WINDOW_H) }
+
+/// Draws the window again. The state may have changed behind the window's back, as it does when the store answers.
+fn Desk.show(mut d: Desk, s: app.State) {
+    d.w.invalidate()
+    let _ = d.w.step_with(s, mut d.sh, ui.OutlineText {}, draw_it)
+}
+
+/// What the loop does after every message: answers, follows the window, draws.
+fn Desk.turn(mut d: Desk, mut s: app.State) {
+    d.world.settle(mut s)
+    d.show(s)
+    let _ = s.follow_focus(mut d.w, 0)
+    let _ = app.stats.follow(mut s, mut d.w, 0)
+    d.show(s)
+}
+
+fn Desk.click(mut d: Desk, mut s: app.State, x: f32, y: f32) {
+    d.w.input_with(mut s, .Down { x, y }, draw_it, drive)
+    d.w.input_with(mut s, .Up { x, y }, draw_it, drive)
+    d.turn(mut s)
+}
+
+fn Desk.press(mut d: Desk, mut s: app.State, id: ui.Id) {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return }
+    d.click(mut s, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn Desk.key(mut d: Desk, mut s: app.State, key: ui.KeyIn) {
+    d.w.input_with(mut s, .Key { key }, draw_it, drive)
+    d.turn(mut s)
+}
+
+fn Desk.move_to(mut d: Desk, mut s: app.State, x: f32, y: f32) {
+    d.w.input_with(mut s, .Move { x, y }, draw_it, drive)
+    d.turn(mut s)
+}
+
+/// Types over what a field holds.
+fn Desk.retype(mut d: Desk, mut s: app.State, id: ui.Id, text: str) {
+    let text = text.clone()
+    d.press(mut s, id)
+    for _ in 0..12 { d.w.input_with(mut s, .Key { key: .Delete }, draw_it, drive) }
+    for _ in 0..12 { d.w.input_with(mut s, .Key { key: .Backspace }, draw_it, drive) }
+    if text != "" { d.w.input_with(mut s, .Commit { text }, draw_it, drive) }
+    d.turn(mut s)
+}
+
+fn Desk.says(d: Desk, id: ui.Id) -> str { d.w.a11y.speak(id) }
+
+fn Desk.there(d: Desk, id: ui.Id) -> bool { d.w.rect_of(id) is .Some(_) }
+
+fn send(mut d: Desk, mut s: app.State, move m: app.stats.Msg) -> ui.Cmds<app.Msg> {
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Stats(move m), mut cmds)
+    d.turn(mut s)
+    move cmds
+}
+
+fn card() -> ui.Id { app.card_at("stats").child("card") }
+fn over() -> ui.Id { app.over_at("stats-over") }
+fn range_id(i: u64) -> ui.Id { card().child("head").child("title").child("line").child("ranges").index(i).child("cell").child("b") }
+fn export_id() -> ui.Id { card().child("head").child("title").child("line").child("export").child("action") }
+fn close_id() -> ui.Id { card().child("head").child("close").child("action") }
+fn clear_id(line: u64) -> ui.Id { card().child("filters").child("line").index(line).child("clear").child("action") }
+fn days_id(line: u64) -> ui.Id { card().child("filters").child("line").index(line).child("end").child("days").child("words") }
+fn part(i: u64) -> ui.Id { card().child("body").child("in").child("part").index(i) }
+fn csv_id(i: u64) -> ui.Id { part(i).child("head").child("csv").child("action") }
+fn keys_id(i: u64) -> ui.Id { part(i).child("box").child("keys") }
+fn read_id(i: u64) -> ui.Id { part(i).child("read").child("words") }
+fn item_id(i: u64) -> ui.Id { over().child("menu").child("frame").child("panel").index(i).child("item") }
+fn calendar() -> ui.Id { over().child("calendar").child("frame").child("panel") }
+fn saved_id() -> ui.Id { card().child("foot").child("saved").child("words") }
+
+fn tab_of(name: str) -> u64 {
+    for i in 0..rules.shell_stats.STATS_TAB_IDS.len() {
+        if rules.shell_stats.STATS_TAB_IDS[i] == name { return i }
+    }
+    assert false
+    0
+}
+
+fn range_of(name: str) -> u64 {
+    for i in 0..rules.shell_stats.STATS_RANGE_IDS.len() {
+        if rules.shell_stats.STATS_RANGE_IDS[i] == name { return i }
+    }
+    assert false
+    0
+}
+
+fn go(mut d: Desk, mut s: app.State, name: str) { d.press(mut s, app.stats_frame.tab_id(s, tab_of(name))) }
+
+/// The first part of the view that is a chart with marks.
+fn first_chart(s: app.State) -> u64 {
+    for i in 0..s.stats.page.parts.len() {
+        if s.stats.page.parts[i] is .Figure(f) && f.chart is .Some(c) && c.marks.len() > 0 { return i }
+    }
+    assert false
+    0
+}
+
+fn chart_at(s: app.State, i: u64) -> scene.charts.Chart {
+    if s.stats.page.parts[i] is .Figure(f) && f.chart is .Some(c) { return c.clone() }
+    assert false
+    scene.charts.Chart { cols: 0, rows: 0, cells: [], hits: [], marks: [] }
+}
+
+/// The one line of a view that has nothing to show, or "" when it shows something.
+fn empty_words(s: app.State) -> str {
+    if s.stats.page.parts.len() == 1 && s.stats.page.parts[0] is .Empty(words) { return words.clone() }
+    ""
+}
+
+fn titles(s: app.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in s.stats.page.parts {
+        if p is .Figure(f) { out.push(f.title.clone()) }
+    }
+    out
+}
+
+/// An answer from a store that has nothing in it yet.
+fn nothing(s: app.State) -> rules.StatsData {
+    rules.StatsData { now: s.wall_ms, today: s.zone.day(s.wall_ms), sections: [], subjects: [], rules: [], sessions: [], daily: [] }
+}
+
+fn answered(mut d: Desk, mut s: app.State, tag: str, move answer: app.Answer) {
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Answered { who: .Stats, tag: tag.clone(), answer: move answer }, mut cmds)
+    d.turn(mut s)
+}
+
+// ---- the frame ----
+
+test "Stats: the card opens on the overview of the last 7 days, and names its parts for a reader" {
+    let (s, d) = open()
+    assert s.stats.tab == 0
+    assert s.stats.shown.range == .Week
+    assert d.says(card()) == "Stats, dialog"
+    assert d.says(card().child("head").child("title").child("line").child("name").child("words")) == "Stats, heading"
+    assert d.says(range_id(range_of("7d"))).starts_with("7 days, radio button, checked")
+    assert d.says(range_id(range_of("today"))).starts_with("Today, radio button")
+    assert d.says(export_id()) == "Export everything (JSON), button"
+    assert d.says(close_id()) == "Close Stats, button"
+    assert d.says(app.stats_frame.select_id(s, .Section)).starts_with("Section")
+    assert d.says(app.stats_frame.select_id(s, .Section)).contains("All sections")
+    assert d.says(app.stats_frame.select_id(s, .Subject)).contains("All subjects")
+    assert d.says(app.stats_frame.select_id(s, .Source)).contains("All sources")
+    assert d.says(app.stats_frame.tab_id(s, 0)).starts_with("Overview")
+    assert d.says(app.stats_frame.tab_id(s, 0)).contains("selected")
+    assert !d.says(app.stats_frame.tab_id(s, 1)).contains("selected")
+    // The dates the range comes to, in words: seven days that end on the sample's Wednesday.
+    assert s.stats.days == "17 to 23 Dec 2026"
+    assert d.there(days_id(0))
+    assert !d.there(clear_id(0))
+    assert titles(s) == ["The last 7 days", "Goal and streak"]
+    assert d.says(csv_id(0)) == "Save Overview as CSV, button"
+}
+
+test "Stats: the card stands where the original's does, 840 wide, and no taller than the room above the composer" {
+    let (s, d) = open()
+    let f = app.stats_frame.frame(s)
+    assert f.w == 840.0
+    let .Some(r) = d.w.rect_of(card()) else { assert false; return }
+    assert r.w == 842.0
+    assert r.x + r.w == app.WINDOW_W - 15.0
+    assert r.y == 41.0
+    assert r.y + r.h <= app.WINDOW_H - 84.0 + 1.0
+    // The name's row is 50 tall, each row of filters 30 and 8 under it, the tabs 32.
+    assert f.head_h == 50.0
+    assert f.filters_h == 38.0
+    assert f.tabs_h == 32.0
+    assert !f.export_under
+    // A chart has the view's width less its edges.
+    assert f.chart_w == 806.0
+    // A wide window gives it more height: the top line is beside it, not over it.
+    let (s2, d2) = open_at(1400.0, 900.0)
+    let .Some(r2) = d2.w.rect_of(card()) else { assert false; return }
+    assert r2.w == 842.0
+    assert r2.y == 15.0
+    assert app.stats_frame.frame(s2).max_h == 900.0 - 104.0
+}
+
+test "Stats: beside the pinned sidebar the card is narrower, stands clear of it, and still has its export beside its name" {
+    let (s, d) = open()
+    s.sidebar.pinned = true
+    d.turn(mut s)
+    let f = app.stats_frame.frame(s)
+    assert f.w == app.WINDOW_W - app.theme.SIDE - 32.0
+    assert f.w < 840.0
+    // The original's: 796 wide from 288, with one line of head and one row of tabs.
+    assert f.w == 796.0
+    assert f.x == 288.0
+    assert !f.export_under
+    assert f.tab_rows.len() == 1 && f.tab_rows[0] == 9
+    let .Some(r) = d.w.rect_of(card()) else { assert false; return }
+    assert r.w == f.w + 2.0
+    assert d.there(app.stats_frame.tab_id(s, 8))
+}
+
+test "Stats: beside the pinned sidebar in the smallest window the lines over the view are as close as the original's" {
+    let (s, d) = open_at(760.0, 520.0)
+    s.sidebar.pinned = true
+    d.turn(mut s)
+    let f = app.stats_frame.frame(s)
+    assert f.w == 456.0
+    // The export has gone under the name, and the two lines close up to 78.
+    assert f.export_under
+    assert f.head_h == 78.0
+    // The days stand on a line of their own, no taller than their letters.
+    assert f.filters_h == 58.0
+    assert f.tab_rows.len() == 2
+    assert f.tabs_h == 64.0
+    // The export's own line is an 8th over its 30, so what the view holds starts that much lower and a chart lands on the original's row.
+    assert s.stats.page.tops[0] == app.stats_page.PAD_TOP + 0.125
+    // In a window this narrow a range and a tab keep 7 beside their words, and in a wider one 10 and 9.
+    let id = app.stats_frame.tab_id(s, 0)
+    let .Some(narrow) = d.w.rect_of(id) else { assert false; return }
+    let (s2, d2) = open_at(801.0, 520.0)
+    let .Some(wide) = d2.w.rect_of(app.stats_frame.tab_id(s2, 0)) else { assert false; return }
+    assert (wide.w - narrow.w - 4.0).abs() < 0.1
+}
+
+test "Stats: a list of subjects longer than the window ends inside it, and the keys and the wheel reach its last entry" {
+    let (s, d) = open_at(760.0, 520.0)
+    let .Some(data) = s.stats.data else { assert false; return }
+    let more = data.clone()
+    for i in 0..30 {
+        let one = more.subjects[0].clone()
+        one.id = "more-$i"
+        one.name = "Mathematics: Analysis and Approaches $i"
+        more.subjects.push(one)
+    }
+    s.stats.data = .Some(move more)
+    d.press(mut s, app.stats_frame.select_id(s, .Subject))
+    let n = app.stats.menu_items(s, .Subject).len()
+    assert s.stats.menu.open && n > 30
+    let panel = over().child("menu").child("frame").child("panel")
+    let .Some(p) = d.w.rect_of(panel) else { assert false; return }
+    assert p.y >= 7.0 && p.y + p.h <= 513.0
+    // The names are cut to the room there is for them, so none goes on to a second line.
+    let .Some(words) = d.w.rect_of(panel.index(1).child("face").child("words")) else { assert false; return }
+    assert words.w == app.kit.MENU_MAX_W - app.kit.MENU_INSET
+    d.key(mut s, .End)
+    let .Some(last) = d.w.rect_of(item_id(n - 1)) else { assert false; return }
+    assert last.y >= p.y && last.y + last.h <= p.y + p.h
+    d.key(mut s, .Home)
+    assert d.w.scroll_of(panel) == 0.0
+    // The wheel moves the list and the keys stay where they were; nothing pulls it back.
+    for _ in 0..40 { d.w.input_with(mut s, .Wheel { x: p.x + 40.0, y: p.y + 200.0, dy: 120.0, dx: 0.0 }, draw_it, drive) }
+    d.turn(mut s)
+    let .Some(end) = d.w.rect_of(item_id(n - 1)) else { assert false; return }
+    assert end.y + end.h <= p.y + p.h
+    let want = s.stats.choices.subjects[n - 2].id.clone()
+    d.click(mut s, end.x + 20.0, end.y + 10.0)
+    assert !s.stats.menu.open
+    assert s.stats.shown.subject_id == .Some(want)
+}
+
+test "Stats: the smallest window and smaller ones keep every control in the card and the keyboard free" {
+    // Smaller than the window can be made: nothing is asked of it but to lay out and draw.
+    for size in [[520.0f32, 360.0f32], [400.0f32, 300.0f32], [300.0f32, 200.0f32], [120.0f32, 90.0f32]] {
+        let (s, d) = open_at(size[0], size[1])
+        for i in 0..9 {
+            let _ = send(mut d, mut s, .Tab(i))
+            assert s.stats.tab == i
+            assert s.stats.page.parts.len() > 0
+            let _ = send(mut d, mut s, .Step(0, .Right))
+            let _ = send(mut d, mut s, .Point(0, 4.0, 4.0))
+        }
+        let _ = send(mut d, mut s, .Range(range_of("custom")))
+        let _ = send(mut d, mut s, .OpenCalendar(.From))
+        let _ = send(mut d, mut s, .OpenMenu(.Subject))
+        assert s.stats.menu.open == (app.stats_frame.frame(s).spot(.Subject) is .Some(_))
+        d.key(mut s, .Escape)
+        assert !s.stats.menu.open
+        assert s.panel is .Stats
+        d.key(mut s, .Escape)
+        assert s.panel is .None
+    }
+    for size in [[760.0f32, 520.0f32], [800.0f32, 600.0f32]] {
+        let (s, d) = open_at(size[0], size[1])
+        let f = app.stats_frame.frame(s)
+        let .Some(r) = d.w.rect_of(card()) else { assert false; return }
+        assert r.w == f.w + 2.0
+        // As wide as the window lets it be, the card still stands where the frame says: its hairline just outside its place.
+        assert r.x == f.x - 1.0
+        assert r.x + r.w == size[0] - 15.0
+        // Every tab is there, in as many lines as it takes.
+        let tabs: u64 = 0
+        for n in f.tab_rows { tabs += n }
+        assert tabs == 9
+        for i in 0..9 {
+            let .Some(t) = d.w.rect_of(app.stats_frame.tab_id(s, i)) else { assert false; return }
+            assert t.x >= r.x && t.x + t.w <= r.x + r.w + 0.5
+        }
+        // Each view lays out and draws, and a chart with a height still has its five rows.
+        for i in 0..9 {
+            d.press(mut s, app.stats_frame.tab_id(s, i))
+            assert s.stats.tab == i
+            assert s.stats.page.parts.len() > 0
+        }
+        // Tab goes round the card's controls and comes back: no trap.
+        d.press(mut s, app.stats_frame.tab_id(s, 0))
+        let first = d.w.focused()
+        let seen: u64 = 0
+        let back = false
+        for _ in 0..80 {
+            d.key(mut s, .Tab)
+            seen += 1
+            if d.w.focused() == first {
+                back = true
+                break
+            }
+        }
+        assert back
+        assert seen > 9
+        // Escape closes it from anywhere.
+        d.key(mut s, .Escape)
+        assert s.panel is .None
+    }
+}
+
+test "Stats: a short window takes rows from a tall chart before anything scrolls, down to five" {
+    let (tall, _) = open_at(1100.0, 900.0)
+    let (short, _) = open_at(1100.0, 520.0)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut tall, .Stats(.Tab(tab_of("trend"))), mut cmds)
+    app.on(mut short, .Stats(.Tab(tab_of("trend"))), mut cmds)
+    let a = chart_at(tall, first_chart(tall))
+    let b = chart_at(short, first_chart(short))
+    assert b.rows < a.rows
+    assert b.rows >= 9
+    assert a.cols == b.cols
+}
+
+// ---- the tabs ----
+
+test "Stats: a press picks a view; Left and Right go round, Home and End to the ends, and the keyboard follows" {
+    let (s, d) = open()
+    go(mut d, mut s, "trend")
+    assert s.stats.tab == tab_of("trend")
+    assert d.w.focused() == app.stats_frame.tab_id(s, 2)
+    assert d.says(app.stats_frame.tab_id(s, 2)).contains("selected")
+    assert titles(s)[0] == "Focused time each day"
+    d.key(mut s, .Right)
+    assert s.stats.tab == 3
+    assert d.w.focused() == app.stats_frame.tab_id(s, 3)
+    d.key(mut s, .Left)
+    d.key(mut s, .Left)
+    assert s.stats.tab == 1
+    d.key(mut s, .Home)
+    assert s.stats.tab == 0
+    d.key(mut s, .Left)
+    assert s.stats.tab == 8
+    assert d.w.focused() == app.stats_frame.tab_id(s, 8)
+    d.key(mut s, .Right)
+    assert s.stats.tab == 0
+    d.key(mut s, .End)
+    assert s.stats.tab == 8
+    assert titles(s)[0] == "Records"
+}
+
+test "Stats: each of the nine views shows its charts under their own names" {
+    let (s, d) = open()
+    let firsts = ["The last 7 days", "Time by subject", "Focused time each day", "How long your runs last", "Attempts by app or site", "Focused time by weekday and hour", "Idle and distracted time each session", "Branch length by subject", "Records"]
+    for i in 0..9 {
+        d.press(mut s, app.stats_frame.tab_id(s, i))
+        let names = titles(s)
+        assert names.len() > 0
+        assert names.contains(firsts[i])
+        assert d.says(card().child("body").child("in")).starts_with(rules.shell_stats.STATS_TAB_LABELS[i])
+    }
+}
+
+test "Stats: Garden and Records do not count by the range, so its dates are not shown on them" {
+    let (s, d) = open()
+    assert s.stats.days != ""
+    go(mut d, mut s, "garden")
+    assert s.stats.days == ""
+    assert !d.there(days_id(0))
+    go(mut d, mut s, "records")
+    assert s.stats.days == ""
+    go(mut d, mut s, "rhythm")
+    assert s.stats.days == "17 to 23 Dec 2026"
+}
+
+test "Stats: a new tab starts at its top and puts away where the last file went" {
+    let (s, d) = open()
+    go(mut d, mut s, "subjects")
+    d.press(mut s, csv_id(0))
+    assert s.stats.saved != ""
+    let body = card().child("body")
+    let _ = d.w.set_host_scroll(body, 60.0, .Settled, 0)
+    d.turn(mut s)
+    go(mut d, mut s, "lockin")
+    assert s.stats.saved == ""
+    assert d.w.scroll_of(body) == 0.0
+    assert !d.there(saved_id())
+}
+
+// ---- the range ----
+
+test "Stats: each range is one press, and says its dates in words" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("today")))
+    assert s.stats.shown.range == .Today
+    assert s.stats.days == "23 Dec 2026"
+    assert app.stats_page.range_title(.Today) == "Today"
+    assert d.says(range_id(range_of("today"))).contains("checked")
+    d.press(mut s, range_id(range_of("30d")))
+    assert s.stats.days == "24 Nov to 23 Dec 2026"
+    d.press(mut s, range_id(range_of("all")))
+    assert s.stats.shown.range == .All
+    assert s.stats.days.ends_with("to 23 Dec 2026")
+    // The arrow keys move inside the group as radio buttons do.
+    d.press(mut s, range_id(range_of("7d")))
+    assert s.stats.days == "17 to 23 Dec 2026"
+}
+
+test "Stats: Custom starts from the days that were showing, and its two dates can be typed" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("30d")))
+    d.press(mut s, range_id(range_of("custom")))
+    assert s.stats.shown.range == .Custom
+    assert s.stats.shown.from == .Some("2026-11-24")
+    assert s.stats.shown.to == .Some("2026-12-23")
+    assert s.stats.days == "24 Nov to 23 Dec 2026"
+    assert d.says(app.stats_frame.date_id(.From)).starts_with("From")
+    assert d.says(app.stats_frame.date_id(.To)).starts_with("To")
+    d.retype(mut s, app.stats_frame.date_id(.From), "2026-12-20")
+    assert s.stats.shown.from == .Some("2026-12-20")
+    assert s.stats.days == "20 to 23 Dec 2026"
+    d.retype(mut s, app.stats_frame.date_id(.To), "2026-12-21")
+    assert s.stats.days == "20 to 21 Dec 2026"
+    assert titles(s)[0] == "The days picked"
+}
+
+test "Stats: a custom range that is not whole yet asks for what is missing, in one line" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("custom")))
+    // A year still being typed is no range, rather than two thousand years.
+    d.retype(mut s, app.stats_frame.date_id(.From), "0202-12-20")
+    assert s.stats.range is .None
+    assert s.stats.days == ""
+    assert empty_words(s) == "Pick the first and the last day."
+    // An empty date reads "Not set" and is no range either.
+    d.retype(mut s, app.stats_frame.date_id(.From), "")
+    assert s.stats.shown.from is .None
+    assert empty_words(s) == "Pick the first and the last day."
+    d.retype(mut s, app.stats_frame.date_id(.From), "2026-12-22")
+    d.retype(mut s, app.stats_frame.date_id(.To), "2026-12-01")
+    assert empty_words(s) == "The first day is after the last. Swap them."
+    d.retype(mut s, app.stats_frame.date_id(.From), "2027-02-01")
+    assert empty_words(s) == "That starts after today. Pick an earlier day."
+    // Garden and Records show all the same.
+    go(mut d, mut s, "garden")
+    assert titles(s).contains("Branch length by subject")
+}
+
+// ---- the term ----
+
+test "Stats: Term asks for the day it started, saves a typed one on Enter and counts from it" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("term")))
+    assert s.stats.shown.range == .Term
+    assert s.stats.range is .None
+    assert empty_words(s) == "Pick the day your term started."
+    assert d.says(app.stats_frame.date_id(.Term)).starts_with("Term started")
+    assert app.stats.date_text(s, .Term) == ""
+    d.retype(mut s, app.stats_frame.date_id(.Term), "2026-12-01")
+    // Typing saves nothing: the date may be half typed.
+    assert app.stats.term_saved(s) == ""
+    d.key(mut s, .Enter)
+    assert app.stats.term_saved(s) == "2026-12-01"
+    assert s.stats.term_error == ""
+    assert s.stats.days == "1 to 23 Dec 2026"
+    assert titles(s)[0] == "This term"
+}
+
+test "Stats: a term's date is saved on leaving the field, a day after today is refused, and emptying it clears it" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("term")))
+    d.retype(mut s, app.stats_frame.date_id(.Term), "2026-11-02")
+    d.press(mut s, app.stats_frame.tab_id(s, 0))
+    assert app.stats.term_saved(s) == "2026-11-02"
+    d.retype(mut s, app.stats_frame.date_id(.Term), "2027-03-01")
+    d.key(mut s, .Enter)
+    assert s.stats.term_error == rules.settings.BAD_TERM
+    assert app.stats.term_saved(s) == "2026-11-02"
+    assert d.says(card().child("filters").child("dates").child("error")).starts_with("Pick a date up to today.")
+    // Typing again puts the refusal away.
+    d.retype(mut s, app.stats_frame.date_id(.Term), "2026-12-07")
+    assert s.stats.term_error == ""
+    d.key(mut s, .Enter)
+    assert app.stats.term_saved(s) == "2026-12-07"
+    d.retype(mut s, app.stats_frame.date_id(.Term), "")
+    d.key(mut s, .Enter)
+    assert app.stats.term_saved(s) == ""
+    assert empty_words(s) == "Pick the day your term started."
+}
+
+test "Stats: a term's date the store will not take says why beside the field" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("term")))
+    answered(mut d, mut s, "term", .Bad("The garden is not open."))
+    assert s.stats.term_error == "The garden is not open."
+    assert d.there(card().child("filters").child("dates").child("error"))
+}
+
+// ---- the calendar ----
+
+test "Stats: the calendar opens on the field's month, the keys walk its days, and no day after today can be picked" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("term")))
+    assert d.says(app.stats_frame.calendar_id(.Term)) == "Pick a day, Term started, button"
+    d.press(mut s, app.stats_frame.calendar_id(.Term))
+    assert s.stats.calendar.open
+    assert s.stats.calendar.month == "2026-12-01"
+    assert s.stats.calendar.at == "2026-12-23"
+    assert d.says(calendar()).starts_with("Calendar, Dec 2026")
+    // It hangs from the field: in line with its left edge and against its foot.
+    let box = card().child("filters").child("dates").child("term").child("box")
+    if d.w.rect_of(calendar()) is .Some(c) { if d.w.rect_of(box) is .Some(b) {
+        assert near(c.x, b.x)
+        assert (c.y - b.y - b.h).abs() <= 1.0
+    } else { assert false } } else { assert false }
+    // Right would be tomorrow: it stays.
+    d.key(mut s, .Right)
+    assert s.stats.calendar.at == "2026-12-23"
+    d.key(mut s, .Left)
+    assert s.stats.calendar.at == "2026-12-22"
+    d.key(mut s, .Up)
+    assert s.stats.calendar.at == "2026-12-15"
+    d.key(mut s, .Home)
+    assert s.stats.calendar.at == "2026-12-14"
+    d.key(mut s, .End)
+    assert s.stats.calendar.at == "2026-12-20"
+    d.key(mut s, .PageUp)
+    assert s.stats.calendar.month == "2026-11-01"
+    assert s.stats.calendar.at == "2026-11-20"
+    d.key(mut s, .PageDown)
+    d.key(mut s, .PageDown)
+    assert s.stats.calendar.month == "2026-12-01"
+    d.key(mut s, .Enter)
+    assert !s.stats.calendar.open
+    assert app.stats.term_saved(s) == "2026-12-20"
+    assert d.w.focused() == app.stats_frame.calendar_id(.Term)
+    assert s.stats.days == "20 to 23 Dec 2026"
+}
+
+test "Stats: a day is picked with the pointer too, Escape closes the calendar, and a press outside does" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("custom")))
+    d.press(mut s, app.stats_frame.calendar_id(.To))
+    assert s.stats.calendar.open
+    assert s.stats.calendar.of == .To
+    // The fourth day of the month's third week: Thursday 17 December.
+    let day = calendar().child("days").index(2).index(3).child("day")
+    assert d.says(day).starts_with("Thu 17 Dec 2026")
+    d.press(mut s, day)
+    assert !s.stats.calendar.open
+    assert s.stats.shown.to == .Some("2026-12-17")
+    assert d.w.focused() == app.stats_frame.calendar_id(.To)
+    d.press(mut s, app.stats_frame.calendar_id(.From))
+    assert s.stats.calendar.open
+    d.key(mut s, .Escape)
+    assert !s.stats.calendar.open
+    assert s.panel is .Stats
+    assert d.w.focused() == app.stats_frame.calendar_id(.From)
+    d.press(mut s, app.stats_frame.calendar_id(.From))
+    d.click(mut s, 80.0, 600.0)
+    assert !s.stats.calendar.open
+    assert s.panel is .Stats
+    // The month after this one has no day to pick: its button says so.
+    d.press(mut s, app.stats_frame.calendar_id(.From))
+    assert d.says(calendar().child("head").child("on").child("action")).contains("dimmed")
+    assert d.says(calendar().child("head").child("back").child("action")) == "The month before, button"
+    d.press(mut s, calendar().child("head").child("back").child("action"))
+    assert s.stats.calendar.month == "2026-11-01"
+}
+
+// ---- the filters ----
+
+test "Stats: a filter opens a list on the one that is picked; the keys pick another, and the keyboard goes back to the filter" {
+    let (s, d) = open()
+    d.press(mut s, app.stats_frame.select_id(s, .Subject))
+    assert s.stats.menu.open
+    assert s.stats.menu_of == .Subject
+    assert d.says(item_id(0)).starts_with("All subjects")
+    let first = s.stats.choices.subjects[0].clone()
+    d.key(mut s, .Down)
+    d.key(mut s, .Enter)
+    assert !s.stats.menu.open
+    assert s.stats.shown.subject_id == .Some(first.id.clone())
+    assert d.w.focused() == app.stats_frame.select_id(s, .Subject)
+    assert d.says(app.stats_frame.select_id(s, .Subject)).contains(first.label)
+    // Clear is there now, and the goal line's days still read.
+    assert d.there(clear_id(0))
+    // The list opens on the one picked.
+    d.press(mut s, app.stats_frame.select_id(s, .Subject))
+    assert s.stats.menu.at == 1
+    d.key(mut s, .Escape)
+    assert !s.stats.menu.open
+    assert s.panel is .Stats
+    assert d.w.focused() == app.stats_frame.select_id(s, .Subject)
+    assert s.stats.shown.subject_id == .Some(s.stats.choices.subjects[0].id.clone())
+}
+
+test "Stats: a section narrows the subjects and lets go of one outside it; the source is a filter too" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("all")))
+    let all = s.stats.choices.subjects.len()
+    assert s.stats.choices.sections.len() >= 2
+    d.press(mut s, app.stats_frame.select_id(s, .Section))
+    d.press(mut s, item_id(1))
+    let sec = s.stats.choices.sections[0].id.clone()
+    assert s.stats.shown.section_id == .Some(sec.clone())
+    assert s.stats.choices.subjects.len() < all
+    let inside = s.stats.choices.subjects[0].id.clone()
+    d.press(mut s, app.stats_frame.select_id(s, .Subject))
+    d.press(mut s, item_id(1))
+    assert s.stats.shown.subject_id == .Some(inside.clone())
+    // Another section: the subject is not in it, and goes.
+    d.press(mut s, app.stats_frame.select_id(s, .Section))
+    d.press(mut s, item_id(2))
+    assert s.stats.shown.section_id == .Some(s.stats.choices.sections[1].id.clone())
+    assert s.stats.shown.subject_id is .None
+    d.press(mut s, app.stats_frame.select_id(s, .Source))
+    assert d.says(item_id(1)).starts_with("Started by you")
+    assert d.says(item_id(2)).starts_with("Detected")
+    d.press(mut s, item_id(2))
+    assert s.stats.shown.source == .Some(rules.Source.Auto)
+    assert d.says(app.stats_frame.select_id(s, .Source)).contains("Detected")
+}
+
+test "Stats: Clear lets every filter go and leaves the keyboard on the first of them" {
+    let (s, d) = open()
+    d.press(mut s, app.stats_frame.select_id(s, .Source))
+    d.press(mut s, item_id(1))
+    assert s.stats.shown.source == .Some(rules.Source.Manual)
+    assert d.says(clear_id(0)) == "Clear, button"
+    d.press(mut s, clear_id(0))
+    assert s.stats.shown.source is .None
+    assert s.stats.shown.section_id is .None
+    assert !d.there(clear_id(0))
+    assert d.w.focused() == app.stats_frame.select_id(s, .Section)
+}
+
+test "Stats: the goal's line hides while a filter is picked, because a goal is for the whole day" {
+    let (s, d) = open()
+    go(mut d, mut s, "trend")
+    let .Figure(whole) = s.stats.page.parts[first_chart(s)] else { assert false; return }
+    assert whole.table[0].contains("Goal")
+    let with_goal = whole.table[0].clone()
+    d.press(mut s, app.stats_frame.select_id(s, .Source))
+    d.press(mut s, item_id(1))
+    let .Figure(part) = s.stats.page.parts[first_chart(s)] else { assert false; return }
+    assert !part.table[0].contains("Goal")
+    assert part.table[0] != with_goal
+}
+
+test "Stats: the tab and the filters are kept while the app runs, and the card reads again when it is opened" {
+    let (s, d) = open()
+    go(mut d, mut s, "rhythm")
+    d.press(mut s, range_id(range_of("30d")))
+    d.press(mut s, app.stats_frame.select_id(s, .Source))
+    d.press(mut s, item_id(1))
+    d.press(mut s, close_id())
+    assert s.panel is .None
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Open(.Stats), mut cmds)
+    assert s.stats.data is .None
+    assert s.stats.reading
+    d.turn(mut s)
+    assert s.stats.tab == tab_of("rhythm")
+    assert s.stats.shown.range == .Month
+    assert s.stats.shown.source == .Some(rules.Source.Manual)
+    assert titles(s)[0] == "Focused time by weekday and hour"
+}
+
+// ---- reading ----
+
+test "Stats: until the rows are read the card has its name and tabs and no filters, and a failed read says so in words" {
+    let (s, d) = open()
+    d.press(mut s, close_id())
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Open(.Stats), mut cmds)
+    d.show(s)
+    assert !d.there(range_id(0))
+    assert !d.there(card().child("filters"))
+    assert d.there(app.stats_frame.tab_id(s, 0))
+    assert s.stats.page.parts.len() == 0
+    let asks = s.take_asks()
+    assert asks.len() == 1
+    assert asks[0].ask is .Stats
+    answered(mut d, mut s, "stats", .Bad("no such table"))
+    assert s.stats.failed
+    assert d.says(card().child("body").child("in").child("unread").child("body").child("words")).starts_with(app.stats.UNREAD)
+    assert app.stats.UNREAD == "Your stats could not be read. Your study is safe."
+}
+
+test "Stats: a read that fails later keeps what was showing under the sentence, and the next good one takes it away" {
+    let (s, d) = open()
+    let cmds = ui.Cmds.new<app.Msg>()
+    s.wall_ms += 5000
+    app.on(mut s, .News(.Changed), mut cmds)
+    let asks = s.take_asks()
+    assert asks.len() == 1
+    answered(mut d, mut s, "stats", .Bad("busy"))
+    assert s.stats.failed
+    assert titles(s) == ["The last 7 days", "Goal and streak"]
+    assert d.there(card().child("body").child("in").child("unread"))
+    s.wall_ms += 5000
+    app.on(mut s, .News(.Changed), mut cmds)
+    d.turn(mut s)
+    assert !s.stats.failed
+    assert !d.there(card().child("body").child("in").child("unread"))
+}
+
+test "Stats: the card reads again on news, at most every 4 seconds, and never twice at once" {
+    let (s, d) = open()
+    assert s.take_asks().len() == 0
+    // One second after the first read: the next waits for the rest of the four.
+    s.wall_ms += 1000
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Changed), mut cmds)
+    assert s.take_asks().len() == 0
+    assert s.stats.waiting
+    assert cmds.len() == 1
+    // More news in the wait asks for nothing more.
+    app.on(mut s, .News(.Tick(rules.Tick { subject_id: "sub-1", points_delta: 1, total_points: 2, focused_s: 660 })), mut cmds)
+    assert cmds.len() == 1
+    assert s.take_asks().len() == 0
+    // The wait is over.
+    s.wall_ms += 3000
+    app.on(mut s, .Stats(.Reread), mut cmds)
+    let asks = s.take_asks()
+    assert asks.len() == 1
+    assert asks[0].ask is .Stats
+    assert s.stats.reading
+    // News while a read is under way is answered by one more read after it, four seconds on.
+    app.on(mut s, .News(.Changed), mut cmds)
+    assert s.take_asks().len() == 0
+    answered(mut d, mut s, "stats", .Good(.Stats(app.sample.figures(d.world, s.wall_ms, s.zone))))
+    assert !s.stats.reading
+    assert s.stats.waiting
+    assert s.take_asks().len() == 0
+    // Long after, news is read at once.
+    s.wall_ms += 60000
+    app.on(mut s, .Stats(.Reread), mut cmds)
+    assert s.take_asks().len() == 1
+    d.turn(mut s)
+    // A closed card reads nothing.
+    d.press(mut s, close_id())
+    s.wall_ms += 60000
+    app.on(mut s, .News(.Changed), mut cmds)
+    assert s.take_asks().len() == 0
+}
+
+// ---- nothing yet ----
+
+test "Stats: a garden with nothing counted says so in one line a view and draws no empty axes" {
+    let (s, d) = open()
+    s.wall_ms += 5000
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Changed), mut cmds)
+    let _ = s.take_asks()
+    answered(mut d, mut s, "stats", .Good(.Stats(nothing(s))))
+    // No section to pick: the filter is not there, and the two others are.
+    assert app.stats_frame.frame(s).spot(.Section) is .None
+    assert d.there(app.stats_frame.select_id(s, .Subject))
+    for name in ["overview", "subjects", "trend", "lockin", "blocked", "rhythm", "distraction"] {
+        go(mut d, mut s, name)
+        assert s.stats.page.parts.len() == 1
+        let .Empty(words) = s.stats.page.parts[0] else { assert false; return }
+        assert words != ""
+        assert !words.contains("\u{2014}")
+        assert d.there(part(0).child("words"))
+        assert !d.there(csv_id(0))
+    }
+    // The garden is shown as it stands, whatever has been counted.
+    go(mut d, mut s, "garden")
+    assert titles(s).contains("Animals")
+    go(mut d, mut s, "records")
+    assert s.stats.page.parts.len() >= 1
+}
+
+/// The faces the card writes in, measured as a Linux window measures them: whole pixels, rounded up.
+fn linux_lines() -> app.stats_type.Lines {
+    let known: Vec<app.stats_type.Host> = []
+    for face in [app.theme.SANS, app.theme.SANS_MEDIUM, app.theme.SANS_SEMI] {
+        known.push(app.stats_type.Host { face, px: 14.0, base: 15.0, h: 19.0 })
+        known.push(app.stats_type.Host { face, px: 12.5, base: 13.0, h: 17.0 })
+    }
+    known.push(app.stats_type.Host { face: app.theme.MONO, px: 16.0, base: 17.0, h: 22.0 })
+    known.push(app.stats_type.Host { face: app.theme.MONO, px: 12.0, base: 13.0, h: 17.0 })
+    app.stats_type.Lines { known, scale: 1.0 }
+}
+
+fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+test "Stats: words stand on the pixel rows the original's browser sets them on, however the window measures a face" {
+    // The browser counts a face's rise and fall in whole pixels, rounded to the nearest.
+    assert app.stats_type.css_rise(app.theme.SANS, 14.0) == (14.0, 4.0)
+    assert app.stats_type.css_rise(app.theme.SANS, 12.5) == (13.0, 3.0)
+    assert app.stats_type.css_rise(app.theme.MONO, 16.0) == (16.0, 5.0)
+    assert app.stats_type.css_rise(app.theme.MONO, 12.0) == (12.0, 4.0)
+    // A tab's word: a line of 20.3 in a box of 32 has its baseline 20.85 under the top. The card's name is a line of 20 in 34, a pixel less
+    // than its face is tall, so the face starts a pixel over the line: 22 under the top.
+    assert near(app.stats_type.css_base(app.theme.SANS, 14.0, 20.3, 32.0), 20.85)
+    assert near(app.stats_type.css_base(app.theme.MONO, 16.0, 20.0, 34.0), 22.0)
+    let (s, d) = open()
+    s.stats.lines = linux_lines()
+    d.turn(mut s)
+    // A window that puts the baseline of 14 px type 15 under the top of its words gives them 5.85 of room, not the 6.5 that centres them.
+    let tab = app.stats_frame.tab_id(s, 1)
+    let .Some(box) = d.w.rect_of(tab) else { assert false; return }
+    let .Some(word) = d.w.rect_of(card().child("tabs").child("row").index(0).child("tab").index(1).child("face").child("word").child("words")) else { assert false; return }
+    assert near(word.y - box.y, 5.85)
+    // The card's name: 22 less the 17 of 16 px mono.
+    let line = card().child("head").child("title").child("line")
+    let .Some(row) = d.w.rect_of(line) else { assert false; return }
+    let .Some(name) = d.w.rect_of(line.child("name").child("words")) else { assert false; return }
+    assert near(name.y - row.y, 5.0)
+    // A chart's name, in a row of 30: 4.85 and 1 and 14, less 15.
+    let at = first_chart(s)
+    let .Some(head) = d.w.rect_of(part(at).child("head")) else { assert false; return }
+    let .Some(title) = d.w.rect_of(part(at).child("head").child("title").child("words")) else { assert false; return }
+    assert near(title.y - head.y, 4.85)
+}
+
+test "Stats: a tab is as wide as its word and 9 on each side, and the range's box a whole number of pixels" {
+    let (s, d) = open()
+    for i in 0..9 {
+        let .Some(box) = d.w.rect_of(app.stats_frame.tab_id(s, i)) else { assert false; return }
+        let .Some(word) = d.w.rect_of(card().child("tabs").child("row").index(0).child("tab").index(i).child("face").child("word").child("words")) else { assert false; return }
+        assert near(box.w, word.w + 18.0)
+        assert near(word.x - box.x, 9.0)
+        assert box.h == 32.0
+    }
+    let line = card().child("head").child("title").child("line")
+    let .Some(ranges) = d.w.rect_of(line.child("ranges")) else { assert false; return }
+    assert ranges.w == ranges.w.round()
+    assert ranges.x == ranges.x.round()
+    // The last cell ends at the box's inner edge, and every word starts 10 from its cell's.
+    let .Some(last) = d.w.rect_of(range_id(5)) else { assert false; return }
+    assert near(last.x + last.w, ranges.x + ranges.w - 1.0)
+    let .Some(cell) = d.w.rect_of(range_id(2)) else { assert false; return }
+    let .Some(word) = d.w.rect_of(line.child("ranges").index(2).child("cell").child("face").child("on").child("word")) else { assert false; return }
+    assert near(word.x - cell.x, 10.0)
+}
+
+test "Stats: the lines of a view are as tall as the original's, and a picture between two rows is drawn on the nearer one" {
+    let (s, d) = open()
+    go(mut d, mut s, "garden")
+    // A note of 18.125 and 10 under it, then the facts: a name of 18.125, 2, a value of 20.3, and 20 under them.
+    assert s.stats.page.parts[0] is .Note(_)
+    assert s.stats.page.parts[1] is .Facts(_)
+    let .Some(note) = d.w.rect_of(part(0)) else { assert false; return }
+    let .Some(facts) = d.w.rect_of(part(1)) else { assert false; return }
+    let .Some(chart) = d.w.rect_of(part(2)) else { assert false; return }
+    assert near(facts.y - note.y, 28.125)
+    assert app.stats_page.FACT_H == 40.425 && app.stats_page.NOTE_H == 18.125
+    assert near(chart.y - facts.y, (s.stats.page.tops[2] - s.stats.page.tops[1]).to_f32())
+    assert !near(chart.y, chart.y.round())
+    // The chart's name and rule start between two rows. Its picture does not.
+    let .Some(box) = d.w.rect_of(app.stats_frame.box_id(2)) else { assert false; return }
+    assert near(box.y, box.y.round())
+    assert (box.y - (chart.y + 40.0)).abs() <= 0.5
+    // What is under the picture stays where the page put it.
+    let fig_rows = chart_at(s, 2).rows.to_f32()
+    let .Some(read) = d.w.rect_of(part(2).child("read")) else { assert false; return }
+    assert near(read.y, chart.y + 40.0 + fig_rows * 16.0 + 3.0)
+}
+
+test "Stats: an empty date says Not set in the hand of its name until it is entered, and then how a date is typed" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("term")))
+    let field = app.stats_frame.date_id(.Term)
+    let .Some(box) = d.w.rect_of(field) else { assert false; return }
+    // 126 and a half wide, from the pixel nearest its left edge to the one nearest its right.
+    assert near(box.x, box.x.round()) && (box.w == 126.0 || box.w == 127.0) && box.h == 30.0
+    let says = card().child("filters").child("dates").child("term").child("box").child("unset").child("says").child("words")
+    let .Some(unset) = d.w.rect_of(says) else { assert false; return }
+    assert near(unset.x - box.x, 13.0)
+    // The calendar's mark is 10 by 11, half a pixel in from a picture that starts 100 into the field.
+    let .Some(mark) = d.w.rect_of(card().child("filters").child("dates").child("term").child("box").child("cal").child("open").child("face").child("mark")) else { assert false; return }
+    assert mark.w == 11.0 && mark.h == 12.0
+    assert near(mark.x - box.x, 100.0) && near(mark.y, mark.y.round())
+    d.press(mut s, field)
+    assert s.stats.in_date == .Some(app.stats.DateOf.Term)
+    assert !d.there(says)
+    // Left, it says so again.
+    d.press(mut s, app.stats_frame.tab_id(s, 0))
+    assert s.stats.in_date is .None
+    assert d.there(says)
+}
+
+test "Stats: beside Clear the lists share the room to the pixel, 10 apart, and the small buttons' rules fall on whole pixels" {
+    let (s, d) = open()
+    d.press(mut s, app.stats_frame.select_id(s, .Source))
+    d.press(mut s, item_id(1))
+    let f = app.stats_frame.frame(s)
+    let .Some(a) = d.w.rect_of(app.stats_frame.select_id(s, .Section)) else { assert false; return }
+    let .Some(b) = d.w.rect_of(app.stats_frame.select_id(s, .Subject)) else { assert false; return }
+    let .Some(c) = d.w.rect_of(app.stats_frame.select_id(s, .Source)) else { assert false; return }
+    let .Some(clear) = d.w.rect_of(clear_id(0)) else { assert false; return }
+    // Every edge on a pixel, the gaps 10, and no list more than a pixel wider than another: the room is not floored away.
+    for r in [a, b, c, clear] {
+        assert r.x == r.x.round()
+        assert r.w == r.w.round()
+    }
+    assert b.x - (a.x + a.w) == 10.0 && c.x - (b.x + b.w) == 10.0 && clear.x - (c.x + c.w) == 10.0
+    assert (a.w - b.w).abs() <= 1.0 && (b.w - c.w).abs() <= 1.0
+    // Each is what the frame's plan says.
+    if f.spot(.Subject) is .Some(sp) { assert sp.w == b.w } else { assert false }
+    // The export and a chart's CSV too.
+    let .Some(export) = d.w.rect_of(export_id()) else { assert false; return }
+    let .Some(csv) = d.w.rect_of(csv_id(first_chart(s))) else { assert false; return }
+    assert export.w == export.w.round() && csv.w == csv.w.round()
+    assert export.x == export.x.round() && csv.x == csv.x.round()
+}
+
+test "Stats: Tab stops once in the ranges and once in the tabs, at the one that is on, and an arrow key in the ranges takes the keyboard along" {
+    let (s, d) = open()
+    let on = range_of("7d")
+    for i in 0..rules.shell_stats.STATS_RANGE_IDS.len() { assert app.stats_frame.passed(s, range_id(i)) == (i != on) }
+    for i in 0..9 { assert app.stats_frame.passed(s, app.stats_frame.tab_id(s, i)) == (i != s.stats.tab) }
+    // From the range that is on, Tab goes to the export and not to the next range.
+    d.press(mut s, range_id(on))
+    d.key(mut s, .Tab)
+    assert d.w.focused() == export_id()
+    // Right picks the next range, and the keyboard is on it. Round the end it is on the first.
+    d.press(mut s, range_id(on))
+    d.key(mut s, .Right)
+    assert s.stats.shown.range.word() == "30d"
+    assert d.w.focused() == range_id(on + 1)
+    d.key(mut s, .Up)
+    d.key(mut s, .Up)
+    assert s.stats.shown.range.word() == "today"
+    assert d.w.focused() == range_id(0)
+    d.key(mut s, .Left)
+    assert s.stats.shown.range.word() == "custom"
+    // From the last filter Tab goes to the tab that is on, and from there to the view and into it, past the other tabs.
+    d.press(mut s, range_id(on))
+    d.press(mut s, app.stats_frame.tab_id(s, 2))
+    d.press(mut s, app.stats_frame.select_id(s, .Source))
+    d.key(mut s, .Escape)
+    assert d.w.focused() == app.stats_frame.select_id(s, .Source)
+    d.key(mut s, .Tab)
+    assert d.w.focused() == app.stats_frame.tab_id(s, 2)
+    d.key(mut s, .Tab)
+    assert d.w.focused() == app.stats_frame.view_id()
+    d.key(mut s, .Tab)
+    assert app.kit.inside(d.w, d.w.focused(), card().child("body"))
+}
+
+test "Stats: the keyboard's ring lies just inside a tab and round a chart's whole line, and a tab has no ground under the keyboard" {
+    let (s, d) = open()
+    let tab = app.stats_frame.tab_id(s, 1)
+    let .Some(box) = d.w.rect_of(tab) else { assert false; return }
+    let .Some(ring) = d.w.rect_of(card().child("tabs").child("row").index(0).child("tab").index(1).child("ring").child("at")) else { assert false; return }
+    assert near(ring.x - box.x, 3.5) && near(ring.y - box.y, 3.5) && near(box.w - ring.w, 7.0) && near(box.h - ring.h, 7.0)
+    // A chart's: 1.5 before its picture at the left, 1.5 inside it at the top and the foot, and 4.5 short of the view's right edge.
+    let at = first_chart(s)
+    let .Some(pic) = d.w.rect_of(app.stats_frame.box_id(at)) else { assert false; return }
+    let .Some(round) = d.w.rect_of(app.stats_frame.box_id(at).child("ring").child("in").child("at")) else { assert false; return }
+    let .Some(head) = d.w.rect_of(part(at).child("head")) else { assert false; return }
+    assert near(pic.x - round.x, 1.5) && near(round.y - pic.y, 1.5) && near(pic.h - round.h, 3.0)
+    assert near(head.x + head.w - (round.x + round.w), 4.5)
+}
+
+test "Stats: the sign before a name in a list is 12.8 wide and has a line of its own height to stand on, in every row alike" {
+    let (s, d) = open()
+    go(mut d, mut s, "garden")
+    let seen: u64 = 0
+    for i in 0..s.stats.page.parts.len() {
+        let list = part(i).child("items")
+        if !d.there(list) { continue }
+        let .Some(row) = d.w.rect_of(list.index(0)) else { assert false; return }
+        let .Some(first) = d.w.rect_of(list.index(0).index(0)) else { assert false; return }
+        let .Some(mark) = d.w.rect_of(list.index(0).index(0).child("mark")) else { assert false; return }
+        let .Some(name) = d.w.rect_of(list.index(0).index(0).child("name")) else { assert false; return }
+        // Its box reaches over the line by what the sign is lifted, so the sign can start over the line's top.
+        assert near(mark.w, 12.8) && near(mark.h, app.stats_page.ITEM_H.to_f32() + 2.0 * app.stats_type.SIGN_LIFT)
+        assert near(mark.x, first.x) && near(mark.y, row.y - app.stats_type.SIGN_LIFT)
+        assert near(name.y, row.y)
+        assert near(name.x - mark.x, 12.8 + 8.0)
+        seen += 1
+    }
+    assert seen >= 2
+}
+
+test "Stats: the days keep to one line at the row's end when a list is picked beside them" {
+    let (s, d) = open()
+    d.press(mut s, app.stats_frame.select_id(s, .Source))
+    d.press(mut s, item_id(1))
+    let .Some(days) = d.w.rect_of(days_id(0)) else { assert false; return }
+    let .Some(clear) = d.w.rect_of(clear_id(0)) else { assert false; return }
+    let .Some(end) = d.w.rect_of(card().child("filters").child("line").index(0).child("end")) else { assert false; return }
+    assert days.h < 20.0
+    assert days.x > clear.x + clear.w
+    assert near(days.x + days.w, end.x + end.w)
+}
+
+test "Stats: the days on a line of their own stand centred on it, in a line that takes only their height" {
+    let (s, d) = open_at(760.0, 520.0)
+    s.sidebar.pinned = true
+    d.turn(mut s)
+    let f = app.stats_frame.frame(s)
+    let li = f.lines.len() - 1
+    assert li > 0
+    let .Some(days) = d.w.rect_of(days_id(li)) else { assert false; return }
+    let .Some(line) = d.w.rect_of(card().child("filters").child("line").index(li)) else { assert false; return }
+    assert line.h == 12.0
+    // The letters start over the line's top: pushed down to it they stood 3 low.
+    assert days.y < line.y
+    assert days.y + days.h / 2.0 > line.y && days.y + days.h / 2.0 < line.y + line.h
+}
+
+/// How far an edge is from the nearest whole pixel. The host measures a line of letters to a 16th, so an edge under one may be a hair off.
+fn off_pixel(at: f32) -> f32 { (at - at.round()).abs() }
+
+test "Stats: the card ends on a whole pixel in every view, so its rule is as sharp at the foot as at the sides" {
+    let sizes: [(f32, f32); 3] = [(1100.0, 720.0), (1600.0, 1000.0), (760.0, 520.0)]
+    for size in sizes {
+        let (s, d) = open_at(size.0, size.1)
+        for word in ["today", "7d", "all"] {
+            d.press(mut s, range_id(range_of(word)))
+            for t in rules.shell_stats.STATS_TAB_IDS {
+                go(mut d, mut s, t)
+                let .Some(c) = d.w.rect_of(card()) else { assert false; return }
+                let .Some(body) = d.w.rect_of(card().child("body")) else { assert false; return }
+                assert off_pixel(body.y + body.h) < 0.05
+                assert off_pixel(c.y + c.h) < 0.05
+            }
+        }
+    }
+}
+
+test "Stats: a card with a problem in it ends on a whole pixel too" {
+    let (s, d) = open()
+    s.stats.saved = "The file could not be saved."
+    s.stats.save_failed = true
+    d.turn(mut s)
+    let .Some(c) = d.w.rect_of(card()) else { assert false; return }
+    assert off_pixel(c.y + c.h) < 0.05
+    s.stats.saved = ""
+    s.stats.failed = true
+    d.turn(mut s)
+    let .Some(c) = d.w.rect_of(card()) else { assert false; return }
+    assert off_pixel(c.y + c.h) < 0.05
+}
+
+test "Stats: the card makes room for whichever quiet line stands over the composer" {
+    for moment in ["tracked", "visitor", "link", "mac"] {
+        let (s, d) = open()
+        let tall = app.stats_frame.frame(s).max_h
+        d.world.at_moment(moment, mut s)
+        d.world.show(mut s)
+        let cmds = ui.Cmds.new<app.Msg>()
+        app.on(mut s, .News(.Read), mut cmds)
+        d.turn(mut s)
+        let .Some(g) = s.read else { assert false; return }
+        assert app.composer.slip(s, g) != .None
+        assert app.stats_frame.frame(s).max_h == tall - 20.0
+        // The view is laid out again for the room there is.
+        let .Some(c) = d.w.rect_of(card()) else { assert false; return }
+        assert c.h <= tall - 20.0
+    }
+}
+
+test "Stats: a press on a date's name puts the keyboard in its field" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("term")))
+    assert s.stats.in_date is .None
+    d.press(mut s, card().child("filters").child("dates").child("term").child("before").child("name"))
+    assert d.w.focused() == app.stats_frame.date_id(.Term)
+    assert s.stats.in_date == .Some(app.stats.DateOf.Term)
+}
+
+
+test "Stats: Tab stops at the view itself after the tabs, with a ring just inside its edge, and the arrow keys scroll it there" {
+    let (s, d) = open_at(app.WINDOW_W, 520.0)
+    d.press(mut s, app.stats_frame.tab_id(s, 1))
+    d.key(mut s, .Tab)
+    let view = app.stats_frame.view_id()
+    assert d.w.focused() == view
+    // Back goes to the tab that is on, and on into the view.
+    assert s.tab_back == app.stats_frame.tab_id(s, 1)
+    // The ring's shape is 3.5 inside the view and the rule over it, so the ring the window draws 3.5 out from it lies just inside them.
+    let .Some(body) = d.w.rect_of(card().child("body")) else { assert false; return }
+    let .Some(rule) = d.w.rect_of(card().child("rule")) else { assert false; return }
+    let .Some(at) = d.w.rect_of(card().child("view").child("at").child("in").child("ring").child("at")) else { assert false; return }
+    assert near(at.x - body.x, 3.5) && near(at.y - rule.y, 3.5)
+    assert near(body.x + body.w - (at.x + at.w), 3.5) && near(body.y + body.h - (at.y + at.h), 3.5)
+    assert near(body.y - rule.y, 1.0)
+    // The view is taller than its room in this window: Down goes 40 on, Home back to the top, and the keyboard stays.
+    assert s.stats.page.height.to_f32() > body.h + 40.0
+    assert s.stats.scroll == 0.0
+    d.key(mut s, .Down)
+    assert near(s.stats.scroll, 40.0)
+    d.key(mut s, .Home)
+    assert s.stats.scroll == 0.0
+    assert d.w.focused() == view
+    d.key(mut s, .Tab)
+    assert app.kit.inside(d.w, d.w.focused(), card().child("body"))
+}
+
+test "a date's box starts and ends on whole pixels, and the next date keeps its own place" {
+    let a = app.stats_dates.span(0.0, 33.156, 10.0)
+    assert a.left == 41.0 && a.right == 168.0
+    let b = app.stats_dates.span(a.next, 15.047, 10.0)
+    assert b.left == 201.0 && b.right == 327.0
+    let term = app.stats_dates.span(0.0, 82.094, 10.0)
+    assert term.left == 90.0 && term.right == 217.0
+}

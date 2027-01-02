@@ -1,0 +1,871 @@
+namespace app.onboarding
+
+fn garden_draw(s: app.State, mut v: ui.View<app.Msg>) { app.draw(.Garden, s, mut v) }
+
+fn drive(mut s: app.State, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.on(mut s, move m, mut cmds)
+    move cmds
+}
+
+/// A window with the sample behind it, for the tests of the first and returning visits.
+pub struct Desk {
+    pub w: ui.Scene<app.Msg>
+    pub sh: ui.FakeShell
+    pub world: app.sample.World
+    /// An ask whose tag has this in it is refused with `why`, as a store that fails would.
+    pub refuse: str = ""
+    pub why: str = ""
+    /// The tags of what was asked, in order.
+    pub asked: Vec<str> = []
+}
+
+/// The sample at these moments, one after the other, in a window of this size: read, answered and drawn.
+pub fn stage(moments: [str], width: f32, height: f32) -> (app.State, Desk) {
+    let s = app.State.new()
+    s.wall_ms = app.sample.NOON
+    s.room = app.Room { w: width, h: height, scale: 1.0 }
+    s.garden.resize(width, height, 1.0, app.theme.COMPOSER_PX)
+    let world = app.sample.World.new(app.sample.NOON, s.zone)
+    for m in moments { world.at_moment(m, mut s) }
+    world.show(mut s)
+    let w = ui.Scene.open<app.Msg>(8192, width, height)
+    w.prefer(.Instant)
+    let d = Desk { w, sh: ui.FakeShell {}, world }
+    d.show(s)
+    d.tell(mut s, .Read)
+    d.tell(mut s, .Desktop)
+    (s, d)
+}
+
+/// A garden nobody has been in.
+pub fn first(moment: str, width: f32, height: f32) -> (app.State, Desk) {
+    if moment == "new" { stage(["new"], width, height) } else { stage(["new", moment.clone()], width, height) }
+}
+
+pub fn Desk.show(mut d: Desk, s: app.State) { let _ = d.w.step_with(s, mut d.sh, ui.OutlineText {}, garden_draw) }
+
+/// Hands a message in as the window does, so what it asks of the window (the focus, a message of its own) is done.
+pub fn Desk.hand(mut d: Desk, mut s: app.State, move m: app.Msg) {
+    ui.dispatch_with(mut d.w, mut s, move m, garden_draw, drive)
+    d.settle(mut s)
+}
+
+pub fn Desk.tell(mut d: Desk, mut s: app.State, move n: app.News) { d.hand(mut s, app.Msg.News(move n)) }
+
+/// Answers what was asked for and tells the news, as the loop does, until nothing is left; then draws.
+pub fn Desk.settle(mut d: Desk, mut s: app.State) {
+    for _ in 0..24 {
+        let news: Vec<app.News> = []
+        for a in move s.take_asks() {
+            // What another screen reads again for itself is no business of the screens tested here.
+            if a.who is .Onboarding || a.who is .Visits { d.asked.push(a.tag.clone()) }
+            let answer: app.Answer = if d.refuse != "" && a.tag.contains(d.refuse) { .Bad(d.why.clone()) } else { d.world.carry(mut s, a.ask, mut news) }
+            if !(a.who is .Shell) { ui.dispatch_with(mut d.w, mut s, app.Msg.Answered { who: a.who, tag: a.tag, answer: move answer }, garden_draw, drive) }
+        }
+        for n in move news { ui.dispatch_with(mut d.w, mut s, app.Msg.News(move n), garden_draw, drive) }
+        let _ = s.follow_focus(mut d.w, 0)
+        if s.out.is_empty() { break }
+    }
+    // The timer that gives a row brought into sight the keyboard.
+    for _ in 0..3 {
+        if s.onboarding.row_to is .None { break }
+        d.show(s)
+        let _ = s.follow_focus(mut d.w, 0)
+        ui.dispatch_with(mut d.w, mut s, app.Msg.Onboarding(.RowKeys(0)), garden_draw, drive)
+    }
+    d.show(s)
+    let _ = s.follow_focus(mut d.w, 0)
+}
+
+pub fn Desk.click(mut d: Desk, mut s: app.State, x: f32, y: f32) {
+    d.w.input_with(mut s, .Down { x, y }, garden_draw, drive)
+    d.w.input_with(mut s, .Up { x, y }, garden_draw, drive)
+    d.settle(mut s)
+}
+
+pub fn Desk.press(mut d: Desk, mut s: app.State, id: ui.Id) {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return }
+    d.click(mut s, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+/// A press as a hand makes it: down, a look at the window, and up.
+pub fn Desk.slow(mut d: Desk, mut s: app.State, id: ui.Id) {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return }
+    d.w.input_with(mut s, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, garden_draw, drive)
+    d.settle(mut s)
+    d.w.input_with(mut s, .Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, garden_draw, drive)
+    d.settle(mut s)
+}
+
+pub fn Desk.key(mut d: Desk, mut s: app.State, key: ui.KeyIn) {
+    d.w.input_with(mut s, .Key { key }, garden_draw, drive)
+    d.settle(mut s)
+}
+
+pub fn Desk.type_in(mut d: Desk, mut s: app.State, id: ui.Id, text: str) {
+    d.w.input_with(mut s, .Focus { id }, garden_draw, drive)
+    d.w.input_with(mut s, .Commit { text: text.clone() }, garden_draw, drive)
+    d.settle(mut s)
+}
+
+/// Puts the keyboard on a control, as a press on it would.
+pub fn Desk.focus(mut d: Desk, mut s: app.State, id: ui.Id) {
+    d.w.input_with(mut s, .Focus { id }, garden_draw, drive)
+    d.settle(mut s)
+}
+
+/// Hands a message in and draws, without answering what it asks: the moment while the store still works.
+pub fn Desk.begin(mut d: Desk, mut s: app.State, move m: app.Msg) {
+    ui.dispatch_with(mut d.w, mut s, move m, garden_draw, drive)
+    d.show(s)
+}
+
+pub fn Desk.resize(mut d: Desk, mut s: app.State, width: f32, height: f32) {
+    d.w.input_with(mut s, .Resize { width, height }, garden_draw, drive)
+    d.hand(mut s, app.Msg.Room(.Garden, app.Room { w: width, h: height, scale: 1.0 }))
+}
+
+pub fn Desk.at(d: Desk, id: ui.Id) -> ui.Rect { d.w.rect_of(id) ?? ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 } }
+
+pub fn Desk.there(d: Desk, id: ui.Id) -> bool { d.w.rect_of(id) is .Some(_) }
+
+/// What a screen reader says of a control.
+pub fn Desk.speak(d: Desk, id: ui.Id) -> str { d.w.a11y.speak(id) }
+
+pub fn Desk.says(d: Desk, id: ui.Id) -> str {
+    let r = d.at(id)
+    "${r.x} ${r.y} ${r.w} ${r.h}"
+}
+
+/// A sample whose garden and desktop were set by hand, read, answered and drawn.
+pub fn stage_of(move s: app.State, move world: app.sample.World, width: f32, height: f32) -> (app.State, Desk) {
+    s.room = app.Room { w: width, h: height, scale: 1.0 }
+    s.garden.resize(width, height, 1.0, app.theme.COMPOSER_PX)
+    world.show(mut s)
+    let w = ui.Scene.open<app.Msg>(8192, width, height)
+    w.prefer(.Instant)
+    let d = Desk { w, sh: ui.FakeShell {}, world }
+    d.show(s)
+    d.tell(mut s, .Read)
+    d.tell(mut s, .Desktop)
+    (s, d)
+}
+
+/// Gives the picture its font, so the garden is drawn and the cards have a tree to keep clear of. With `at_rest` it opens as it then stands;
+/// otherwise its opening plays, and `play_to` takes it on.
+pub fn with_garden(mut s: app.State, at_rest: bool) needs { std.sys.Fs } {
+    if app.garden.test_font() is .Some(f) { s.garden.set_font(move f) } else { assert false }
+    if at_rest { let _ = s.garden.flag("--opening=0") }
+}
+
+/// Frames of 0.1 s until the opening has come to where it is waited for.
+pub fn Desk.play_to(mut d: Desk, mut s: app.State, state: rules.host.OpeningState) {
+    for _ in 0..80 {
+        if s.opening == state { break }
+        s.now_ns += 100000000
+        d.hand(mut s, .Frame)
+    }
+    assert s.opening == state
+}
+
+/// A state and a sample world with nobody in the garden yet, for a test to change before it is read.
+pub fn blank() -> (app.State, app.sample.World) {
+    let s = app.State.new()
+    s.wall_ms = app.sample.NOON
+    let world = app.sample.World.new(app.sample.NOON, s.zone)
+    world.at_moment("new", mut s)
+    (s, world)
+}
+
+fn inside(d: Desk, id: ui.Id, width: f32, height: f32) -> bool {
+    let r = d.at(id)
+    r.w > 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= width + 0.5 && r.y + r.h <= height + 0.5
+}
+
+fn add_subject(mut d: Desk, mut s: app.State, name: str) {
+    d.type_in(mut s, app.onboarding_draw.entry_id(), name)
+    d.key(mut s, .Enter)
+}
+
+fn names_of(g: rules.Garden) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in g.subjects { out.push(x.name.clone()) }
+    out
+}
+
+/// A new garden on a computer where Tilth does not launch at login yet.
+fn unregistered() -> (app.State, Desk) {
+    let (s0, world) = blank()
+    world.desktop.autostart.on = false
+    stage_of(move s0, move world, 1100.0, 720.0)
+}
+
+fn rail() -> ui.Id { ui.key("root").child("left").child("nav").child("rail") }
+
+test "a garden nobody has been in opens on its first question, alone in the window" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    assert s.onboarding.wanted && s.onboarding.up && ready(s)
+    assert s.onboarding.step is .Subjects
+    assert steps(s) == [.Subjects, .Apps, .Login]
+    assert d.speak(app.onboarding_draw.card_id()) == "What are you studying for?, dialog"
+    // The keyboard is in the box for a subject, and nothing can be saved yet.
+    assert d.w.focused() == app.onboarding_draw.entry_id()
+    assert d.speak(app.onboarding_draw.entry_id()) == "Add a subject, text field"
+    assert d.speak(app.onboarding_draw.forward_id()) == "Next, button, dimmed"
+    assert d.speak(app.onboarding_draw.skip_id()) == "Skip, button"
+    assert d.speak(app.onboarding_draw.card_id().child("head").child("steps").child("text")) == "Step 1 of 3, text"
+    assert d.speak(app.onboarding_draw.add_id()) == "Add, button"
+    assert d.speak(app.onboarding_draw.section_id()) == "New section name, text field"
+    assert d.speak(app.onboarding_draw.add_section_id()) == "Add section, button"
+    let all = rules.shell_onboard.templates()
+    assert all.len() == 6
+    for i in 0..all.len() { assert d.speak(app.onboarding_draw.template_id(i)) == "Add the ${all[i].name} template, button" }
+    // No section yet, so no list of them beside the box.
+    assert !d.there(app.onboarding_draw.pick_id(.Entry))
+    // Nothing else of the shell is there, and nothing of the visits.
+    assert !d.there(rail())
+    assert s.visits.tour is .None && !d.there(app.visits_news.card_id())
+    // The card stands at the window's left, in its middle.
+    let card = d.at(app.onboarding_draw.card_id())
+    assert card.x == 23.0 && card.w == 602.0
+    assert (card.y + card.h / 2.0 - 360.0).abs() < 1.0
+}
+
+test "a garden with subjects, or one that was asked before, is not asked" {
+    let (s, d) = stage([], 1100.0, 720.0)
+    assert !s.onboarding.wanted && !s.onboarding.up
+    assert !d.there(app.onboarding_draw.card_id()) && d.there(rail())
+    // Quit in the middle: the first step was answered, so none is asked again.
+    let (s2, world) = blank()
+    world.garden.settings.insert("onboarded", "1")
+    let (s3, d3) = stage_of(move s2, move world, 1100.0, 720.0)
+    assert !s3.onboarding.wanted && !d3.there(app.onboarding_draw.card_id())
+}
+
+test "a subject typed and entered is a row, and many lines are many rows" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    d.type_in(mut s, app.onboarding_draw.entry_id(), "Economics")
+    assert s.onboarding.entry == "Economics" && count(s) == 1
+    // What is in the box counts already, so Next can be pressed.
+    assert d.speak(app.onboarding_draw.forward_id()) == "Next, button"
+    d.key(mut s, .Enter)
+    assert s.onboarding.entry == "" && s.onboarding.draft.subjects.len() == 1
+    assert s.onboarding.draft.subjects[0].name == "Economics"
+    assert d.w.focused() == app.onboarding_draw.entry_id()
+    assert d.speak(app.onboarding_draw.name_id(s, 1)) == "Subject name, text field, Economics"
+    assert d.speak(app.onboarding_draw.remove_id(1)) == "Remove Economics, button"
+    // The Add button does what Enter does.
+    d.type_in(mut s, app.onboarding_draw.entry_id(), "  Toán cao cấp  ")
+    d.press(mut s, app.onboarding_draw.add_id())
+    assert s.onboarding.draft.subjects.len() == 2 && s.onboarding.draft.subjects[1].name == "Toán cao cấp"
+    // Text that comes with line breaks is rows at once; empty lines are none.
+    d.hand(mut s, app.Msg.Onboarding(.Entry("Chemistry\n\n 中文 \r\nHistory")))
+    assert s.onboarding.draft.subjects.len() == 5 && s.onboarding.entry == ""
+    assert s.onboarding.draft.subjects[3].name == "中文" && s.onboarding.draft.subjects[4].name == "History"
+    // Nothing typed adds nothing.
+    d.press(mut s, app.onboarding_draw.add_id())
+    d.type_in(mut s, app.onboarding_draw.entry_id(), "   ")
+    d.key(mut s, .Enter)
+    assert s.onboarding.draft.subjects.len() == 5
+}
+
+test "rows are renamed and removed before anything is saved" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    add_subject(mut d, mut s, "Economics")
+    add_subject(mut d, mut s, "Math")
+    add_subject(mut d, mut s, "Art")
+    d.w.input_with(mut s, .Focus { id: app.onboarding_draw.name_id(s, 2) }, garden_draw, drive)
+    d.w.input_with(mut s, .Commit { text: " HL" }, garden_draw, drive)
+    d.settle(mut s)
+    assert s.onboarding.draft.subjects[1].name == "Math HL"
+    // Removing a row puts the keyboard on the next row's Remove, else on the one before, else in the box.
+    d.press(mut s, app.onboarding_draw.remove_id(2))
+    assert s.onboarding.draft.subjects.len() == 2
+    assert d.w.focused() == app.onboarding_draw.remove_id(3)
+    // The pointer did it, so the next Remove wears no ring; after Enter it does.
+    assert !d.w.focus_visible()
+    d.press(mut s, app.onboarding_draw.remove_id(3))
+    assert d.w.focused() == app.onboarding_draw.remove_id(1)
+    d.press(mut s, app.onboarding_draw.remove_id(1))
+    assert s.onboarding.draft.subjects.len() == 0
+    assert d.w.focused() == app.onboarding_draw.entry_id()
+    assert d.speak(app.onboarding_draw.forward_id()) == "Next, button, dimmed"
+    assert d.asked.len() == 4
+}
+
+test "sections are added, picked for new subjects and for a row, renamed and removed" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    add_subject(mut d, mut s, "Economics")
+    d.type_in(mut s, app.onboarding_draw.section_id(), "IB")
+    d.key(mut s, .Enter)
+    assert s.onboarding.draft.sections.len() == 1 && s.onboarding.section_name == ""
+    // New subjects go to the section just made.
+    assert s.onboarding.into == .Some(2)
+    assert d.speak(app.onboarding_draw.pick_id(.Entry)) == "Section for new subjects, button, IB"
+    add_subject(mut d, mut s, "Math")
+    assert s.onboarding.draft.subjects[1].section == .Some(2)
+    assert d.speak(app.onboarding_draw.pick_id(.Row(3))) == "Section for Math, button, IB"
+    assert d.speak(app.onboarding_draw.pick_id(.Row(1))) == "Section for Economics, button, No section"
+    assert d.speak(app.onboarding_draw.name_id(s, 2)) == "Section name, text field, IB"
+    assert d.speak(app.onboarding_draw.remove_group_id(2)) == "Remove section IB, button"
+    // Its rows stand under it, before those in no section.
+    assert d.at(app.onboarding_draw.group_id(2)).y < d.at(app.onboarding_draw.row_id(3)).y
+    assert d.at(app.onboarding_draw.row_id(3)).y < d.at(app.onboarding_draw.row_id(1)).y
+    // The list for a row, by the keyboard: it opens on the row's own section, and a pick closes it with the keyboard back on the box.
+    d.w.input_with(mut s, .Focus { id: app.onboarding_draw.pick_id(.Row(1)) }, garden_draw, drive)
+    d.key(mut s, .Enter)
+    assert s.onboarding.menu.open && s.onboarding.menu.at == 0
+    d.key(mut s, .Down)
+    d.key(mut s, .Enter)
+    assert !s.onboarding.menu.open && s.onboarding.draft.subjects[0].section == .Some(2)
+    assert d.w.focused() == app.onboarding_draw.pick_id(.Row(1))
+    // Escape closes it and changes nothing; the card stays.
+    d.press(mut s, app.onboarding_draw.pick_id(.Entry))
+    assert s.onboarding.menu.open && s.onboarding.menu.at == 1
+    d.key(mut s, .Escape)
+    assert !s.onboarding.menu.open && s.onboarding.into == .Some(2) && s.onboarding.up
+    // A second section by its button; an empty name makes none.
+    d.press(mut s, app.onboarding_draw.add_section_id())
+    assert s.onboarding.draft.sections.len() == 1
+    d.type_in(mut s, app.onboarding_draw.section_id(), "SAT")
+    d.press(mut s, app.onboarding_draw.add_section_id())
+    assert s.onboarding.draft.sections.len() == 2 && s.onboarding.into == .Some(4)
+    // A section renamed is renamed in the lists.
+    d.w.input_with(mut s, .Focus { id: app.onboarding_draw.name_id(s, 2) }, garden_draw, drive)
+    d.w.input_with(mut s, .Commit { text: " DP" }, garden_draw, drive)
+    d.settle(mut s)
+    assert d.speak(app.onboarding_draw.pick_id(.Row(3))) == "Section for Math, button, IB DP"
+    // A long one is one line in the lists, cut short of the arrow.
+    d.w.input_with(mut s, .Commit { text: " Further Mathematics" }, garden_draw, drive)
+    d.press(mut s, app.onboarding_draw.pick_id(.Entry))
+    d.key(mut s, .Up)
+    d.key(mut s, .Enter)
+    for who in [app.onboarding.Pick.Entry, app.onboarding.Pick.Row(3)] {
+        let id = app.onboarding_draw.pick_id(who)
+        assert d.speak(id).contains("IB DP Further Mathematics")
+        let box = d.at(id)
+        let face = (match who { .Entry => app.onboarding_draw.card_id().child("entry"), .Row(k) => app.onboarding_draw.row_id(k).child("in").child("line") }).child("pick").child("face")
+        let word = d.at(face.child("clip").child("name"))
+        assert word.h < 24.0 && word.x + word.w <= d.at(face.child("mark")).x - 8.0
+        assert (word.y + word.h / 2.0 - box.y - box.h / 2.0).abs() <= 1.0
+    }
+    // Removing a section leaves its subjects, in no section, and the keyboard goes to the box.
+    d.press(mut s, app.onboarding_draw.remove_group_id(2))
+    assert s.onboarding.draft.sections.len() == 1 && s.onboarding.draft.subjects.len() == 2
+    assert s.onboarding.draft.subjects[0].section is .None && s.onboarding.draft.subjects[1].section is .None
+    assert d.w.focused() == app.onboarding_draw.entry_id()
+    d.press(mut s, app.onboarding_draw.remove_group_id(4))
+    assert s.onboarding.into is .None && !d.there(app.onboarding_draw.pick_id(.Entry))
+}
+
+test "a starter template fills rows once" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    let all = rules.shell_onboard.templates()
+    d.press(mut s, app.onboarding_draw.template_id(0))
+    let rows = s.onboarding.draft.subjects.len()
+    assert rows > 0 && s.onboarding.draft.sections.len() == all[0].sections.len()
+    assert s.onboarding.applied == [all[0].id.clone()]
+    assert d.speak(app.onboarding_draw.template_id(0)) == "${all[0].name} added, button, dimmed"
+    d.press(mut s, app.onboarding_draw.template_id(0))
+    d.hand(mut s, app.Msg.Onboarding(.Template(0)))
+    assert s.onboarding.draft.subjects.len() == rows
+    // Another template adds its own beside them; every control stays in the window.
+    d.press(mut s, app.onboarding_draw.template_id(3))
+    assert s.onboarding.draft.subjects.len() > rows
+    assert inside(d, app.onboarding_draw.forward_id(), 1100.0, 720.0) && inside(d, app.onboarding_draw.card_id(), 1100.0, 720.0)
+    assert d.speak(app.onboarding_draw.forward_id()) == "Next, button"
+}
+
+test "Next saves the sections, then the subjects in the tree's order, and goes on to the apps" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    add_subject(mut d, mut s, "Economics")
+    d.type_in(mut s, app.onboarding_draw.section_id(), "IB")
+    d.key(mut s, .Enter)
+    add_subject(mut d, mut s, "Math")
+    // What is still in the box is a subject too.
+    d.type_in(mut s, app.onboarding_draw.entry_id(), "Art")
+    d.asked = []
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert d.asked == ["0:owe:make", "0:section:2", "0:subject:3", "0:subject:4", "0:subject:1", "0:onboarded", "0:apps"]
+    assert names_of(d.world.garden) == ["Math", "Art", "Economics"]
+    assert d.world.garden.sections.len() == 1 && d.world.garden.sections[0].name == "IB"
+    assert d.world.garden.subjects[0].section_id == .Some(d.world.garden.sections[0].id.clone())
+    assert d.world.garden.subjects[2].section_id is .None
+    assert d.world.garden.settings.lookup("onboarded") == .Some("1")
+    // The tour is owed from the moment the first step is left.
+    assert d.world.garden.settings.lookup(rules.visits.TOUR_DONE) == .Some("0")
+    assert s.onboarding.step is .Apps && s.onboarding.up && !s.onboarding.busy
+    assert d.speak(app.onboarding_draw.card_id()) == "Which apps count as study?, dialog"
+}
+
+test "the list of apps leaves room at its left for the ring round its first boxes, which stand in line with the card's words" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    add_subject(mut d, mut s, "Economics")
+    d.press(mut s, app.onboarding_draw.forward_id())
+    let (Option.Some(all), list) = (s.onboarding.apps.clone(), app.onboarding_draw.list_id()) else { assert false; return }
+    let .Some(id) = app.onboarding_draw.first_check(all) else { assert false; return }
+    let box = d.at(app.onboarding_draw.check_id(all, id))
+    assert box.x == d.at(list).x && box.x - d.at(list.child("body")).x >= 4.0
+}
+
+test "a name that cannot be saved holds Next and is shown at its row" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    add_subject(mut d, mut s, "Economics")
+    add_subject(mut d, mut s, "Economic")
+    // A name that is there already is not added a second time.
+    add_subject(mut d, mut s, "economics")
+    assert s.onboarding.draft.subjects.len() == 2
+    // The second row renamed to the first one's name.
+    d.w.input_with(mut s, .Focus { id: app.onboarding_draw.name_id(s, 2) }, garden_draw, drive)
+    d.w.input_with(mut s, .Commit { text: "S" }, garden_draw, drive)
+    d.settle(mut s)
+    d.asked = []
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert d.asked.len() == 0 && s.onboarding.step is .Subjects
+    assert s.onboarding.problems.lookup(2) == .Some("This name is already in the list.")
+    assert d.world.garden.subjects.len() == 0
+    // The keyboard is in the row that needs a fix, and a screen reader hears what is wrong with it.
+    assert d.w.focused() == app.onboarding_draw.name_id(s, 2)
+    assert d.speak(app.onboarding_draw.name_id(s, 2)) == "Subject name, needs a fix, text field, EconomicS"
+    assert d.speak(app.onboarding_draw.row_id(2).child("in").child("problem").child("body").child("words")) == "This name is already in the list., text"
+    // Changing a row takes the words away, and Next then saves.
+    d.w.input_with(mut s, .Commit { text: " two" }, garden_draw, drive)
+    d.settle(mut s)
+    assert s.onboarding.problems.len() == 0
+    // A name with nothing in it is held in the same way, with the store's own words.
+    for _ in 0..13 { d.key(mut s, .Backspace) }
+    assert s.onboarding.draft.subjects[0].name == "Economics" && s.onboarding.draft.subjects[1].name == ""
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert s.onboarding.step is .Subjects && d.world.garden.subjects.len() == 0
+    let why = s.onboarding.problems.lookup(2) ?? ""
+    assert why != "" && why != "This name is already in the list."
+    d.w.input_with(mut s, .Commit { text: "Math" }, garden_draw, drive)
+    d.settle(mut s)
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert s.onboarding.step is .Apps && names_of(d.world.garden) == ["Economics", "Math"]
+}
+
+test "Next brings the row that needs a fix into sight, wherever the list was scrolled to" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    for name in ["Art", "Biology", "Chemistry", "Economics", "French", "Geography", "History", "Latin", "Math", "Music", "Physics", "Spanish"] { add_subject(mut d, mut s, name) }
+    let long = "A name that goes on well past what a label in the garden can hold"
+    add_subject(mut d, mut s, long)
+    let .Some(bad) = s.onboarding.draft.subjects.find(|r| r.name == long) else { assert false; return }
+    let list = app.onboarding_draw.list_id()
+    let body = list.child("body")
+    // Read from the top again with the wheel, so the long name is out of sight under the list's foot.
+    d.w.set_host_scroll(body, 0.0, .Settled, 0)
+    d.show(s)
+    let b = d.at(list)
+    let r0 = d.at(app.onboarding_draw.name_id(s, bad.key))
+    assert !(r0.h > 0.0 && r0.y + r0.h <= b.y + b.h)
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert s.onboarding.step is .Subjects && s.onboarding.problems.contains(bad.key)
+    let r = d.at(app.onboarding_draw.name_id(s, bad.key))
+    assert d.w.focused() == app.onboarding_draw.name_id(s, bad.key)
+    assert r.h > 0.0 && r.y >= b.y - 0.5 && r.y + r.h <= b.y + b.h + 0.5
+    // The same row again, after the list was scrolled away from it.
+    d.w.set_host_scroll(body, 0.0, .Settled, 0)
+    d.show(s)
+    d.press(mut s, app.onboarding_draw.forward_id())
+    r = d.at(app.onboarding_draw.name_id(s, bad.key))
+    assert r.h > 0.0 && r.y >= b.y - 0.5 && r.y + r.h <= b.y + b.h + 0.5
+}
+
+test "a row the store refuses says why, and the next try makes only what is not there yet" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    add_subject(mut d, mut s, "Economics")
+    add_subject(mut d, mut s, "Math")
+    d.refuse = "subject:2"
+    d.why = "The disk is full."
+    d.asked = []
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert d.asked == ["0:owe:make", "0:subject:1", "0:subject:2"]
+    assert s.onboarding.step is .Subjects && !s.onboarding.busy
+    assert s.onboarding.error == "The disk is full."
+    assert d.speak(app.onboarding_draw.card_id().child("error").child("body").child("words")).starts_with("The disk is full.")
+    assert d.speak(app.onboarding_draw.forward_id()) == "Next, button"
+    d.refuse = ""
+    d.asked = []
+    d.press(mut s, app.onboarding_draw.forward_id())
+    // The tour is owed already and Economics is made: neither is written twice.
+    assert d.asked == ["0:subject:2", "0:onboarded", "0:apps"]
+    assert names_of(d.world.garden) == ["Economics", "Math"]
+    assert s.onboarding.step is .Apps
+}
+
+test "Skip on the first step saves only that the garden was asked" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    add_subject(mut d, mut s, "Economics")
+    d.asked = []
+    d.press(mut s, app.onboarding_draw.skip_id())
+    assert d.asked == ["0:owe:skip", "0:skipped", "0:apps"]
+    assert d.world.garden.subjects.len() == 0
+    assert d.world.garden.settings.lookup("onboarded") == .Some("1")
+    assert s.onboarding.step is .Apps
+    // Even a garden that could not be marked goes on: the user asked to.
+    let (s2, d2) = first("new", 1100.0, 720.0)
+    d2.refuse = "skipped"
+    d2.why = "No."
+    d2.press(mut s2, app.onboarding_draw.skip_id())
+    assert s2.onboarding.step is .Apps
+}
+
+test "the apps step turns off the rules that were unticked, at Next" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    d.press(mut s, app.onboarding_draw.skip_id())
+    let all = s.onboarding.apps.clone() ?? []
+    assert all.len() > 0
+    // The keyboard is on the first box; each box is named by its rule and says what its flag means.
+    assert d.w.focused() == app.onboarding_draw.check_id(all, "rule-1")
+    assert d.speak(app.onboarding_draw.check_id(all, "rule-1")) == "Google Docs, switch, checked"
+    assert d.speak(app.onboarding_draw.check_id(all, "rule-6")) == "Google Search. Only in sessions you start, switch, checked"
+    assert d.speak(app.onboarding_draw.check_id(all, "rule-7")) == "YouTube. Study when the title matches a subject, switch, checked"
+    // Keyword rules of subjects are not asked about.
+    assert app.onboarding_draw.check_id(all, "rule-14").is_none()
+    // Space on the box, and a press on its row, untick; a second press ticks again.
+    d.key(mut s, .Space)
+    assert d.speak(app.onboarding_draw.check_id(all, "rule-1")) == "Google Docs, switch"
+    d.press(mut s, app.onboarding_draw.check_id(all, "rule-8"))
+    d.press(mut s, app.onboarding_draw.check_id(all, "rule-12"))
+    d.press(mut s, app.onboarding_draw.check_id(all, "rule-12"))
+    assert !is_on(s, all[0]) && !is_on(s, all[7]) && is_on(s, all[11])
+    d.asked = []
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert d.asked == ["0:rule:0", "0:rule:1"]
+    assert !d.world.rulebook[0].enabled && !d.world.rulebook[7].enabled && d.world.rulebook[11].enabled && d.world.rulebook[1].enabled
+    assert s.onboarding.step is .Login
+    assert d.speak(app.onboarding_draw.card_id()) == "Launch Tilth at login?, dialog"
+}
+
+test "Skip on the apps step changes no rule, and a rule that cannot be changed says why" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    d.press(mut s, app.onboarding_draw.skip_id())
+    let all = s.onboarding.apps.clone() ?? []
+    assert all.len() > 0
+    d.press(mut s, app.onboarding_draw.check_id(all, "rule-2"))
+    d.refuse = "rule:"
+    d.why = "The rules could not be saved."
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert s.onboarding.step is .Apps && !s.onboarding.busy && s.onboarding.error == "The rules could not be saved."
+    assert d.world.rulebook[1].enabled
+    d.refuse = ""
+    d.asked = []
+    d.press(mut s, app.onboarding_draw.skip_id())
+    assert d.asked.len() == 0 && d.world.rulebook[1].enabled
+    assert s.onboarding.step is .Login
+}
+
+test "launch at login is asked with its box ticked, and registered only at Done" {
+    let (s, d) = unregistered()
+    d.press(mut s, app.onboarding_draw.skip_id())
+    d.press(mut s, app.onboarding_draw.skip_id())
+    assert s.onboarding.step is .Login && s.onboarding.login_on
+    assert d.w.focused() == app.onboarding_draw.login_id()
+    assert d.speak(app.onboarding_draw.login_id()) == "Launch at login, switch, checked"
+    assert d.speak(app.onboarding_draw.forward_id()) == "Done, button"
+    assert !d.world.desktop.autostart.on
+    // A refusal says why and stays on the step.
+    d.refuse = "autostart"
+    d.why = "Tilth could not be added to the login items."
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert s.onboarding.up && s.onboarding.error == "Tilth could not be added to the login items."
+    d.refuse = ""
+    d.asked = []
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert d.asked[0] == "0:autostart" && d.world.desktop.autostart.on
+    // It was the last step: onboarding is over and the shell is back.
+    assert !s.onboarding.up && !s.onboarding.wanted
+    assert !d.there(app.onboarding_draw.card_id()) && d.there(rail())
+}
+
+test "with the box unticked, or by Skip, nothing is registered" {
+    let (s, d) = unregistered()
+    d.press(mut s, app.onboarding_draw.skip_id())
+    d.press(mut s, app.onboarding_draw.skip_id())
+    d.key(mut s, .Space)
+    assert !s.onboarding.login_on
+    assert d.speak(app.onboarding_draw.login_id()) == "Launch at login, switch"
+    d.asked = []
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert !d.asked.contains("0:autostart") && !d.world.desktop.autostart.on && !s.onboarding.up
+    let (s2, d2) = unregistered()
+    d2.press(mut s2, app.onboarding_draw.skip_id())
+    d2.press(mut s2, app.onboarding_draw.skip_id())
+    d2.asked = []
+    d2.press(mut s2, app.onboarding_draw.skip_id())
+    assert !d2.asked.contains("0:autostart") && !d2.world.desktop.autostart.on && !s2.onboarding.up
+    // Where Tilth launches at login already, the ticked box has nothing to ask for.
+    let (s3, d3) = first("new", 1100.0, 720.0)
+    d3.press(mut s3, app.onboarding_draw.skip_id())
+    d3.press(mut s3, app.onboarding_draw.skip_id())
+    d3.asked = []
+    d3.press(mut s3, app.onboarding_draw.forward_id())
+    assert !d3.asked.contains("0:autostart") && d3.world.desktop.autostart.on && !s3.onboarding.up
+}
+
+test "where Tilth cannot launch at login, that step is left out" {
+    let (s0, world) = blank()
+    world.desktop.autostart.available = false
+    let (s, d) = stage_of(move s0, move world, 1100.0, 720.0)
+    assert steps(s) == [.Subjects, .Apps]
+    d.press(mut s, app.onboarding_draw.skip_id())
+    assert d.speak(app.onboarding_draw.forward_id()) == "Done, button"
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert !s.onboarding.up
+}
+
+test "on a Mac that gives no window titles, the last step asks for them" {
+    let (s, d) = first("mac", 1100.0, 720.0)
+    assert steps(s) == [.Subjects, .Apps, .Login, .Titles]
+    d.press(mut s, app.onboarding_draw.skip_id())
+    d.press(mut s, app.onboarding_draw.skip_id())
+    // The login step is no longer the last: its way on is Next.
+    assert d.speak(app.onboarding_draw.forward_id()) == "Next, button"
+    d.press(mut s, app.onboarding_draw.skip_id())
+    assert s.onboarding.step is .Titles
+    assert d.speak(app.onboarding_draw.card_id()) == "${rules.mac.TITLES_TITLE}, dialog"
+    assert d.w.focused() == app.onboarding_draw.forward_id()
+    assert d.speak(app.onboarding_draw.forward_id()) == "${rules.mac.TITLES_OPEN}, button"
+    assert d.speak(app.onboarding_draw.skip_id()) == "Not now, button"
+    assert !d.there(app.onboarding_draw.restart_id())
+    // Asking opens System Settings; from then on a restart is offered too.
+    d.asked = []
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert d.asked == ["0:titles"] && s.onboarding.asked && s.onboarding.up
+    assert d.speak(app.onboarding_draw.restart_id()) == "${rules.mac.TITLES_RESTART}, button"
+    d.press(mut s, app.onboarding_draw.restart_id())
+    assert d.asked.contains("0:restart")
+    // The permission given while the step shows: the buttons that asked for it go, and the keyboard is on the one way on.
+    d.world.garden.tracker.titles = .On
+    d.world.show(mut s)
+    d.tell(mut s, .Changed)
+    assert titles_given(s)
+    assert !d.there(app.onboarding_draw.skip_id()) && !d.there(app.onboarding_draw.restart_id())
+    assert d.speak(app.onboarding_draw.forward_id()) == "Done, button"
+    assert d.w.focused() == app.onboarding_draw.forward_id()
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert !s.onboarding.up
+    // That it was asked for is kept for the Rules card.
+    assert s.onboarding.asked
+}
+
+test "Not now leaves the titles step without asking, and a failed ask says why" {
+    let (s, d) = first("mac", 1100.0, 720.0)
+    d.press(mut s, app.onboarding_draw.skip_id())
+    d.press(mut s, app.onboarding_draw.skip_id())
+    d.press(mut s, app.onboarding_draw.skip_id())
+    d.refuse = "titles"
+    d.why = "System Settings did not open."
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert !s.onboarding.asked && s.onboarding.error == "System Settings did not open." && !s.onboarding.busy
+    d.refuse = ""
+    d.asked = []
+    d.press(mut s, app.onboarding_draw.skip_id())
+    assert !d.asked.contains("0:titles") && !s.onboarding.up && !s.onboarding.asked
+}
+
+test "a Mac that gives window titles already has no step for them" {
+    let (s0, world) = blank()
+    world.at_moment("mac", mut s0)
+    world.garden.tracker.titles = .On
+    let (s, _d) = stage_of(move s0, move world, 1100.0, 720.0)
+    assert steps(s) == [.Subjects, .Apps, .Login]
+}
+
+test "onboarding covers the garden and keeps the keys and the keyboard" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    add_subject(mut d, mut s, "Economics")
+    // Escape closes nothing, and the garden's keys do not move the view under the card.
+    let owed = s.owed
+    d.key(mut s, .Escape)
+    d.w.input_with(mut s, .Focus { id: app.onboarding_draw.skip_id() }, garden_draw, drive)
+    s.owed = false
+    d.key(mut s, .Left)
+    d.key(mut s, .Home)
+    assert s.onboarding.up && !s.owed
+    s.owed = owed
+    // A press outside the card reaches nothing behind it.
+    d.click(mut s, 900.0, 40.0)
+    d.click(mut s, 20.0, 20.0)
+    assert s.onboarding.up && s.panel is .None
+    // Tab goes round the card's own controls and never leaves it.
+    let seen: u64 = 0
+    for _ in 0..40 {
+        d.key(mut s, .Tab)
+        let at = d.w.focused()
+        assert !at.is_none() && app.kit.inside(d.w, at, app.onboarding_draw.card_id())
+        if at == app.onboarding_draw.forward_id() { seen += 1 }
+    }
+    assert seen >= 2
+}
+
+test "every step fits the smallest window, its list giving way before its buttons" {
+    let (w, h) = (760.0f32, 520.0f32)
+    let (s, d) = first("mac", w, h)
+    for name in ["Economics", "Math", "Art", "History", "Physics", "Chemistry", "Biology", "Music"] { add_subject(mut d, mut s, name) }
+    d.type_in(mut s, app.onboarding_draw.section_id(), "IB")
+    d.key(mut s, .Enter)
+    assert inside(d, app.onboarding_draw.card_id(), w, h)
+    assert inside(d, app.onboarding_draw.forward_id(), w, h) && inside(d, app.onboarding_draw.skip_id(), w, h)
+    assert inside(d, app.onboarding_draw.entry_id(), w, h) && inside(d, app.onboarding_draw.section_id(), w, h)
+    // The rows scroll in their own list: the last one is reached by the keyboard and brought into sight.
+    let list = d.at(app.onboarding_draw.list_id())
+    assert list.h > 0.0 && list.y + list.h <= h
+    assert list.h <= app.onboarding_draw.list_max(h, true, h) + 0.5
+    d.w.input_with(mut s, .Focus { id: app.onboarding_draw.entry_id() }, garden_draw, drive)
+    for _ in 0..80 {
+        if d.w.focused() == app.onboarding_draw.remove_id(8) { break }
+        d.key(mut s, .Tab)
+    }
+    assert d.w.focused() == app.onboarding_draw.remove_id(8)
+    d.show(s)
+    let last = d.at(app.onboarding_draw.remove_id(8))
+    assert last.y >= list.y - 0.5 && last.y + last.h <= list.y + list.h + 0.5
+    d.press(mut s, app.onboarding_draw.forward_id())
+    // The apps: the boxes scroll, and the last one is brought into sight in the same way.
+    assert s.onboarding.step is .Apps
+    assert inside(d, app.onboarding_draw.card_id(), w, h) && inside(d, app.onboarding_draw.forward_id(), w, h)
+    let all = s.onboarding.apps.clone() ?? []
+    let boxes = d.at(app.onboarding_draw.list_id())
+    for _ in 0..40 {
+        if d.w.focused() == app.onboarding_draw.check_id(all, "rule-13") { break }
+        d.key(mut s, .Tab)
+    }
+    assert d.w.focused() == app.onboarding_draw.check_id(all, "rule-13")
+    d.show(s)
+    let steam = d.at(app.onboarding_draw.check_id(all, "rule-13"))
+    assert steam.y >= boxes.y - 0.5 && steam.y + steam.h <= boxes.y + boxes.h + 0.5
+    d.press(mut s, app.onboarding_draw.skip_id())
+    assert s.onboarding.step is .Login
+    assert inside(d, app.onboarding_draw.card_id(), w, h) && inside(d, app.onboarding_draw.forward_id(), w, h) && inside(d, app.onboarding_draw.login_id(), w, h)
+    d.press(mut s, app.onboarding_draw.skip_id())
+    assert s.onboarding.step is .Titles
+    assert inside(d, app.onboarding_draw.card_id(), w, h) && inside(d, app.onboarding_draw.forward_id(), w, h) && inside(d, app.onboarding_draw.skip_id(), w, h)
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert inside(d, app.onboarding_draw.restart_id(), w, h) && inside(d, app.onboarding_draw.forward_id(), w, h)
+}
+
+test "a large window keeps the card its own size, and windows smaller than any the app opens in do not trap" {
+    let (s, d) = first("new", 1920.0, 1200.0)
+    let card = d.at(app.onboarding_draw.card_id())
+    assert card.x == 23.0 && card.w == 602.0 && (card.y + card.h / 2.0 - 600.0).abs() < 1.0
+    d.resize(mut s, 1100.0, 720.0)
+    assert d.at(app.onboarding_draw.card_id()).w == 602.0
+    for size in [(420.0f32, 300.0f32), (200.0f32, 120.0f32), (1.0f32, 1.0f32)] {
+        let (w, h) = size
+        let (s2, d2) = first("mac", w, h)
+        // Nothing may be there to press in such a window, so the messages are sent as the controls would.
+        for name in ["Economics", "Math", "Art", "History"] {
+            d2.hand(mut s2, app.Msg.Onboarding(.Entry(name.clone())))
+            d2.hand(mut s2, app.Msg.Onboarding(.Add))
+        }
+        d2.hand(mut s2, app.Msg.Onboarding(.SectionName("IB")))
+        d2.hand(mut s2, app.Msg.Onboarding(.AddSection))
+        assert s2.onboarding.draft.subjects.len() == 4 && s2.onboarding.draft.sections.len() == 1
+        d2.hand(mut s2, app.Msg.Onboarding(.Forward))
+        assert s2.onboarding.step is .Apps
+        d2.hand(mut s2, app.Msg.Onboarding(.Skip))
+        d2.hand(mut s2, app.Msg.Onboarding(.Skip))
+        assert s2.onboarding.step is .Titles
+        d2.hand(mut s2, app.Msg.Onboarding(.Forward))
+        assert !s2.onboarding.up
+        // The card is never wider than a window that is wide enough to hold its narrowest.
+        if w >= 420.0 { assert d2.at(app.visits_tour.card_id()).x >= 0.0 }
+    }
+}
+
+test "the whole of it by the keyboard alone" {
+    let (s, d) = unregistered()
+    d.w.input_with(mut s, .Commit { text: "Economics" }, garden_draw, drive)
+    d.key(mut s, .Enter)
+    d.w.input_with(mut s, .Commit { text: "Math" }, garden_draw, drive)
+    // From the box, Tab reaches Next; Enter on it saves.
+    for _ in 0..40 {
+        if d.w.focused() == app.onboarding_draw.forward_id() { break }
+        d.key(mut s, .Tab)
+    }
+    assert d.w.focused() == app.onboarding_draw.forward_id()
+    d.key(mut s, .Enter)
+    assert s.onboarding.step is .Apps && names_of(d.world.garden) == ["Economics", "Math"]
+    for _ in 0..40 {
+        if d.w.focused() == app.onboarding_draw.forward_id() { break }
+        d.key(mut s, .Tab)
+    }
+    d.key(mut s, .Enter)
+    assert s.onboarding.step is .Login
+    for _ in 0..8 {
+        if d.w.focused() == app.onboarding_draw.forward_id() { break }
+        d.key(mut s, .Tab)
+    }
+    d.key(mut s, .Enter)
+    assert !s.onboarding.up && d.world.desktop.autostart.on
+}
+
+test "another garden in this one's place is looked at afresh" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    add_subject(mut d, mut s, "Economics")
+    assert s.onboarding.round == 0
+    // An import put a garden with subjects here: onboarding and its rows go.
+    let fresh = app.sample.World.new(app.sample.NOON, s.zone)
+    d.world.garden = fresh.garden.clone()
+    d.world.show(mut s)
+    d.tell(mut s, .Another)
+    d.tell(mut s, .Read)
+    assert !s.onboarding.wanted && !s.onboarding.up && s.onboarding.draft.subjects.len() == 0 && s.onboarding.round == 1
+    // And the other way: an empty garden is asked.
+    let (s2, d2) = stage([], 1100.0, 720.0)
+    d2.hand(mut s2, app.Msg.Open(app.Panel.Stats))
+    let (_s3, empty) = blank()
+    d2.world.garden = empty.garden.clone()
+    d2.world.show(mut s2)
+    d2.tell(mut s2, .Another)
+    d2.tell(mut s2, .Read)
+    assert s2.onboarding.up && s2.panel is .None
+    assert d2.w.focused() == app.onboarding_draw.entry_id()
+}
+
+test "onboarding waits for the garden's opening and for the recovery page" {
+    provide { std.sys.Host } {
+        let (s0, world) = blank()
+        with_garden(mut s0, false)
+        let (s, d) = stage_of(move s0, move world, 1100.0, 720.0)
+        assert s.opening is .Wait
+        assert s.onboarding.wanted && !s.onboarding.up && !d.there(app.onboarding_draw.card_id())
+        // It is put up as the shell arrives, before the opening is over.
+        d.play_to(mut s, .In)
+        assert s.onboarding.up && d.there(app.onboarding_draw.card_id())
+        d.play_to(mut s, .Done)
+        assert s.onboarding.up && d.there(app.onboarding_draw.card_id())
+        // The garden cannot be opened: its page comes first, and onboarding after the garden is there.
+        let (r, dr) = stage(["new", "recovery"], 1100.0, 720.0)
+        assert !r.onboarding.up && !dr.there(app.onboarding_draw.card_id()) && dr.there(app.visits_recovery.card_id())
+    }
+}
+
+
+test "the sample shows a new garden on a Mac when both moments are asked for in one word" {
+    let (s, d) = stage(["new+mac"], 1100.0, 720.0)
+    assert s.onboarding.up && app.onboarding.steps(s).len() == 4
+    assert d.speak(app.onboarding_draw.card_id().child("head").child("steps").child("text")) == "Step 1 of 4, text"
+    // A word that is no moment leaves the sample as it is.
+    let (p, _dp) = stage(["nothing+at-all"], 1100.0, 720.0)
+    assert !p.onboarding.up
+}
+
+test "a step the pointer brings up shows no ring on its first box, and one a key brings up does" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    add_subject(mut d, mut s, "Economics")
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert s.onboarding.step is .Apps
+    let .Some(all) = s.onboarding.apps.clone() else { assert false; return }
+    let .Some(id) = app.onboarding_draw.first_check(all) else { assert false; return }
+    assert d.w.focused() == app.onboarding_draw.check_id(all, id) && d.w.eph.pointer_focus
+    // By the keyboard.
+    let (s2, d2) = first("new", 1100.0, 720.0)
+    add_subject(mut d2, mut s2, "Economics")
+    d2.focus(mut s2, app.onboarding_draw.forward_id())
+    d2.key(mut s2, .Enter)
+    assert s2.onboarding.step is .Apps
+    assert d2.w.focused() == app.onboarding_draw.check_id(all, id) && !d2.w.eph.pointer_focus
+}

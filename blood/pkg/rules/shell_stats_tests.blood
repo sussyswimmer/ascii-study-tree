@@ -1,0 +1,181 @@
+namespace rules.shell_stats
+
+priv fn strs(all: Vec<str>) -> str { std.text.join(all, " | ") }
+
+priv fn said(ticks: Vec<Option<str>>) -> str {
+    let out: Vec<str> = []
+    for t in ticks {
+        if t is .Some(x) { out.push(x.clone()) }
+    }
+    strs(out)
+}
+
+priv fn days(n: i64, from: str) -> Vec<DateSpan> {
+    let out: Vec<DateSpan> = []
+    for i in 0..n { out.push(DateSpan { from: base.zone.add_days(from, i), to: base.zone.add_days(from, i) }) }
+    out
+}
+
+priv fn weeks(n: i64, from: str) -> Vec<DateSpan> {
+    let out: Vec<DateSpan> = []
+    for i in 0..n { out.push(DateSpan { from: base.zone.add_days(from, 7 * i), to: base.zone.add_days(from, 7 * i + 6) }) }
+    out
+}
+
+test "tabs and chart keys" {
+    assert STATS_RANGE_IDS.len() == 6 && STATS_RANGE_LABELS.len() == 6
+    assert STATS_RANGE_IDS[0] == "today" && STATS_RANGE_IDS[5] == "custom" && STATS_RANGE_LABELS[1] == "7 days"
+    assert STATS_TAB_IDS.len() == 9 && STATS_TAB_LABELS.len() == 9
+    let seen: Set<str> = []
+    for i in 0..9 { assert seen.insert(STATS_TAB_IDS[i].clone()) }
+    assert step_tab(0, 9, "ArrowRight") == .Some(1)
+    assert step_tab(8, 9, "ArrowRight") == .Some(0)
+    assert step_tab(0, 9, "ArrowLeft") == .Some(8)
+    assert step_tab(4, 9, "Home") == .Some(0)
+    assert step_tab(4, 9, "End") == .Some(8)
+    for key in ["ArrowUp", "ArrowDown", "Enter", "a"] { assert step_tab(4, 9, key) is .None }
+
+    assert step_mark(.Row, .None, 5, "ArrowRight") == .Some(0)
+    assert step_mark(.Row, .None, 5, "ArrowLeft") == .Some(4)
+    assert step_mark(.Row, .Some(9), 5, "ArrowDown") == .Some(0)
+    assert step_mark(.Row, .Some(4), 5, "ArrowRight") == .Some(4)
+    assert step_mark(.Row, .Some(0), 5, "ArrowUp") == .Some(0)
+    assert step_mark(.Row, .Some(2), 5, "ArrowDown") == .Some(3)
+    assert step_mark(.Weeks, .Some(10), 30, "ArrowRight") == .Some(17)
+    assert step_mark(.Weeks, .Some(10), 30, "ArrowDown") == .Some(11)
+    assert step_mark(.Weeks, .Some(28), 30, "ArrowRight") == .Some(28)
+    assert step_mark(.Hours, .Some(23), 168, "ArrowRight") == .Some(23)
+    assert step_mark(.Hours, .Some(24), 168, "ArrowLeft") == .Some(24)
+    assert step_mark(.Hours, .Some(23), 168, "ArrowDown") == .Some(47)
+    assert step_mark(.Hours, .Some(5), 168, "ArrowUp") == .Some(5)
+    assert step_mark(.Hours, .Some(5), 168, "End") == .Some(167)
+    assert step_mark(.Row, .Some(1), 5, "Tab") is .None
+    assert step_mark(.Row, .None, 0, "Home") is .None
+}
+
+test "dates in words" {
+    assert day_words("2026-12-21") == "Mon 21 Dec 2026"
+    assert span_text("2026-12-21", "2026-12-21") == "21 Dec 2026"
+    assert span_text("2026-12-14", "2026-12-20") == "14 to 20 Dec 2026"
+    assert span_text("2026-11-30", "2026-12-06") == "30 Nov to 6 Dec 2026"
+    assert span_text("2026-12-28", "2027-01-03") == "28 Dec 2026 to 3 Jan 2027"
+    assert span_text("2025-12-01", "2026-12-20") == "1 Dec 2025 to 20 Dec 2026"
+    assert bucket_text("2026-12-21", "2026-12-21", .Day) == "Mon 21 Dec 2026"
+    assert bucket_text("2026-12-14", "2026-12-20", .Week) == "14 to 20 Dec 2026"
+    assert strs_of(time_ticks(days(3, "2026-12-19"), .Day)) == "Sat 19 | Sun 20 | Mon 21"
+    assert said(time_ticks(days(30, "2026-11-22"), .Day)) == "23 Nov | 30 Nov | 7 Dec | 14 Dec | 21 Dec"
+    assert said(time_ticks(weeks(12, "2026-11-02"), .Week)) == "Dec | 2027"
+    let june: Vec<DateSpan> = [DateSpan { from: "2026-06-01", to: "2026-06-07" }]
+    assert said(time_ticks(june, .Week)) == "Jun"
+    let quarters = said(time_ticks(weeks(80, "2025-01-06"), .Week))
+    assert quarters.contains("Apr") && quarters.contains("2026") && !quarters.contains("May")
+    for t in time_ticks(weeks(260, "2022-01-03"), .Week) {
+        if t is .Some(x) { assert x.len() == 4 && x.starts_with("20") }
+    }
+}
+
+priv fn strs_of(ticks: Vec<Option<str>>) -> str {
+    let out: Vec<str> = []
+    for t in ticks {
+        let x: str = "-"
+        if t is .Some(v) { x = v.clone() }
+        out.push(x)
+    }
+    strs(out)
+}
+
+priv fn saved(s: Settled) -> str {
+    let step: str = match s.step { .Save => "save", .Refuse => "refuse", .Back => "back" }
+    let value: str = "-"
+    if s.save is .Some(x) { value = "[$x]" }
+    "$step $value"
+}
+
+test "typed ranges and the term's date" {
+    let today = "2026-12-21"
+    assert typed_day("2026-09-01", today) && typed_day(today, today)
+    for bad in ["", "0202-09-01", "2026-12-22", "2026-09", "soon"] { assert !typed_day(bad, today) }
+    let term = "2026-12-01"
+    let typed = term_typed(term_opened(term))
+    assert saved(term_settle(typed.clone(), "2026-12-02", term, today, false)) == "save [2026-12-02]"
+    assert saved(term_settle(typed.clone(), today, term, today, false)) == "save [2026-12-21]"
+    assert saved(term_settle(typed.clone(), "2026-12-29", term, today, false)) == "refuse -"
+    assert saved(term_settle(typed.clone(), "", term, today, false)) == "save []"
+    assert saved(term_settle(typed.clone(), "", term, today, true)) == "back -"
+    assert saved(term_settle(typed.clone(), "0202-09-01", term, today, false)) == "back -"
+    assert saved(term_settle(typed.clone(), term, term, today, false)) == "back -"
+    let passed = term_settle(term_opened("2026-10-29"), "2026-11-29", "2026-10-29", today, false)
+    assert saved(passed) == "save [2026-11-29]"
+    let refused = term_settle(passed.edit.clone(), "2026-12-29", "2026-11-29", today, false)
+    assert saved(refused) == "refuse [2026-10-29]"
+    assert term_settle(refused.edit.clone(), "2026-12-29", "2026-10-29", today, false).save is .None
+    assert term_settle(term_typed(passed.edit.clone()), "2026-12-29", "2026-11-29", today, false).save is .None
+    for start in ["", "2026-12-01"] {
+        let entered = term_settle(term_typed(term_opened(start)), "2026-12-05", start, today, false)
+        assert entered.save == .Some("2026-12-05")
+        assert term_settle(term_typed(entered.edit.clone()), "2026-12-29", "2026-12-05", today, false).save is .None
+    }
+    assert half_typed("custom", "", "") && half_typed("custom", "0020-10-01", today) && half_typed("custom", "2026-10-01", "")
+    assert !half_typed("custom", "2026-10-01", today)
+    assert !half_typed("7d", "", "")
+    assert range_ask("term", "", "", today) == "Pick the day your term started."
+    assert range_ask("custom", "2026-10-01", "", today) == "Pick the first and the last day."
+    assert range_ask("custom", "0002-10-01", "0001-10-01", today) == "Pick the first and the last day."
+    assert range_ask("custom", "2026-10-01", "2026-09-01", today) == "The first day is after the last. Swap them."
+    assert range_ask("custom", "2027-01-01", "2027-02-01", today) == "That starts after today. Pick an earlier day."
+}
+
+priv fn offer_all(_p: Picked) -> Offered { Offered { sections: ["s1"], subjects: ["a"] } }
+
+// "a" is in s2 and "b" in s1.
+priv fn offer_moved(p: Picked) -> Offered {
+    let section: str = p.section_id ?? ""
+    let subjects: Vec<str> = []
+    if section == "" || section == "s2" { subjects.push("a") }
+    if section == "" || section == "s1" { subjects.push("b") }
+    Offered { sections: ["s1", "s2"], subjects }
+}
+
+priv fn picks(p: Picked) -> str { "${p.section_id ?? "-"} ${p.subject_id ?? "-"}" }
+
+test "filters let go, and words" {
+    let kept = Picked { section_id: .Some("s1"), subject_id: .Some("a") }
+    assert keep_offered(kept.clone(), offer_all) == kept
+    assert picks(keep_offered(Picked { section_id: .Some("s1"), subject_id: .Some("gone") }, offer_all)) == "s1 -"
+    assert picks(keep_offered(Picked { section_id: .Some("gone"), subject_id: .Some("a") }, offer_all)) == "- a"
+    assert picks(keep_offered(Picked { section_id: .None, subject_id: .None }, offer_all)) == "- -"
+    assert picks(keep_offered(kept.clone(), offer_moved)) == "s1 -"
+    assert picks(keep_offered(Picked { section_id: .None, subject_id: .Some("a") }, offer_moved)) == "- a"
+    assert picks(keep_offered(Picked { section_id: .Some("gone"), subject_id: .Some("a") }, offer_moved)) == "- a"
+    assert saved_text("tilth-export.json") == "Saved as tilth-export.json"
+    assert saved_text("C:\\Users\\me\\Downloads\\a.csv") == "Saved to C:\\Users\\me\\Downloads\\a.csv"
+    assert saved_text("/home/me/a.csv") == "Saved to /home/me/a.csv"
+    assert count_text(1, "session", .None) == "1 session"
+    assert count_text(0, "session", .None) == "0 sessions"
+    assert count_text(2, "species", .Some("species")) == "2 species"
+}
+
+// Tiles of at least 13 cells with one cell between them.
+priv fn row_of(cols: i64, count: i64) -> TileRow {
+    let across = std.num.max(1, std.num.min(count, (cols + 1) / 14))
+    TileRow { across, width: (cols - across + 1) / across }
+}
+
+priv fn six(cols: i64) -> TileRow { row_of(cols, 6) }
+
+priv fn four(cols: i64) -> TileRow { row_of(cols, 4) }
+
+test "stat tiles stand in even rows" {
+    let c: i64 = 36
+    while c <= 160 {
+        for note in [15i64, 41] {
+            let a = even_cols(c, note, 6, six)
+            assert a <= c && 6 % six(a).across == 0
+            let b = even_cols(c, note, 4, four)
+            assert b <= c && 4 % four(b).across == 0
+            if six(c).across >= 2 { assert six(a).across >= 2 }
+            if four(c).across >= 2 { assert four(b).across >= 2 }
+        }
+        c += 1
+    }
+}

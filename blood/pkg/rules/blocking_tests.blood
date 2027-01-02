@@ -1,0 +1,247 @@
+namespace rules.blocking
+
+@derive(std.Json)
+priv struct Want { lists: Vec<Vec<str>>, states: Vec<str>, cues: Vec<str>, words: Vec<str> }
+
+// A rule list as letters: kind, what it matches, and whether it is on.
+priv fn rule_of(code: str) -> BlockRule {
+    let b: [u8] = code
+    let kind: rules.RuleKind = if b[0] == 'a' { .Allow } else if b[0] == 'b' { .Block } else { .Map }
+    let match_on: rules.MatchOn = if b[1] == 'a' { .App } else { .Title }
+    BlockRule { kind, match_on, enabled: b[2] == '1' }
+}
+
+priv fn rules_of(codes: [str]) -> Vec<BlockRule> {
+    let out: Vec<BlockRule> = []
+    for c in codes { out.push(rule_of(c)) }
+    out
+}
+
+priv fn said(s: Blocking) -> str {
+    let why = match s.why { .Some(w) => w.word(), .None => "none" }
+    "${s.works}|$why|${s.text}|${s.to_titles}|${s.cue}"
+}
+
+test "every state of the switches and rules says what the page says" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/blocking.json")?)?
+        let both: [bool; 2] = [false, true]
+        let states: [rules.Titles; 3] = [.On, .Off, .Lost]
+        let n: u64 = 0
+        for tracking in both {
+            for available in both {
+                for lockin in both {
+                    for titles in states {
+                        for picked in both {
+                            for list in want.lists {
+                                let input = BlockingInput { tracking, available, lockin, titles, picked, rules: rules_of(list) }
+                                let may = cue_may_apply(BlockingState { tracking, available, lockin, titles })
+                                assert "$n ${said(blocking_status(input))}|$may" == "$n ${want.states[n]}"
+                                n += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert n == want.states.len() && n > 400
+        let k: u64 = 0
+        for t in states {
+            for s in [cue_text(t), cue_said(t), blocking_apps_fine(t), blocking_apps_only(t), blocking_no_titles(t), lockin_off_apps_only(t), lockin_off_no_titles(t)] {
+                assert s == want.cues[k]
+                k += 1
+            }
+        }
+        let words = [BLOCKING_WORKS, BLOCKING_PICKED, BLOCKING_LOCKIN_OFF_PICKED, BLOCKING_LOCKIN_OFF_NO_RULE, BLOCKING_TRACKER_OFF, BLOCKING_UNAVAILABLE, BLOCKING_LOCKIN_OFF, BLOCKING_EMPTY, BLOCKING_ALL_OFF, CUE_FIX, CUE_HIDE, STATUS_FIX]
+        for i in 0..want.words.len() { assert words[i] == want.words[i] }
+    }
+}
+
+// ---- the seeds a garden begins with ----
+
+@derive(std.Json)
+priv struct SeedRule { label: str, r#match: str, pattern: str, flag: Option<str> }
+@derive(std.Json)
+priv struct Seeds { allowlist: Vec<SeedRule>, blocklist: Vec<SeedRule> }
+
+priv fn seed_rule(i: u64, kind: rules.RuleKind, e: SeedRule) -> rules.Rule {
+    let flag: Option<rules.RuleFlag> = .None
+    if e.flag is .Some(f) { flag = .Some(if f == "manual" { .Manual } else { .Mapped }) }
+    let match_on: rules.MatchOn = if e.r#match == "app" { .App } else { .Title }
+    rules.Rule { id: "r$i", kind, match_on, pattern: e.pattern.clone(), label: e.label.clone(), subject_id: .None, enabled: true, flag, sort: i.to_i64() }
+}
+
+priv fn seeded(seeds: Seeds) -> Vec<rules.Rule> {
+    let out: Vec<rules.Rule> = []
+    for e in seeds.allowlist { out.push(seed_rule(out.len(), .Allow, e)) }
+    for e in seeds.blocklist { out.push(seed_rule(out.len(), .Block, e)) }
+    out
+}
+
+// The seeds as the status sees them, keeping the blocklist's rules of one match (or all), each turned on or off.
+priv fn view_of(all: [rules.Rule], keep: Option<rules.MatchOn>, on: bool) -> Vec<BlockRule> {
+    let out: Vec<BlockRule> = []
+    for r in all {
+        if r.kind == .Block && keep is .Some(m) && r.match_on != m { continue }
+        out.push(BlockRule { kind: r.kind, match_on: r.match_on, enabled: on })
+    }
+    out
+}
+
+priv fn input(titles: rules.Titles, lockin: bool, picked: bool, move list: Vec<BlockRule>) -> BlockingInput {
+    BlockingInput { tracking: true, available: true, lockin, titles, picked, rules: list }
+}
+
+priv fn sorted_class(app: str, title: str, all: Vec<rules.Rule>) -> rules.SampleState {
+    let rows: Vec<rules.classify.RuleRow> = []
+    for r in all {
+        rows.push(rules.classify.RuleRow { id: r.id.clone(), kind: r.kind, match_on: r.match_on, pattern: r.pattern.clone(), flag: r.flag, sort: r.sort })
+    }
+    let ready = rules.classify.usable(rows, Set.new())
+    rules.classify.classify(rules.classify.Sample { app: app.clone(), title: title.clone(), idle_s: 0 }, ready, 120, true).state
+}
+
+test "with the seeded rules it works, or says the one nearest reason it does not" {
+    provide { std.sys.Host } {
+        let seeds = std.json.decode<Seeds>(std.sys.Fs.read_text("../assets/seeds.json")?)?
+        let all = seeded(seeds)
+        let every: Option<rules.MatchOn> = .None
+        let apps: Option<rules.MatchOn> = .Some(.App)
+        let sites: Option<rules.MatchOn> = .Some(.Title)
+        let whole = blocking_status(input(.On, true, false, view_of(all, every, true)))
+        assert whole.works && whole.why is .None && whole.text == BLOCKING_WORKS && !whole.to_titles && !whole.cue
+        let some = blocking_status(input(.On, true, true, view_of(all, every, true)))
+        assert some.works && some.why is .None && some.text == BLOCKING_PICKED && !some.to_titles && !some.cue
+        assert BLOCKING_PICKED.ends_with("only in browsers macOS lets Tilth read.")
+        assert blocking_status(input(.On, true, true, view_of(all, apps, true))).text == BLOCKING_WORKS
+        assert blocking_status(input(.On, false, true, view_of(all, every, true))).text == BLOCKING_LOCKIN_OFF_PICKED
+        assert blocking_status(input(.On, false, true, view_of(all, apps, true))).text == BLOCKING_LOCKIN_OFF
+        assert blocking_status(input(.Off, true, true, view_of(all, every, true))).text == blocking_apps_only(.Off)
+
+        // One reason at a time, the nearest first: Tracking, this computer, Lock-in, the list, and only then the titles.
+        let nothing: Vec<BlockRule> = []
+        let worst = BlockingInput { tracking: false, available: false, lockin: false, titles: .Off, rules: nothing.clone() }
+        assert blocking_status(worst).why == .Some(.TrackerOff)
+        let no_window = BlockingInput { tracking: true, available: false, lockin: false, titles: .Off, rules: nothing.clone() }
+        assert blocking_status(no_window).why == .Some(.Unavailable)
+        assert blocking_status(input(.Off, false, false, nothing.clone())).why == .Some(.LockinOff)
+        assert blocking_status(input(.Off, true, false, nothing.clone())).why == .Some(.Empty)
+        assert blocking_status(input(.Off, true, false, view_of(all, every, false))).why == .Some(.AllOff)
+        assert blocking_status(input(.Off, true, false, view_of(all, every, true))).why == .Some(.Titles)
+        // The allowlist does not count as something to block, and neither does a subject's keyword rule.
+        let allowed: Vec<BlockRule> = []
+        for r in block_rules(all) {
+            if r.kind == .Allow { allowed.push(r) }
+        }
+        assert blocking_status(input(.On, true, false, allowed)).why == .Some(.Empty)
+        assert blocking_status(input(.On, true, false, [BlockRule { kind: .Map, match_on: .Title, enabled: true }])).why == .Some(.Empty)
+
+        // Titles that cannot be read: sites are never blocked, apps still are.
+        let unread: [rules.Titles; 2] = [.Off, .Lost]
+        for titles in unread {
+            let both = blocking_status(input(titles, true, false, view_of(all, every, true)))
+            assert both.works && both.why == .Some(.Titles) && both.text == blocking_apps_only(titles) && both.to_titles && both.cue
+            let only = blocking_status(input(titles, true, false, view_of(all, sites, true)))
+            assert !only.works && only.why == .Some(.Titles) && only.text == blocking_no_titles(titles) && only.to_titles && only.cue
+            let named = blocking_status(input(titles, true, false, view_of(all, apps, true)))
+            assert named.works && named.why == .Some(.Titles) && named.text == blocking_apps_fine(titles) && named.to_titles && !named.cue
+            // A rule on titles that is turned off waits for nothing.
+            let quiet: Vec<BlockRule> = []
+            for r in block_rules(all) {
+                let off = r.kind == .Block && r.match_on == .Title
+                quiet.push(BlockRule { kind: r.kind, match_on: r.match_on, enabled: !off })
+            }
+            assert !blocking_status(input(titles, true, false, quiet)).cue
+            // With Lock-in off as well, rules on titles do not pause focus either, and the composer keeps quiet.
+            let open = blocking_status(input(titles, false, false, view_of(all, every, true)))
+            assert !open.works && open.why == .Some(.LockinOff) && open.text == lockin_off_apps_only(titles) && open.to_titles && !open.cue
+            let bare = blocking_status(input(titles, false, false, view_of(all, sites, true)))
+            assert bare.why == .Some(.LockinOff) && bare.text == lockin_off_no_titles(titles) && bare.to_titles && !bare.cue
+            assert lockin_off_apps_only(titles).contains("Only apps pause focus")
+            assert lockin_off_no_titles(titles).contains("do not pause focus")
+            assert blocking_status(input(titles, false, false, view_of(all, apps, true))).text == BLOCKING_LOCKIN_OFF
+            let end: str = if titles == .Lost { "macOS no longer allows." } else { "macOS has not allowed yet." }
+            assert both.text.ends_with(end) && only.text.ends_with(end) && named.text.ends_with(end)
+        }
+        // What the status says is what the classifier does: with no title to read, a seed that names a site is not a distraction and one that names an app is.
+        assert sorted_class("Google Chrome", "cats - YouTube", seeded(seeds)) == .Distract
+        assert sorted_class("Google Chrome", "", seeded(seeds)) == .Neutral
+        assert sorted_class("Discord", "", seeded(seeds)) == .Distract
+        let has_app = false
+        let has_site = false
+        for r in all {
+            if r.kind == .Block && r.match_on == .App { has_app = true }
+            if r.kind == .Block && r.match_on == .Title { has_site = true }
+        }
+        assert has_app && has_site
+    }
+}
+
+// ---- the composer's line ----
+
+priv fn state(titles: rules.Titles, settings: Map<str, str>, on: bool, available: bool) -> BlockingState {
+    blocking_of(rules.Tracker { on, available, titles }, settings)
+}
+
+priv fn lockin(value: str) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    m.insert(rules.settings.LOCKIN_KEY.clone(), value.clone())
+    m
+}
+
+priv fn sites_rules() -> Vec<BlockRule> {
+    [BlockRule { kind: .Block, match_on: .Title, enabled: true }, BlockRule { kind: .Block, match_on: .App, enabled: true }]
+}
+
+priv fn cue(titles: rules.Titles, move list: Vec<BlockRule>, settings: Map<str, str>, on: bool) -> Option<Blocking> {
+    let s = state(titles, settings, on, true)
+    .Some(blocking_status(BlockingInput { tracking: s.tracking, available: s.available, lockin: s.lockin, titles: s.titles, rules: list }))
+}
+
+test "the composer's line shows on a Mac without titles alone, and never where blocking was switched off" {
+    let plain: Map<str, str> = Map.new()
+    assert state(.Off, plain.clone(), true, true) == BlockingState { tracking: true, available: true, lockin: true, titles: .Off }
+    assert !state(.Off, lockin("0"), true, true).lockin
+    assert state(.Off, lockin("1"), true, true).lockin
+    assert !cue_may_apply(state(.On, plain.clone(), true, true))
+    assert cue_may_apply(state(.Off, plain.clone(), true, true))
+    assert cue_may_apply(state(.Lost, plain.clone(), true, true))
+    assert !cue_may_apply(state(.Off, lockin("0"), true, true))
+    assert !cue_may_apply(state(.Off, plain.clone(), false, true))
+    assert !cue_may_apply(state(.Off, plain.clone(), true, false))
+    assert cue_shown(cue(.Off, sites_rules(), plain.clone(), true), false, false)
+    assert cue_shown(cue(.Lost, sites_rules(), plain.clone(), true), false, false)
+    assert !cue_shown(cue(.On, sites_rules(), plain.clone(), true), false, false)
+    assert !cue_shown(cue(.Off, sites_rules(), lockin("0"), true), false, false)
+    assert !cue_shown(cue(.Off, sites_rules(), plain.clone(), false), false, false)
+    assert !cue_shown(cue(.Off, [BlockRule { kind: .Block, match_on: .App, enabled: true }], plain.clone(), true), false, false)
+    let nothing: Vec<BlockRule> = []
+    assert !cue_shown(cue(.Off, nothing, plain.clone(), true), false, false)
+    assert !cue_shown(.None, false, false)
+    assert !cue_shown(cue(.Off, sites_rules(), plain.clone(), true), true, false)
+    assert !cue_shown(cue(.Off, sites_rules(), plain.clone(), true), false, true)
+    assert cue_said(.Off) == "Sites cannot be blocked yet. Rules has the way."
+    assert cue_said(.Lost) == "" && cue_said(.On) == ""
+    assert cue_text(.Off) != cue_text(.Lost)
+}
+
+// Plain printable characters, and no shortened "not".
+priv fn plain_copy(text: str) -> bool {
+    let b: [u8] = text
+    for c in b {
+        if c < 32 || c > 126 { return false }
+    }
+    b.len() > 0 && b.len() <= 100 && !text.contains("n't") && !text.contains("--")
+}
+
+test "blocking's words are plain and short" {
+    let copy: Vec<str> = [BLOCKING_WORKS, BLOCKING_PICKED, BLOCKING_LOCKIN_OFF_PICKED, BLOCKING_LOCKIN_OFF_NO_RULE, BLOCKING_TRACKER_OFF, BLOCKING_UNAVAILABLE, BLOCKING_LOCKIN_OFF, BLOCKING_EMPTY, BLOCKING_ALL_OFF, CUE_FIX, CUE_HIDE, STATUS_FIX]
+    let unread: [rules.Titles; 2] = [.Off, .Lost]
+    for t in unread {
+        for s in [blocking_apps_fine(t), blocking_apps_only(t), blocking_no_titles(t), lockin_off_apps_only(t), lockin_off_no_titles(t), cue_text(t), cue_said(.Off)] {
+            copy.push(s.clone())
+        }
+        assert cue_text(t).len() <= 30
+    }
+    for i in 0..copy.len() { assert plain_copy(copy[i]) }
+}

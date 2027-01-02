@@ -1,0 +1,87 @@
+/// The link lock in the running app: the hotkey that unlocks it, and a lock that ends with its session. No browser answers here, and none is needed for that.
+namespace app
+
+priv const ADDRESS: str = "https://example.com/notes"
+priv const UNLOCK: str = "Ctrl+Alt+Shift+U"
+
+/// Gives the desktop's side a driver that no browser has reached yet, and its table the unlock hotkey as held. The system is not asked, so it does not matter
+/// whether this one would give it.
+priv fn with_lock(mut d: Outside, dir: str) needs { std.sys.Fs, std.sys.Stdio, link.Sys } {
+    d.driver = .Some(link.start(dir))
+    for r in mut d.hotkeys.rows {
+        if r.action is .Link {
+            r.keys = UNLOCK
+            r.held = rules.desktop.parse_keys(UNLOCK)
+        }
+    }
+    d.hotkeys.link = true
+}
+
+/// What became of the unlock hotkey: held, refused by this system when it was asked for, or let go.
+priv fn unlock_key(d: Outside) -> str {
+    for r in d.hotkeys.rows { if r.action is .Link { return if r.held is .Some(_) { "held" } else if r.problem is .Some(_) { "refused" } else { "let go" } } }
+    "no row"
+}
+
+test "link: a lock that follows one still up asks for the hotkey that unlocks it again" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("lock")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let d = Outside.new()
+        with_lock(mut d, temp.path())
+        let news: Vec<News> = []
+        d.begin_link(mut s, "s1", ADDRESS, false, UNLOCK, mut news)
+        std.test.assert_eq("held all along", unlock_key(d), "held")
+        // The first session ended unseen, and the lock has not looked since.
+        d.begin_link(mut s, "s2", ADDRESS, false, UNLOCK, mut news)
+        std.test.assert_eq("locked", d.locked(), true)
+        std.test.assert_eq("asked for again", unlock_key(d) != "let go", true)
+        d.end_link()
+    }
+}
+
+/// Locks the session that is open, as Start with a link does once a browser answers.
+priv fn lock_open(mut w: Work, mut s: State, dir: str) needs { std.sys.Host, desk.Sys, link.Sys } {
+    let id = if s.read is .Some(g) && g.open_session is .Some(open) { open.id.clone() } else { "" }
+    let held = std.mem.take(mut w.outside)
+    if move held is .Some(d) {
+        with_lock(mut d, dir)
+        d.begin_link(mut s, id, ADDRESS, false, UNLOCK, mut w.news)
+        w.outside = .Some(move d)
+    }
+    let _ = w.take_news()
+}
+
+/// The lock as the app and its screens have it.
+priv fn lock_line(w: Work, s: State) -> str {
+    if w.outside is .Some(d) { "${if d.locked() { "locked" } else { "free" }}, ${if s.link.phase is .Off { "off" } else { "on" }}, ${unlock_key(d)}" } else { "no desktop" }
+}
+
+test "link: Stop ends the lock in the same turn, from the page and from the tray alike" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("lock")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        let id = subject_of(mut w, mut s, "Economics")
+        // Toggle is what the tray, the hotkey and the widget ask for.
+        for stop in [Ask.Stop, Ask.Toggle] {
+            let _ = asked(mut w, mut s, .Start { subject_id: id.clone(), link: .None, whole: false })
+            lock_open(mut w, mut s, temp.path())
+            std.test.assert_eq("locked", lock_line(w, s), "locked, on, held")
+            later(mut s, 5_000)
+            std.test.assert_eq("stopped", asked(mut w, mut s, stop.clone()) is .Good(.Stopped(_)), true)
+            std.test.assert_eq("free at once", lock_line(w, s), "free, off, let go")
+            let told = news_of(mut w)
+            std.test.assert_eq("told", told.contains("desktop") && told.contains("changed"), true)
+        }
+        // A Stop that fails ends nothing.
+        lock_open(mut w, mut s, temp.path())
+        std.test.assert_eq("nothing to stop", asked(mut w, mut s, .Stop) is .Bad(_), true)
+        std.test.assert_eq("still locked", lock_line(w, s), "locked, on, held")
+        let held = std.mem.take(mut w.outside)
+        if move held is .Some(d) { d.end_link() }
+        w.close(s)
+    }
+}

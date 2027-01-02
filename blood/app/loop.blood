@@ -1,0 +1,375 @@
+/// The windows that are up, what the loop waits on, and the loop itself.
+namespace app
+
+priv fn widget_room(i: ui.WindowInfo) -> Msg { Msg.Room(.Widget, Room { w: i.w, h: i.h, scale: i.scale, focused: i.focused }) }
+
+priv fn garden_room(i: ui.WindowInfo) -> Msg { Msg.Room(.Garden, Room { w: i.w, h: i.h, scale: i.scale, focused: i.focused }) }
+
+/// Ten frames a second at most in the widget, and none at rest.
+const WIDGET_MS: i64 = 100
+/// With two windows open the window system is asked for news sixty times a second, however little there is. At rest the loop leaves this much between, short enough
+/// that nobody feels it: the widget stays on the desktop all day.
+priv const PAUSE_MS: u64 = 34
+
+/// The windows that are up and the timers that run, from the state alone.
+pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    // With motion paused nothing in a window fades, slides or eases either.
+    let motion: ui.MotionPref = if s.held_still() { .Instant } else { .Full }
+    sh.window_with(.Garden, "Tilth", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: s.stand.garden_size
+            initial_origin: s.stand.garden_at
+            min: .Some(ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H })
+            close: .Ask
+            visible: s.shown
+        }
+        motion, capacity: 4096
+    })
+    sh.on_close(.Closed(.Garden))
+    sh.on_change(garden_room)
+    if s.widget_on {
+        sh.window_with(.Widget, "Tilth widget", ui.app.WindowSpec {
+            kind: .FloatingPanel { size: ui.Size { w: WIDGET_W, h: WIDGET_H }, origin: s.stand.widget_at, focus: .NoKey, close: .Ask }
+            motion
+        })
+        sh.on_close(.Closed(.Widget))
+        sh.on_change(widget_room)
+    }
+    if s.overlay_on {
+        sh.window_with(.Overlay, "Tilth lock-in", ui.app.WindowSpec {
+            kind: .OverlayHud { size: s.stand.overlay_size, origin: s.stand.overlay_at, level: .Status, close: .Hide }
+            motion
+        })
+        sh.on_close(.Closed(.Overlay))
+    }
+    if s.ticking() { sh.every("frame", std.time.millis(FRAME_MS), .Frame) }
+    if s.widget_on && s.widget.moves { sh.every("widget", std.time.millis(WIDGET_MS), .Due(.System)) }
+    // The sky follows the clock while nothing else moves, too.
+    if s.in_sight() && s.held_still() { sh.every("sky", std.time.millis(SKY_MS), .Frame) }
+    if s.wait.look { sh.every("look", std.time.millis(app.clock.paced(s.launch.step, 5000)), .Due(.Look)) }
+    if s.wait.tick { sh.every("tick", std.time.millis(app.clock.paced(s.launch.step, 60000)), .Due(.Tick)) }
+    if s.wait.poll { sh.every("poll", std.time.millis(50), .Due(.System)) }
+    // With no frames to carry it, a running session's timer still goes on.
+    if s.read is .Some(g) && g.open_session.is_some() && (s.in_sight() || s.widget_on) && !s.ticking() { sh.every("second", std.time.millis(1000), .Due(.System)) }
+    if s.wait.system_fd >= 0 { sh.fd(s.wait.system_fd, .Due(.System)) }
+    if s.wait.stop_fd >= 0 { sh.fd(s.wait.stop_fd, .Due(.Quit)) }
+    // Cmd+Q, the Dock's Quit and the end of a session end Tilth as the tray's Quit does.
+    sh.on_quit(.Due(.Quit))
+    if s.wait.browser_ms > 0 { sh.every("browser", std.time.millis(s.wait.browser_ms), .Due(.Browser)) }
+}
+
+/// Looks at the garden's window after a turn, so a focused control scrolled out of its card comes into sight.
+priv fn follow(mut r: ui.app.Runner<Win, Msg>, mut s: State) {
+    let .Some(ix) = r.find_slot(Win.Garden) else { return }
+    let leased = r.take_slot(ix)
+    if move leased is .Some(lw) {
+        defer r.restore_slot(ix, move lw)
+        if s.listen(mut lw.session.scene) { lw.session.invalidate() }
+        if s.follow_focus(mut lw.session.scene, s.now_ns) { lw.session.invalidate() }
+        if app.composer.follow(mut s, lw.session.scene) { lw.session.invalidate() }
+        if app.settings.watch(mut s, mut lw.session.scene, s.now_ns) { lw.session.invalidate() }
+        if app.stats.follow(mut s, mut lw.session.scene, s.now_ns) { lw.session.invalidate() }
+        if app.rulebook.look(mut s, mut lw.session.scene, s.now_ns) { lw.session.invalidate() }
+    }
+}
+
+/// Looks at the overlay's window after a turn, for the ring of the button the keyboard stands on.
+priv fn follow_overlay(mut r: ui.app.Runner<Win, Msg>, mut s: State) {
+    let .Some(ix) = r.find_slot(Win.Overlay) else { return }
+    let leased = r.take_slot(ix)
+    if move leased is .Some(lw) {
+        defer r.restore_slot(ix, move lw)
+        if app.overlay.ring_look(mut s, lw.session.scene) { lw.session.invalidate() }
+    }
+}
+
+/// What the command line asks for: --sample shows a made-up garden and opens no other (--sample=session and the like show it at a moment of
+/// its own: `app.sample.World.at_moment`), --gallery shows the kit, --still pauses motion,
+/// --widget and --overlay put those windows up (--overlay=800x600 at that size), and --open=stats and the like open a card. --data=<folder> keeps everything in that folder. For tests,
+/// --do=<file> carries out the asks in it (script.blood), and --clock-step=<n> lets n minutes go by in every second.
+/// The garden's own are in app/garden_flags.blood (--points=600, --hour=22), and --shot is in app/shot.blood.
+pub fn State.with_flag(mut s: State, flag: str) {
+    let _ = s.garden.flag(flag)
+    if (try flag.strip_prefix("--sample=")).ok() is .Some(moment) {
+        s.sample_on = true
+        s.sample_moment = moment.clone()
+    }
+    if (try flag.strip_prefix("--open=")).ok() is .Some(card) {
+        s.open_first = match card {
+            "inbox" => .Inbox
+            "stats" => .Stats
+            "collection" => .Collection
+            "rules" => .Rules
+            "settings" => .Settings
+            "subject" => .Subject("sub-1")
+            _ => .None
+        }
+    }
+    if (try flag.strip_prefix("--data=")).ok() is .Some(dir) { s.launch.data = dir.clone() }
+    if (try flag.strip_prefix("--do=")).ok() is .Some(file) { s.launch.script = file.clone() }
+    if (try flag.strip_prefix("--clock-step=")).ok() is .Some(n) { s.launch.step = (try std.num.parse_f64(n)).ok() ?? 0.0 }
+    if (try flag.strip_prefix("--overlay=")).ok() is .Some(size) {
+        s.overlay_on = true
+        app.overlay.cover_text(mut s, size)
+    }
+    match flag {
+        word if word == desk.login.HIDDEN_ARG => { s.stand.start_hidden = true }
+        "--gallery" => { s.gallery_on = true }
+        "--sample" => { s.sample_on = true }
+        "--still" => { s.still = true }
+        "--widget" => { s.widget_on = true }
+        "--overlay" => { s.overlay_on = true }
+        _ => {}
+    }
+}
+
+/// Hands a message from the loop to the app. The garden's window takes it, so a screen can move the focus; a window that is not there
+/// yet, or no longer, gives no focus to move, and the message still counts.
+priv fn hand_on(mut r: ui.app.Runner<Win, Msg>, mut s: State, move m: Msg) needs { ui.WindowHost } {
+    if r.is_open(.Garden) {
+        let _ = r.send(mut s, .Garden, move m, on)
+    } else {
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, move m, mut cmds)
+    }
+    r.invalidate_all()
+}
+
+/// Does everything the screens have asked for, hands back the answers and tells the news, until nothing is left to do. An answer may make
+/// a screen ask for more; after a few rounds the rest waits for the next turn, so the window never stands still. False when some is left.
+priv fn settle(mut r: ui.app.Runner<Win, Msg>, mut w: Work, mut s: State, mut script: app.script.Script, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, desk.Sys, link.Sys, ui.WindowHost } {
+    w.pass(mut s)
+    while move (app.slow.take(done)) is .Some(d) { w.finish(mut s, move d) }
+    for _ in 0..8 {
+        for a in move s.take_asks() { w.carry(mut s, move a) }
+        while move (w.next_job(s)) is .Some(j) { let _ = app.slow.give(jobs, move j) }
+        w.around(mut s)
+        for a in move w.take_replies() {
+            if a.who is .Shell { script.hear(a.tag, a.answer) } else { hand_on(mut r, mut s, .Answered { who: a.who, tag: a.tag.clone(), answer: a.answer.clone() }) }
+        }
+        for n in move w.take_news() {
+            script.hear_news(n)
+            hand_on(mut r, mut s, .News(move n))
+        }
+        script.step(mut s)
+        s.wait.poll = w.busy() || script.goes_on()
+        if s.out.is_empty() { return true }
+    }
+    false
+}
+
+/// Reads the clocks, and the local time zone again when its stretch runs out. The zone is also read once a minute, because the user may have gone to another.
+priv fn tell_time(mut s: State, mut c: app.clock.Clock) needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall().ns / 1000000
+    let mono = (std.sys.Clock.now() / 1000000).to_i64()
+    let now = c.at(wall, mono)
+    s.wall_ms = now.ms
+    s.mono_ms = now.mono_ms
+    if s.wall_ms >= s.zone_to || c.zone_due(mono) {
+        s.zone_to = s.wall_ms + 300 * 86400000
+        s.zone = try { base.zone.Zone.local(s.wall_ms - 800 * 86400000, s.zone_to + 86400000)? } catch { _ => base.zone.Zone.utc() }
+    }
+}
+
+/// The font the garden's glyphs are cut from. Without it the garden stays black and the shell works on, and the log says why.
+pub fn garden_font() -> Option<scene.font.Font> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let .Some(dir) = app.theme.font_dir() else {
+        std.sys.Stdio.eprintln("tilth: its fonts were not found beside the program, so the garden cannot be drawn")
+        return .None
+    }
+    let file = std.path.join_in(std.path.host_flavor(), dir, GARDEN_FONT)
+    try {
+        let bytes = std.sys.Fs.read(file)?
+        .Some(scene.font.Font.parse(bytes)?)
+    } catch { _ => {
+        std.sys.Stdio.eprintln("tilth: $GARDEN_FONT could not be read, so the garden cannot be drawn")
+        .None
+    } }
+}
+
+/// The folder everything is kept in, made if it is not there. None where the system names no place for it.
+priv fn folder(s: State) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.Sys } {
+    let named: Option<str> = if s.launch.data.is_empty() { desk.folders.data() } else { .Some(s.launch.data.clone()) }
+    let dir = named?
+    try { std.sys.Fs.create_dir(dir)? } catch { e => {
+        // One that is there already is the usual case; one that cannot be made is told by the garden, which will not open in it.
+        if (try std.sys.Fs.list(dir)).err() is .Some(_) { std.sys.Stdio.eprintln("tilth: the folder for the garden could not be made: ${e.kind.message()}") }
+    } }
+    .Some(dir)
+}
+
+/// Whether this copy may go on. Only one runs on a folder at a time: a second one has the first show its window, and ends. One that the login started leaves the
+/// window as it is.
+priv fn only_copy(dir: str, hidden: bool) -> bool needs { std.sys.Stdio, desk.Sys } {
+    match desk.only_copy(dir) {
+        .Only => true
+        .Second => {
+            if !hidden { let _ = desk.ask_first(dir) }
+            std.sys.Stdio.eprintln("tilth: Tilth is already running.")
+            false
+        }
+        .Unknown => {
+            std.sys.Stdio.eprintln("tilth: the garden could not be locked, so a second copy is not kept out")
+            true
+        }
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, desk.Sys, link.Sys, ui.WindowHost } {
+    // A browser starts Tilth as the host of its extension. That copy only passes messages on: it has no garden, no lock and no window.
+    let args: Vec<str> = []
+    while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a.clone()) }
+    if link.host.asked(args) { return link.host.run() }
+    if app.shot.asked() is .Some(code) { return code }
+    let s = State.new()
+    for flag in args { s.with_flag(flag) }
+    let dir: str = ""
+    if !s.sample_on {
+        let .Some(named) = folder(s) else {
+            std.sys.Stdio.eprintln("tilth: this computer names no folder for an app's data, so there is no place for the garden")
+            return 1u8
+        }
+        dir = named
+        if !only_copy(dir, s.stand.start_hidden) { return 0u8 }
+    }
+    // Told to end by the system, Tilth ends as it does by Quit: the last tick is saved. Windows has no such signals: there desk.next says so.
+    let signals = (try std.sys.Signals.open([.Int, .Term, .Hup])).ok()
+    if signals is .Some(watcher) && std.sys.Signals.poll_fd(watcher) is .Some(fd) { s.wait.stop_fd = fd.raw_fd() }
+    let jobs = app.slow.jobs()
+    let done = app.slow.results()
+    scope {
+        // The environment cannot be read from a thread, so each has it as it was at the start.
+        let env = std.sys.Env.snapshot()
+        let one = fork { provide { std.sys.Env.Fixed(env.clone()) } { app.slow.hand(jobs, done) } }
+        let two = fork { provide { std.sys.Env.Fixed(env.clone()) } { app.slow.hand(jobs, done) } }
+        show(mut s, dir, jobs, done, signals)
+        app.slow.stop(jobs)
+        one.join_ok()
+        two.join_ok()
+    }
+    app.slow.clear(move jobs, move done)
+    if move signals is .Some(watcher) { let _ = try std.sys.Signals.close(move watcher) }
+    0u8
+}
+
+/// Whether the system has told Tilth to end since the last time it was asked.
+pub fn told_to_go(signals: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals } {
+    let .Some(watcher) = signals else { return false }
+    (try std.sys.Signals.try_recv(watcher)) is .Ok(.Some(_))
+}
+
+/// What the system makes of a run of text that Tilth's own monospace face lacks.
+priv fn ink_for(run: str) -> Option<scene.ink.Ink> needs { desk.Sys } {
+    let .Some(d) = desk.words.draw(run) else { return .None }
+    .Some(scene.ink.Ink.of(d.mask, d.w, d.h, desk.words.EM, d.x, d.baseline, d.width))
+}
+
+/// Has the system draw the names on the tree and in the charts that Tilth's own face has no letters for. Each run is asked for once.
+priv fn fill_in(mut s: State) needs { desk.Sys } {
+    for run in move s.garden.lacks() { s.garden.drawn(run, move ink_for(run)) }
+    let inks: Vec<(str, Option<scene.ink.Ink>)> = []
+    for run in move app.stats.lacks(s) {
+        let ink = ink_for(run)
+        inks.push((move run, move ink))
+    }
+    if inks.len() > 0 { app.stats.drawn(mut s, move inks) }
+}
+
+/// The window, from its first frame until it is over.
+priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>, signals: Option<std.sys.SignalWatcher>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, desk.Sys, link.Sys, ui.WindowHost } {
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    let fonts = match app.theme.font_dir() {
+        .Some(dir) => app.theme.font_set(dir)
+        .None => {
+            std.sys.Stdio.eprintln("Tilth: its typefaces were not found. Set TILTH_FONTS to the folder that holds them.")
+            app.theme.font_names()
+        }
+    }
+    app.faces.add(mut fonts)
+    r.set_fonts(move fonts)
+    if app.theme.font_dir() is .Some(dir) { s.stats.fonts = app.stats.fonts_from(dir) }
+    let small = WidgetView.new()
+    if garden_font() is .Some(f) {
+        small.set_font(f.clone())
+        s.garden.set_font(move f)
+    }
+    s.garden.resize(WINDOW_W, WINDOW_H, 1.0, app.theme.COMPOSER_PX)
+    let clock = app.clock.start(s.launch.step, std.sys.Clock.wall().ns / 1000000, (std.sys.Clock.now() / 1000000).to_i64())
+    tell_time(mut s, mut clock)
+    let script = app.script.Script.read(s.launch.script)
+    let w = Work.open(mut s, dir)
+    w.go_out(mut s, dir)
+    // The picture takes the garden before the window is first drawn, so the shell waits for its opening from the first frame and never
+    // shows for a moment before it.
+    show_garden(mut s)
+    fill_in(mut s)
+    if !(s.open_first is .None) { s.ask_open = true }
+    loop {
+        r.set_idle_wait_ms(w.wait_ms(s))
+        if !r.next(mut s, windows, draw, on) { break }
+        s.now_ns = r.now_ns()
+        tell_time(mut s, mut clock)
+        let settled = settle(mut r, mut w, mut s, mut script, jobs, done)
+        if !settled { r.wake_now() }
+        w.see_windows(mut s, mut r)
+        // The signal wakes the loop by itself. It is asked for here as well, so that one the window missed on its way still ends Tilth.
+        if told_to_go(signals) { s.quit = true }
+        if s.quit { break }
+        // A new appearance of the overlay: its own window takes the message, so the keyboard starts on the way back to work.
+        if s.overlay.focus_owed && r.is_open(.Overlay) {
+            let _ = r.send(mut s, .Overlay, .OverlayPage(.Shown), on)
+            r.invalidate_all()
+        }
+        if s.ask_open && r.is_open(.Garden) {
+            s.ask_open = false
+            let card = std.mem.replace(mut s.open_first, .None)
+            hand_on(mut r, mut s, .Open(move card))
+        }
+        follow(mut r, mut s)
+        follow_overlay(mut r, mut s)
+        fill_in(mut s)
+        if s.paint {
+            s.paint = false
+            s.garden.paint_shared()
+            let id = s.image
+            let w = s.garden.width().to_u64()
+            let h = s.garden.height().to_u64()
+            let _ = r.with_window(.Garden, { mut win => { id = win.replace_image(id, s.garden.pixels(), w, h) } })
+            s.image = id
+            r.invalidate(.Garden)
+        }
+        if small.turn(mut s, r.is_open(.Widget)) {
+            let id = s.widget.image
+            let _ = r.with_window(.Widget, { mut win => { id = win.replace_image(id, small.pixels(), small.width(), small.height()) } })
+            app.widget.picture(mut s, id)
+            r.invalidate(.Widget)
+        }
+        if app.stats.unmeasured(s) && r.is_open(.Garden) {
+            let _ = r.with_window(.Garden, { mut win => { app.stats.measure(mut s, win) } })
+            r.invalidate(.Garden)
+        }
+        if app.stats.owes(s) {
+            let shown = false
+            let _ = r.with_window(.Garden, { mut win => { shown = app.stats.upload(mut s, mut win) } })
+            if shown { r.invalidate(.Garden) }
+        }
+        if settled && r.open_count() > 1 && w.wait_ms(s) > PAUSE_MS && s.at_rest() { std.sys.Clock.sleep(std.time.millis(PAUSE_MS.to_i64())) }
+        s.wait.stirred = false
+    }
+    tell_time(mut s, mut clock)
+    // An import on its way is let finish, so the garden it has is never cut off halfway.
+    while w.garden_away() {
+        let .Some(d) = app.slow.wait(done) else { break }
+        w.finish(mut s, move d)
+    }
+    w.leave()
+    w.close(s)
+    // The garden is saved, and a file dialog that is still open goes before the window behind it does.
+    desk.dialog_drop()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, desk.Sys, link.Sys } { run() }
+}

@@ -1,0 +1,374 @@
+/// The Stats panel's later views, laid out as the earlier ones are in `app.stats_page`: Blocked, Rhythm, Distraction, Garden and Records.
+namespace app.stats_views
+
+/// Sessions drawn in the Distraction view, the latest ones; the CSV has them all.
+const SESSIONS_SHOWN: u64 = 30
+/// Idle and distracted time, as the composer's bar colours them.
+const DISTRACTED: str = "#e39a63"
+
+priv fn counts_of(list: [i64]) -> Vec<Option<f64>> {
+    let out: Vec<Option<f64>> = []
+    for n in list { out.push(.Some(n.to_f64())) }
+    out
+}
+
+pub fn blocked(mut b: app.stats_page.Builder, fonts: app.stats_page.Fonts, data: rules.StatsData, query: rules.stats.Query, range: rules.stats.Range, zone: base.zone.Zone) {
+    let v = rules.stats.blocked(data, query, range, zone)
+    if v.empty {
+        b.empty(scene.charts.EMPTY)
+        return
+    }
+    let answered = v.reclaimed_s > 0.0 || v.given_away_s > 0.0
+    let names: Vec<str> = []
+    for r in v.top() { names.push(scene.charts.isolate(r.label)) }
+    b.facts([app.stats_page.Fact { label: "Blocked attempts", value: "${v.attempts}" }, app.stats_page.Fact { label: "Most blocked", value: std.text.join(names, ", ") }], fonts)
+    let points: Vec<scene.charts.Point> = []
+    let back: Vec<i64> = []
+    let allow: Vec<i64> = []
+    let ignored: Vec<i64> = []
+    let table: Vec<str> = []
+    let head: [str; 5] = ["App or site", "Attempts", "Back to work", "Allow 5 min", "No answer"]
+    for r in v.by_rule {
+        points.push(scene.charts.Point { label: r.label.clone() })
+        back.push(r.back)
+        allow.push(r.allow5)
+        ignored.push(r.ignored)
+        table.push(app.stats_page.sentence(head, [r.label.clone(), "${r.attempts}", "${r.back}", "${r.allow5}", "${r.ignored}"]))
+    }
+    b.figure(app.stats_page.Figure {
+        id: "rules"
+        title: "Attempts by app or site"
+        chart: .Some(scene.charts.stacked_bar_chart(scene.charts.StackedSpec {
+            cols: b.cols
+            unit: .Count
+            points
+            series: [
+                scene.charts.Series { name: "Back to work", color: .Some(scene.charts.ACCENT), values: counts_of(back) },
+                scene.charts.Series { name: "Allow 5 min", color: .Some(DISTRACTED), values: counts_of(allow) },
+                scene.charts.Series { name: "No answer", color: .Some(scene.charts.INK3), values: counts_of(ignored) },
+            ]
+        }))
+        table
+        what: "Attempts by app or site"
+        csv_name: rules.stats.csv_name(.BlockedByRule, range)
+        csv: rules.stats.blocked_rules_csv(v)
+    })
+    let daily = v.unit == .Day
+    let spans: Vec<scene.charts.Span> = []
+    for d in v.by_day { spans.push(scene.charts.Span { from: d.from.clone(), to: d.to.clone() }) }
+    let axis = scene.charts.time_axis(spans, if daily { .Day } else { .Week })
+    let bars: Vec<scene.charts.Bar> = []
+    let days: Vec<str> = []
+    let day_head: [str; 2] = [if daily { "Day" } else { "Week" }, "Attempts"]
+    for i in 0..v.by_day.len() {
+        let d = v.by_day[i]
+        let label = rules.shell_stats.bucket_text(d.from, d.to, v.unit)
+        days.push(app.stats_page.sentence(day_head, [label.clone(), "${d.attempts}"]))
+        bars.push(scene.charts.Bar { label, value: d.attempts.to_f64(), tick: axis[i].tick.clone(), rank: axis[i].rank, major: axis[i].major.clone(), group: axis[i].group.clone() })
+    }
+    let title = if daily { "Attempts each day" } else { "Attempts each week" }
+    let fit = b.fit(false)
+    b.figure(app.stats_page.Figure {
+        id: "blocked-days"
+        title: title.clone()
+        chart: .Some(scene.charts.bar_chart(scene.charts.BarSpec { cols: b.cols, unit: .Count, bars, direction: .Columns, height: .Some(8), color: .Some(DISTRACTED), fit }))
+        table: days
+        what: title
+        csv_name: rules.stats.csv_name(.BlockedByDay, range)
+        csv: rules.stats.blocked_days_csv(v)
+    })
+    if !answered { return }
+    let after: Vec<scene.charts.Bar> = [
+        scene.charts.Bar {
+            label: "Reclaimed"
+            value: v.reclaimed_s / 60.0
+            color: .Some(scene.charts.ACCENT)
+            note: .Some("Focused time after ${rules.shell_stats.count_text(v.back, "Back to work", .Some("Back to work"))}")
+        },
+        scene.charts.Bar {
+            label: "Given away"
+            value: v.given_away_s / 60.0
+            color: .Some(DISTRACTED)
+            note: .Some("Time not focused after ${rules.shell_stats.count_text(v.allow5, "Allow 5 min", .Some("Allow 5 min"))}")
+        },
+    ]
+    let after_head: [str; 4] = ["Answer", "Presses", "Measure", "Time"]
+    b.figure(app.stats_page.Figure {
+        id: "after"
+        title: "The 5 minutes after your answer"
+        chart: .Some(scene.charts.bar_chart(scene.charts.BarSpec { cols: b.cols, unit: .Minutes, bars: after }))
+        table: [
+            app.stats_page.sentence(after_head, ["Back to work", "${v.back}", "Reclaimed", app.stats_page.time(v.reclaimed_s)]),
+            app.stats_page.sentence(after_head, ["Allow 5 min", "${v.allow5}", "Given away", app.stats_page.time(v.given_away_s)]),
+        ]
+        what: "The 5 minutes after your answer"
+        csv_name: rules.stats.csv_name(.AfterBlocked, range)
+        csv: rules.stats.after_blocked_csv(v)
+        rest: "Reclaimed is focused time after Back to work. Given away is time not focused after Allow 5 min."
+    })
+}
+
+/// A weekday by hour grid as a table: a row a weekday, with the hours that have any time.
+priv fn hours_table(grid: rules.stats.HourGrid) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in 0..grid.rows.len() {
+        let cells: Vec<str> = []
+        for h in 0..grid.rows[d].len() {
+            if grid.rows[d][h] > 0.0 { cells.push("${rules.stats.hour_text(h.to_i64())} ${app.stats_page.time(grid.rows[d][h])}") }
+        }
+        let day = if d < 7 { rules.stats.WEEKDAYS[d].clone() } else { "" }
+        out.push(if cells.len() == 0 { "$day: 0" } else { "$day: ${std.text.join(cells, ", ")}" })
+    }
+    out
+}
+
+priv fn grid_mins(grid: rules.stats.HourGrid) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = []
+    for row in grid.rows {
+        let line: Vec<f64> = []
+        for s in row { line.push(s / 60.0) }
+        out.push(move line)
+    }
+    out
+}
+
+const PLACES: [str; 3] = ["Best hour", "Second", "Third"]
+const WORST: [str; 3] = ["Worst hour", "Second", "Third"]
+
+pub fn rhythm(mut b: app.stats_page.Builder, fonts: app.stats_page.Fonts, data: rules.StatsData, query: rules.stats.Query, range: rules.stats.Range, zone: base.zone.Zone) {
+    let v = rules.stats.rhythm(data, query, range, zone)
+    if v.empty {
+        b.empty(scene.charts.EMPTY)
+        return
+    }
+    let facts: Vec<app.stats_page.Fact> = []
+    for i in 0..v.best.len() {
+        if i < 3 { facts.push(app.stats_page.Fact { label: PLACES[i], value: v.best[i].label.clone(), note: app.stats_page.time(v.best[i].focused_s) }) }
+    }
+    b.facts(move facts, fonts)
+    b.figure(app.stats_page.Figure {
+        id: "rhythm"
+        title: "Focused time by weekday and hour"
+        layout: .Hours
+        chart: .Some(scene.charts.hour_heatmap(scene.charts.HourSpec { cols: b.cols, unit: .Minutes, values: grid_mins(v.grid) }))
+        table: hours_table(v.grid)
+        what: "Focused time by weekday and hour"
+        csv_name: rules.stats.csv_name(.Rhythm, range)
+        csv: rules.stats.rhythm_csv(v)
+    })
+}
+
+pub fn distraction(mut b: app.stats_page.Builder, fonts: app.stats_page.Fonts, data: rules.StatsData, query: rules.stats.Query, range: rules.stats.Range, zone: base.zone.Zone) {
+    let v = rules.stats.distraction(data, query, range, zone)
+    if v.empty {
+        b.empty("No idle or distracted time in this range.")
+        return
+    }
+    let all = v.sessions.len()
+    let first = if all > SESSIONS_SHOWN { all - SESSIONS_SHOWN } else { 0 }
+    let shown = all - first
+    let several_years = shown > 0 && v.sessions[first].day[0..4] != v.sessions[all - 1].day[0..4]
+    let facts: Vec<app.stats_page.Fact> = [app.stats_page.Fact { label: "Idle", value: app.stats_page.time_i(v.idle_s) }, app.stats_page.Fact { label: "Distracted", value: app.stats_page.time_i(v.distracted_s) }]
+    // The weekday in short, so the three stand on one line beside the two totals.
+    for i in 0..v.worst.len() {
+        let w = v.worst[i]
+        if i < 3 {
+            facts.push(app.stats_page.Fact { label: WORST[i], value: "${rules.shell_onboard.WEEKDAYS_SHORT[(w.weekday - 1).to_u64()]} ${rules.stats.hour_text(w.hour)}", note: app.stats_page.time(w.lost_s) })
+        }
+    }
+    b.facts(move facts, fonts)
+    // A day's sessions stand between two marks on the ground line, named once by the day's number; the months run on the line below.
+    let points: Vec<scene.charts.Point> = []
+    let idle: Vec<Option<f64>> = []
+    let lost: Vec<Option<f64>> = []
+    let table: Vec<str> = []
+    let head: [str; 4] = ["Session", "Focused", "Idle", "Distracted"]
+    for i in first..all {
+        let s = v.sessions[i]
+        let name = "${rules.shell_stats.day_words(s.day)} ${zone.clock_text(s.started_at)}, ${scene.charts.isolate(s.subject)}"
+        let words = std.text.split(rules.shell_collection.day_text(s.day), " ")
+        let before: str = if i > first { v.sessions[i - 1].day.clone() } else { "" }
+        let month: str = if words.len() > 1 { words[1].clone() } else { "" }
+        let year: str = if words.len() > 2 { words[2].clone() } else { "" }
+        let major: Option<str> = if before.len() >= 7 && before[0..7] == s.day[0..7] { .None } else if several_years { .Some("$month $year") } else { .Some(month) }
+        table.push(app.stats_page.sentence(head, [name.clone(), app.stats_page.time_i(s.focused_s), app.stats_page.time_i(s.idle_s), app.stats_page.time_i(s.distracted_s)]))
+        points.push(scene.charts.Point { label: name, group: .Some(s.day.clone()), tick: if words.len() > 0 { .Some(words[0].clone()) } else { .None }, major })
+        idle.push(.Some(app.stats_page.mins(s.idle_s)))
+        lost.push(.Some(app.stats_page.mins(s.distracted_s)))
+    }
+    let note = if all > shown { "The latest $shown of $all sessions that lost time. The CSV has them all." } else { "" }
+    let fit = b.fit(note != "")
+    b.figure(app.stats_page.Figure {
+        id: "lost-sessions"
+        title: "Idle and distracted time each session"
+        note
+        chart: .Some(scene.charts.stacked_bar_chart(scene.charts.StackedSpec {
+            cols: b.cols
+            unit: .Minutes
+            direction: .Columns
+            height: .Some(10)
+            points
+            series: [
+                scene.charts.Series { name: "Distracted", color: .Some(DISTRACTED), values: lost },
+                scene.charts.Series { name: "Idle", color: .Some(scene.charts.INK2), values: idle },
+            ]
+            fit
+        }))
+        table
+        what: "Idle and distracted time each session"
+        csv_name: rules.stats.csv_name(.LostBySession, range)
+        csv: rules.stats.lost_sessions_csv(v, zone)
+    })
+    b.figure(app.stats_page.Figure {
+        id: "lost-hours"
+        title: "Lost time by weekday and hour"
+        layout: .Hours
+        chart: .Some(scene.charts.hour_heatmap(scene.charts.HourSpec { cols: b.cols, unit: .Minutes, color: .Some(DISTRACTED), values: grid_mins(v.grid) }))
+        table: hours_table(v.grid)
+        what: "Lost time by weekday and hour"
+        csv_name: rules.stats.csv_name(.LostByHour, range)
+        csv: rules.stats.lost_hours_csv(v)
+    })
+}
+
+/// The Garden view's numbers: the study tree is grown from the garden's seed and its subjects in the tree's order, as the picture grows it.
+pub fn garden_numbers(garden: rules.Garden) -> rules.stats.GardenStats {
+    let order = rules.names.tree_order(garden.sections, garden.subjects)
+    let grown: Vec<scene.tree.SubjectIn> = []
+    for i in order { grown.push(scene.tree.SubjectIn { key: garden.subjects[i].id.clone(), points: garden.subjects[i].points.to_f64(), leaf: 0.0 }) }
+    let shape = scene.tree.tree_shape(scene.tree.TreeIn { seed: garden.seed, subjects: grown, total: garden.total_points.to_f64() })
+    let limbs: Vec<rules.stats.Limb> = []
+    for l in shape.limbs { limbs.push(rules.stats.Limb { subject: l.subject.to_u64(), len: l.len }) }
+    rules.stats.garden_stats(garden, shape.height, limbs)
+}
+
+priv fn length(n: f64) -> str { scene.charts.amount(n, .Count) }
+
+pub fn garden(mut b: app.stats_page.Builder, fonts: app.stats_page.Fonts, g: rules.Garden) {
+    let v = garden_numbers(g)
+    let day = g.today.date.clone()
+    // As it reads, so "1 unit" for a height that rounds to 1.
+    let tall = length(v.tree_height)
+    let found: i64 = 0
+    let total: i64 = 0
+    for s in v.species {
+        found += s.found
+        total += s.total
+    }
+    b.note("Your garden as it stands now. The filters do not change it.")
+    b.facts([
+        app.stats_page.Fact { label: "Tree height", value: "$tall ${if tall == "1" { "unit" } else { "units" }}" },
+        app.stats_page.Fact { label: "Growth points", value: "${v.points}" },
+        app.stats_page.Fact { label: "Plants", value: "${v.plants}" },
+        app.stats_page.Fact { label: "Species found", value: "$found of $total" },
+    ], fonts)
+    let grown = false
+    let bars: Vec<scene.charts.Bar> = []
+    let table: Vec<str> = []
+    let head: [str; 3] = ["Subject", "Length in units", "Limbs"]
+    for br in v.branches {
+        if br.length > 0.0 { grown = true }
+        bars.push(scene.charts.Bar {
+            label: br.label.clone()
+            value: (br.length * 10.0).round() / 10.0
+            color: .Some(rules.shell.ui_color(br.color))
+            note: .Some(app.stats_page.count(br.limbs, "limb"))
+        })
+        table.push(app.stats_page.sentence(head, [br.label.clone(), length(br.length), "${br.limbs}"]))
+    }
+    if !grown {
+        b.empty("No branches yet. A subject's branch starts after 10 focused minutes.")
+    } else {
+        b.figure(app.stats_page.Figure {
+            id: "branches"
+            title: "Branch length by subject"
+            chart: .Some(scene.charts.bar_chart(scene.charts.BarSpec { cols: b.cols, unit: .Count, bars }))
+            table
+            what: "Branch length by subject"
+            csv_name: rules.stats.csv_name_on(.Branches, day)
+            csv: rules.stats.branches_csv(v)
+            rest: "A branch, its side branches and their twigs, laid end to end."
+        })
+    }
+    if found == 0 {
+        b.empty("No species found yet.")
+    } else {
+        let bars: Vec<scene.charts.Bar> = []
+        let table: Vec<str> = []
+        let head: [str; 3] = ["Rarity", "Found", "Species"]
+        for s in v.species {
+            let name = rules.shell_collection.rarity_title(s.rarity)
+            bars.push(scene.charts.Bar { label: name.clone(), value: s.found.to_f64(), of: .Some(s.total.to_f64()) })
+            table.push(app.stats_page.sentence(head, [name, "${s.found}", "${s.total}"]))
+        }
+        b.figure(app.stats_page.Figure {
+            id: "species"
+            title: "Species found by rarity"
+            chart: .Some(scene.charts.bar_chart(scene.charts.BarSpec { cols: b.cols, unit: .Count, bars }))
+            table
+            what: "Species found by rarity"
+            csv_name: rules.stats.csv_name_on(.Species, day)
+            csv: rules.stats.species_csv(v)
+        })
+    }
+    let animals: Vec<app.stats_page.Item> = []
+    for a in v.animals { animals.push(app.stats_page.Item { name: a.name.clone(), here: a.unlocked, note: if a.unlocked { "here" } else { "at ${a.hours}h" } }) }
+    b.figure(app.stats_page.Figure {
+        id: "animals"
+        title: "Animals"
+        items: app.stats_page.item_rows(move animals, fonts, b.width)
+        what: "Animals"
+        csv_name: rules.stats.csv_name_on(.Animals, day)
+        csv: rules.stats.animals_csv(v)
+    })
+    let decor: Vec<app.stats_page.Item> = []
+    for d in v.decor_groups { decor.push(app.stats_page.Item { name: d.name.clone(), here: d.here > 0, note: rules.shell_collection.decor_group_text(d.here, d.total, d.next_hours) }) }
+    b.figure(app.stats_page.Figure {
+        id: "decorations"
+        title: "Decorations"
+        items: app.stats_page.item_rows(move decor, fonts, b.width)
+        what: "Decorations"
+        csv_name: rules.stats.csv_name_on(.Decorations, day)
+        csv: rules.stats.decorations_csv(v)
+    })
+}
+
+pub fn records(mut b: app.stats_page.Builder, data: rules.StatsData, query: rules.stats.Query, zone: base.zone.Zone) {
+    let v = rules.stats.records(data, query, zone)
+    if v.empty {
+        b.empty("No records yet.")
+        return
+    }
+    let tiles: Vec<scene.charts.Tile> = [
+        scene.charts.Tile {
+            label: "Longest session"
+            value: if v.longest_session is .Some(s) { app.stats_page.time_i(s.focused_s) } else { "None" }
+            note: if v.longest_session is .Some(s) { .Some("${rules.shell_collection.day_text(s.day)}, ${s.subject}") } else { .None }
+        },
+        scene.charts.Tile {
+            label: "Best day"
+            value: if v.best_day is .Some(d) { app.stats_page.time_i(d.focused_s) } else { "None" }
+            note: if v.best_day is .Some(d) { .Some(rules.shell_stats.day_words(d.date)) } else { .None }
+        },
+        scene.charts.Tile {
+            label: "Best week"
+            value: if v.best_week is .Some(w) { app.stats_page.time_i(w.focused_s) } else { "None" }
+            note: if v.best_week is .Some(w) { .Some(rules.shell_stats.span_text(w.from, w.to)) } else { .None }
+        },
+        scene.charts.Tile {
+            label: "Longest streak"
+            value: if v.longest_streak is .Some(s) { app.stats_page.count(s.days, "day") } else { "None" }
+            note: if v.longest_streak is .Some(s) { .Some(rules.shell_stats.span_text(s.from, s.to)) } else { .None }
+        },
+    ]
+    b.figure(app.stats_page.Figure {
+        id: "records"
+        title: "Records"
+        note: if rules.stats.is_filtered(query) { "All time, for what is picked above. The streak counts everything." } else { "All time, whatever range is picked." }
+        chart: .Some(app.stats_page.even_tiles(b.cols, tiles))
+        table: app.stats_page.tile_table(tiles)
+        what: "Records"
+        csv_name: rules.stats.csv_name_on(.Records, data.today)
+        csv: rules.stats.records_csv(v)
+    })
+}

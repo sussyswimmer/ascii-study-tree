@@ -1,0 +1,61 @@
+/// Where the lock-in overlay and the widget go on the user's screens (2.7, 2.8). Places are in the units that `desk.screens` and `desk.front` give.
+namespace desk.place
+
+/// The widget's size and its distance from the edges, in CSS pixels.
+pub const WIDTH: f64 = 240.0
+pub const HEIGHT: f64 = 200.0
+priv const MARGIN: f64 = 16.0
+/// How much of the widget, across and down, has to be on a screen for its kept place to hold.
+priv const GRIP: f64 = 48.0
+
+priv fn holds(r: desk.Rect, x: f64, y: f64) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+
+/// The screen that the overlay goes on: the one with the middle of the window in front, else the one under the pointer, else the first one given, which is the
+/// primary one.
+priv fn screen_of(front: Option<desk.Rect>, pointer: Option<(f64, f64)>, screens: Vec<desk.Screen>) -> Option<desk.Screen> {
+    let middle = pointer
+    if front is .Some(r) { middle = .Some((r.x + r.w / 2.0, r.y + r.h / 2.0)) }
+    if middle is .Some(m) {
+        for s in screens { if holds(s.full, m.0, m.1) { return .Some(s) } }
+    }
+    if screens.len() > 0 { .Some(screens[0]) } else { .None }
+}
+
+/// What the overlay covers: the work area of that screen. On a Mac, over a window in full screen, it covers all of what that window does. None with no screens.
+pub fn cover(front: Option<desk.Rect>, pointer: Option<(f64, f64)>, screens: Vec<desk.Screen>, mac: bool) -> Option<desk.Rect> {
+    let .Some(s) = screen_of(front, pointer, screens) else { return .None }
+    let full = s.full
+    // A window as wide as the screen and down to its foot: the Dock is out of the way. In full screen it goes up past the menu bar's place too, or to the notch
+    // where there is one.
+    if mac && front is .Some(r) && r.x <= full.x && r.x + r.w >= full.x + full.w && r.y + r.h >= full.y + full.h {
+        let top = std.num.min(std.num.max(r.y, full.y), s.work.y)
+        return .Some(desk.Rect { x: full.x, y: top, w: full.w, h: full.y + full.h - top })
+    }
+    .Some(s.work)
+}
+
+/// The overlay's place now.
+pub fn cover_now(front: Option<desk.Rect>) -> Option<desk.Rect> needs { desk.Sys } {
+    cover(front, desk.pointer(), desk.screens(), std.os.target() is .MacOs)
+}
+
+/// Where the widget goes: the place it was left at if enough of it would be on a screen, else the lower right corner of the first screen given. None with no
+/// screens.
+pub fn widget(kept: Option<(i32, i32)>, screens: Vec<desk.Screen>) -> Option<(i32, i32)> {
+    if kept is .Some(k) {
+        for s in screens {
+            if overlaps(k.0.to_f64(), WIDTH * s.scale, s.full.x, s.full.w, GRIP * s.scale)
+                && overlaps(k.1.to_f64(), HEIGHT * s.scale, s.full.y, s.full.h, GRIP * s.scale) { return .Some(k) }
+        }
+    }
+    if screens.len() == 0 { return .None }
+    let s = screens[0]
+    .Some((
+        (s.work.x + s.work.w - (WIDTH + MARGIN) * s.scale).round().to_i32_sat(),
+        (s.work.y + s.work.h - (HEIGHT + MARGIN) * s.scale).round().to_i32_sat(),
+    ))
+}
+
+priv fn overlaps(at: f64, len: f64, from: f64, size: f64, grip: f64) -> bool {
+    std.num.min(at + len, from + size) - std.num.max(at, from) >= grip
+}

@@ -1,0 +1,53 @@
+/// The tracker: every 5 s it looks at the window in front and at how long nobody has touched the computer, and tells the garden only what came of it. A window's
+/// title is classed here and goes no further.
+namespace app
+
+pub struct Track {
+    sampler: desk.tracker.Sampler = desk.tracker.Sampler {}
+    /// Set once the system has been told whether to keep Tilth going.
+    awake: Option<bool> = .None
+}
+
+/// Keeps the system from slowing Tilth down while something is counted.
+pub fn Track.stay_awake(mut t: Track, on: bool) needs { desk.Sys } {
+    if t.awake == .Some(on) { return }
+    t.awake = .Some(on)
+    desk.stay_awake(on)
+}
+
+/// One look. `on_link` says whether the user is at the link a session is locked to, when one is; `overlay_up` whether the lock-in overlay stands; `titles`
+/// whether the system lets window titles be read, where it has to be asked.
+pub fn Track.look(mut t: Track, mut k: app.keeper.Keeper, on_link: Option<bool>, overlay_up: bool, mac: bool, titles: Option<bool>, now: app.keeper.Now) needs { std.sys.Fs, std.sys.Stdio, desk.Sys } {
+    if !k.is_open() {
+        t.stay_awake(false)
+        t.sampler.pause()
+        return
+    }
+    store.settings.set_titles_readable(mut k.home.garden, titles)
+    let by = try {
+        k.home.ready()?
+        if !store.settings.tracker_on(mut k.home.garden)? {
+            t.stay_awake(store.live.open_session_row(mut k.home.garden)?.is_some())
+            t.sampler.pause()
+            return
+        }
+        store.rulebook.classifier(mut k.home.garden)?
+    } catch { e => {
+        said("the rules could not be read", e)
+        return
+    } }
+    t.stay_awake(true)
+    let look = desk.tracker.look()
+    look.on_link = on_link
+    let step = t.sampler.step(look, now.ms, by, overlay_up, mac)
+    if step.said is .Some(line) { std.sys.Stdio.eprintln(line) }
+    if step.available is .Some(yes) {
+        try { k.available(yes, now)? } catch { e => said("the tracker could not start", e) }
+    }
+    if step.class is .Some(class) {
+        try { k.sample(class, now)? } catch { e => said("a sample was not counted", e) }
+    }
+}
+
+/// A line for whoever started Tilth from a terminal.
+priv fn said(what: str, e: rules.names.Refused) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("tilth: $what: ${e.message}") }

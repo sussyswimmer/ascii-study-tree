@@ -1,0 +1,181 @@
+/// What the sidebar learns from the window after each of its turns.
+namespace app.sidebar_seen
+
+priv fn rect_or_none(w: ui.Scene<app.Msg>, id: ui.Id) -> ui.Rect { w.rect_of(id) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+/// In the rail's list this much shows past the badge the keyboard is on, so a part of the next one is in sight even over a section's arrow.
+priv const RAIL_AIR: f32 = 4.0 + app.theme.HEAD_H + 10.0
+/// The same in the sidebar's lists, over the headings and rules that no key stops at: Tab passes by what is out of sight.
+priv const SIDE_AIR: f32 = 96.0
+
+/// Scrolls the open list, the sidebar's or the rail's, just far enough for `at` to be whole in it with some air. True when it moved.
+/// `given` says the app gave it the keyboard, as a menu that closes does or a field that opens, and not Tab: then what is in sight stays
+/// where it is, under the fade at the foot too.
+priv fn bring(mut w: ui.Scene<app.Msg>, at: ui.Id, open: bool, given: bool, t_ns: u64) -> bool {
+    let list = if open { app.sidebar.scroll_id() } else { app.sidebar.dots_id() }
+    if !app.kit.inside(w, at, list) { return false }
+    let .Some(f) = w.rect_of(at) else { return false }
+    let .Some(b) = w.rect_of(list) else { return false }
+    let foot: f32 = if open { app.sidebar.REVEAL_FOOT } else { 0.0 }
+    let most = if open { SIDE_AIR } else { RAIL_AIR }
+    if given && f.y >= b.y && f.y + f.h <= b.y + b.h { return false }
+    let air = if given || b.h < f.h + foot + 2.0 * most { app.sidebar.REVEAL_AIR } else { most }
+    let now = w.scroll_of(list)
+    let above = b.y + air - f.y
+    let below = f.y + f.h - (b.y + b.h - foot - air)
+    let to = if above > 0.0 { (now - above).max(0.0) } else if below > 0.0 { now + below } else { now }
+    if to == now { return false }
+    w.set_host_scroll(list, to, .Settled, t_ns)
+}
+
+/// After each turn of the garden's window: where the keyboard's focus is and where the rail's buttons and the lists' rows are drawn, which
+/// the screen cannot know while it draws; and the lists are scrolled to where they were asked to be. True when the window is to be drawn
+/// again for it.
+pub fn seen(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
+    let again = false
+    let open = s.sidebar.is_open()
+
+    s.sidebar.ptr_x = w.eph.pointer_x
+    s.sidebar.ptr_y = w.eph.pointer_y
+    let on_it = open && s.sidebar.ptr_x >= 0.0 && s.sidebar.ptr_x < app.sidebar.side_w(s.room.w) && s.sidebar.ptr_y >= 0.0 && s.sidebar.ptr_y < s.room.h
+    if on_it { s.sidebar.out_ns = 0 } else if s.sidebar.out_ns == 0 { s.sidebar.out_ns = std.num.max(t_ns, 1) }
+    // The pointer has moved on from where it rested when the sidebar came out: from here a press is the sidebar's own.
+    if s.sidebar.through is .Some(_) {
+        if s.sidebar.opened is .Some(o) {
+            if (s.sidebar.ptr_x.to_f64() - o.x).hypot(s.sidebar.ptr_y.to_f64() - o.y) > rules.shell.THROUGH_PX {
+                s.sidebar.through = .None
+                again = true
+            }
+        }
+    }
+
+    // The sidebar that slid out over the rail has been drawn: the rail's buttons under it go.
+    if open && s.sidebar.through is .Some(_) && !s.sidebar.through_drawn {
+        if w.rect_of(app.sidebar.side_id()) is .Some(_) {
+            s.sidebar.through_drawn = true
+            again = true
+        }
+    }
+    // The sidebar came to the pointer, not the pointer to it, and its lists may change under a pointer at rest: what lies under it is lit all the same.
+    if on_it && w.eph.pointer is .Hovers && !w.has_pointer_capture() {
+        let under = match w.pick(.Control, s.sidebar.ptr_x, s.sidebar.ptr_y) {
+            .Some(p) => ui.Id { bits: p.target.owner.key }
+            .None => ui.Id.none()
+        }
+        // An open menu takes every press, but what it came from is lit for as long as the pointer stays on it.
+        let from = s.sidebar.menu_from
+        if !(s.sidebar.menu is .None) && under == app.sidebar.menu_id().child("outside") && w.rect_of(from) is .Some(r) {
+            if s.sidebar.ptr_x >= r.x && s.sidebar.ptr_x < r.x + r.w && s.sidebar.ptr_y >= r.y && s.sidebar.ptr_y < r.y + r.h { under = from }
+        }
+        if w.eph.hover_to(under) { again = true }
+    }
+
+    // The focus. While the keyboard is on its way to a control that is not drawn yet, it is nowhere, and that is no leaving.
+    let at = w.focused()
+    if !s.sidebar.wish.is_none() && at == s.sidebar.wish {
+        s.sidebar.wish = ui.Id.none()
+        if s.sidebar.wish_quiet {
+            w.eph.pointer_focus = true
+            again = true
+        }
+    }
+    let keys = w.focus_visible()
+    s.sidebar.keys_seen = keys
+    // What the keyboard is sent to may be scrolled out of the lists: it is brought into sight, where it can take it.
+    if !s.sidebar.wish.is_none() && bring(mut w, s.sidebar.wish, open, s.sidebar.wish == s.focus_given, t_ns) { again = true }
+    let between = at.is_none() && !s.sidebar.wish.is_none()
+    if !between && (at != s.sidebar.focus || keys != s.sidebar.focus_keys) {
+        let was_in = s.sidebar.focus_in
+        let was_field = s.sidebar.focus_field
+        // The rail names the button the keyboard is on, so a frame is owed when the keyboard comes to it, moves on it or leaves it.
+        let named = s.sidebar.focus_keys && !s.sidebar.focus.is_none() && app.kit.inside(w, s.sidebar.focus, app.sidebar.rail_id())
+        let names = keys && !at.is_none() && app.kit.inside(w, at, app.sidebar.rail_id())
+        let inside = !at.is_none() && (app.kit.inside(w, at, app.sidebar.side_id()) || app.kit.inside(w, at, app.sidebar.menu_id()))
+        s.sidebar.focus = at
+        s.sidebar.focus_keys = keys
+        s.sidebar.focus_in = inside
+        s.sidebar.focus_field = !at.is_none() && app.kit.inside(w, at, app.sidebar.side_id()) && at == app.sidebar_lists.field_at(s)
+        s.sidebar.focus_first = open && at == app.sidebar.pin_id()
+        // A row shows its small buttons while the keyboard is in it, and Shift+Tab off the first control is the sidebar's own.
+        if open || named || names { again = true }
+        // The keyboard moved to a row that is scrolled out of its list: the list brings it into sight.
+        if keys && !at.is_none() && bring(mut w, at, open, at == s.focus_given, t_ns) { again = true }
+        // The field was left: with nothing new in it, it is put away; with something new, it waits as it is.
+        if s.sidebar.focus_field { s.sidebar.edit_away = false }
+        if was_field && !s.sidebar.focus_field && !s.sidebar.edit_busy && !(s.sidebar.edit is .None) {
+            if s.sidebar.typed.trim() == "" || s.sidebar.typed == s.sidebar.typed_first {
+                s.sidebar.edit = .None
+                s.sidebar.edit_error = ""
+            } else {
+                s.sidebar.edit_away = true
+            }
+            again = true
+        }
+        // The focus left a sidebar the keyboard opened: it goes back in.
+        if was_in && !inside && s.sidebar.by_keys && s.sidebar.menu is .None {
+            s.sidebar.by_keys = false
+            again = true
+        }
+        // Nothing holds it any more and the pointer is away: no timer can be set from here, so it shuts without its grace.
+        if again && !s.sidebar.held() && s.sidebar.intent.phase == .Open && !s.sidebar.intent.inside {
+            s.sidebar.intent = rules.shell.intent_step(s.sidebar.intent, .Close((t_ns / 1000000).to_i64()))
+            s.sidebar.opened = .None
+            s.sidebar.through = .None
+            s.sidebar.menu = .None
+            app.sidebar.slide_snap(mut s)
+        }
+    }
+
+    // The rail, while it shows: its buttons, and its list.
+    if !open {
+        let spots: Vec<app.sidebar.Spot> = []
+        if w.rect_of(app.sidebar.mark_id()) is .Some(r) { spots.push(app.sidebar.Spot { what: .Opener, rect: r }) }
+        for (name, what) in [("home", app.sidebar.Rail.Home), ("stats", app.sidebar.Rail.Stats), ("collection", app.sidebar.Rail.Collection), ("rules", app.sidebar.Rail.Rules), ("settings", app.sidebar.Rail.Settings)] {
+            if w.rect_of(app.sidebar.rail_button(name)) is .Some(r) { spots.push(app.sidebar.Spot { what: what.clone(), rect: r }) }
+        }
+        if w.rect_of(app.sidebar.rail_id().child("in").child("inbox-slot").child("inbox").child("box").child("b").child("action")) is .Some(r) { spots.push(app.sidebar.Spot { what: .Inbox, rect: r }) }
+        let dots = rect_or_none(w, app.sidebar.dots_id())
+        if s.read is .Some(g) {
+            for x in g.subjects {
+                if x.archived { continue }
+                if w.rect_of(app.sidebar.disc_id(x.id)) is .Some(r) {
+                    // A disc scrolled out of the rail's list is not there to be pressed.
+                    if r.y + r.h > dots.y && r.y < dots.y + dots.h { spots.push(app.sidebar.Spot { what: .Subject(x.id.clone()), rect: r }) }
+                }
+            }
+        }
+        let scroll = w.scroll_of(app.sidebar.dots_id())
+        // The rail's list fades at the end that runs on, which follows how far it is scrolled.
+        if scroll != s.sidebar.rail_scroll { again = true }
+        s.sidebar.rail_scroll = scroll
+        s.sidebar.dots = dots
+        s.sidebar.spots = spots
+    }
+
+    // The sidebar's lists.
+    if open {
+        if s.sidebar.scroll_to is .Some(to) {
+            if w.rect_of(app.sidebar.scroll_id()) is .Some(_) {
+                s.sidebar.scroll_to = .None
+                if w.scroll_of(app.sidebar.scroll_id()) != to {
+                    let _ = w.set_host_scroll(app.sidebar.scroll_id(), to, .Settled, t_ns)
+                    again = true
+                }
+            }
+        }
+        s.sidebar.side_scroll = w.scroll_of(app.sidebar.scroll_id())
+        s.sidebar.list = rect_or_none(w, app.sidebar.scroll_id())
+        if s.sidebar.drag is .Some(_) { s.sidebar.blocks = app.sidebar_lists.blocks(s, w) }
+    }
+
+    // A menu that hangs from its button opens where the button is.
+    if !s.sidebar.menu_hang.is_none() {
+        if w.rect_of(s.sidebar.menu_hang) is .Some(r) {
+            s.sidebar.menu_keys.x = r.x + r.w - 4.0
+            s.sidebar.menu_keys.y = r.y + r.h + 2.0
+        }
+        s.sidebar.menu_hang = ui.Id.none()
+        again = true
+    }
+    again
+}

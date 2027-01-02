@@ -1,0 +1,110 @@
+/// Jobs for the threads, done here without one.
+namespace app.slow
+
+priv fn now() -> app.keeper.Now { app.keeper.Now { ms: 1800000000000, mono_ms: 1000 } }
+
+/// The same job, with the file it saves going to this folder.
+pub fn Job.into_folder(move j: Job, dir: str) -> Job {
+    let Job { who, tag, what, keeper, now } = move j
+    let what: What = if what is .Save { name, bytes, .. } { .Save { folders: [.Some(dir.clone())], name: name.clone(), bytes: bytes.clone() } } else { what }
+    Job { who, tag, what, keeper: move keeper, now }
+}
+
+test "slow: a file's name, whichever way the slashes lean" {
+    std.test.assert_eq("unix", file_name("/a/b/garden.json"), "garden.json")
+    std.test.assert_eq("windows", file_name("C:\\a\\garden.json"), "garden.json")
+    std.test.assert_eq("bare", file_name("garden.json"), "garden.json")
+}
+
+test "slow: a picked file is read, and one that is not there says so by its name" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("slow")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("garden.json")?
+        std.sys.Fs.write(path, std.bytes.of_str("{}"))?
+        std.test.assert_eq("read", read_picked(path) == app.Answer.Good(.File { name: "garden.json", text: "{}" }), true)
+        let gone = temp.join("gone.json")?
+        std.test.assert_eq("gone", read_picked(gone) == app.Answer.Bad("gone.json: ${rules.settings_ui.IMPORT_UNREADABLE}"), true)
+    }
+}
+
+test "slow: a picked link is read through, and the file it leads to is the one that can be too big" {
+    // Blood makes no links on Windows.
+    if std.path.host_flavor() is .Windows { return }
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("slow")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let (path, link, big, to_big) = (temp.join("garden.json")?, temp.join("link.json")?, temp.join("big.json")?, temp.join("to-big.json")?)
+        std.sys.Fs.write(path, std.bytes.of_str("{}"))?
+        std.sys.Fs.symlink(path, link)?
+        assert read_picked(link) == app.Answer.Good(.File { name: "link.json", text: "{}" })
+        let fd = std.sys.Fs.open(big, .CreateNew)?
+        let grown = (try std.sys.Fs.truncate(fd, rules.portable.MAX_BYTES + 1)).is_ok()
+        std.sys.Fs.close(move fd)?
+        assert grown
+        std.sys.Fs.symlink(big, to_big)?
+        assert read_picked(big) == app.Answer.Bad("big.json: ${rules.portable.TOO_BIG}")
+        assert read_picked(to_big) == app.Answer.Bad("to-big.json: ${rules.portable.TOO_BIG}")
+    }
+}
+
+test "slow: which asks are a thread's, and which take the garden along" {
+    let utc = base.zone.Zone.utc()
+    std.test.assert_eq("stop", order_of(.Stop, utc).is_none(), true)
+    std.test.assert_eq("apps", order_of(.Apps, utc) == .Some(.Apps { running: [] }), true)
+    std.test.assert_eq("a look needs no garden", What.Check { text: "", zone: utc.clone() }.borrows(), false)
+    std.test.assert_eq("an import does", What.Import { text: "" }.borrows(), true)
+}
+
+test "slow: a job goes over, is done and comes back with the garden" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("slow")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let k = app.keeper.open(temp.path(), base.zone.Zone.utc(), now())?
+        let there = jobs()
+        let back = results()
+        std.test.assert_eq("handed over", give(there, job(.Settings, "t", .Import { text: "no export" }, .Some(move k), now())), true)
+        let came: u64 = 0
+        if move (there.try_recv()).ok() is .Some(j) {
+            let d = work(move j, there)
+            if move (d.garden()) is .Some(k) {
+                std.test.assert_eq("still open", k.is_open(), true)
+                k.close()
+                came += 1
+            }
+            let end = d.end()
+            std.test.assert_eq("who", end.who == app.For.Settings && end.tag == "t", true)
+            std.test.assert_eq("no export", end.answer is .Bad(_), true)
+            std.test.assert_eq("nothing replaced", end.replaced, false)
+        }
+        std.test.assert_eq("with the garden", came, 1)
+        stop(there)
+        std.test.assert_eq("after stop", give(there, job(.Shell, "", .Apps { running: [] }, .None, now())), false)
+        clear(move there, move back)
+    }
+}
+
+test "slow: a file is saved in the first folder that is there, and never over another" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("slow")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let there = jobs()
+        let back = results()
+        let gone = std.path.join(temp.path(), "gone")
+        let said: Vec<str> = []
+        let text: Vec<u8> = []
+        for ch in std.bytes.of_str("a,b") { text.push(ch) }
+        for folders in [[Option.Some(gone.clone()), .Some(temp.path())], [Option.Some(temp.path()), .Some(gone.clone())], [Option.Some(gone.clone()), .None]] {
+            let d = work(job(.Stats, "save", .Save { folders: [folders[0].clone(), folders[1].clone()], name: "tilth-a.csv", bytes: text.clone() }, .None, now()), there)
+            said.push(match d.end().answer {
+                .Good(.Path(p)) => "${file_name(p)}: ${try { std.text.from_utf8_lossy(std.sys.Fs.read(p)?) } catch { _ => "not there" }}"
+                .Bad(why) => why.clone()
+                _ => "something else"
+            })
+        }
+        std.test.assert_eq("first", said[0], "tilth-a.csv: a,b")
+        std.test.assert_eq("again", said[1], "tilth-a (2).csv: a,b")
+        std.test.assert_eq("nowhere", said[2], store.stats.NO_FOLDER)
+        clear(move there, move back)
+    }
+}

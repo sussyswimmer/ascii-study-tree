@@ -1,0 +1,465 @@
+namespace app.notes
+
+fn notes_draw(s: app.State, mut v: ui.View<app.Msg>) { app.draw(.Garden, s, mut v) }
+
+fn notes_drive(mut s: app.State, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.on(mut s, move m, mut cmds)
+    move cmds
+}
+
+struct Stand { w: ui.Scene<app.Msg>, sh: ui.FakeShell }
+
+fn stand(mut s: app.State, w: f32, h: f32) -> Stand {
+    s.room = app.Room { w, h }
+    let scene = ui.Scene.open<app.Msg>(8192, w, h)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, notes_draw)
+    Stand { w: move scene, sh }
+}
+
+/// Draws again what the state now holds: a change made outside the scene does not ask for a frame by itself.
+fn Stand.show(mut d: Stand, s: app.State) {
+    d.w.invalidate()
+    let _ = d.w.step_with(s, mut d.sh, ui.OutlineText {}, notes_draw)
+}
+
+fn Stand.says(d: Stand, id: ui.Id) -> str { d.w.a11y.speak(id) }
+
+/// Tells the app a piece of news and hands back what it asked of the window.
+fn tell(mut s: app.State, move n: app.News) -> ui.Cmds<app.Msg> {
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(move n), mut cmds)
+    move cmds
+}
+
+/// Lets the time of every message that waits in `cmds` pass, the soonest first, and hands back what those asked for in turn.
+fn pass(mut s: app.State, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    let due: Vec<(u64, app.Msg)> = []
+    cmds.drain({ move e =>
+        if move e is .After { delay_ns, msg } { due.push((delay_ns, move msg)) }
+    })
+    let next = ui.Cmds.new<app.Msg>()
+    while due.len() > 0 {
+        let at: u64 = 0
+        for i in 1..due.len() { if due[i].0 < due[at].0 { at = i } }
+        let (_, m) = try { due.remove(at)? } catch { _ => return move next }
+        app.on(mut s, move m, mut next)
+    }
+    move next
+}
+
+/// How many messages wait in `cmds` for their time.
+fn waits(cmds: ui.Cmds<app.Msg>) -> u64 { cmds.len() }
+
+fn line_id() -> ui.Id { ui.key("root").child("line").child("notes").child("line") }
+fn note_id(n: u64) -> ui.Id { ui.key("root").child("slips").child("note").child("in").index(n).child("note") }
+fn said_id() -> ui.Id { ui.key("root").child("line").child("notes").child("spoken").child("said") }
+fn heard_id(n: u64) -> ui.Id { ui.key("root").child("line").child("notes").child("spoken").index(n).child("note") }
+
+fn a_plant(id: str, species: str, rarity: rules.Rarity, is_new: bool, luck: i64) -> rules.Planted {
+    rules.Planted { id: id.clone(), session_id: "ses-$id", species: species.clone(), rarity, slot: 40, planted_at: app.sample.NOON, is_new, luck }
+}
+
+fn a_session() -> rules.Session {
+    rules.Session { id: "ses-x", subject_id: .Some("sub-1"), started_at: app.sample.NOON - 1800000, focused_s: 1800, points: 30, source: .Manual, idle_s: 0, distracted_s: 0, state: .None }
+}
+
+fn texts(s: app.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in s.notes.queue { out.push(n.text.clone()) }
+    out
+}
+
+test "the top line says the streak and today against its goal, at the top right, and to a screen reader in full" {
+    let (s, _) = app.sample.stage(.None)
+    let d = stand(mut s, 1100.0, 720.0)
+    let .Some(r) = d.w.rect_of(line_id()) else { assert false; return }
+    assert r.y == 10.0
+    assert r.x + r.w == 1100.0 - 14.0
+    assert r.h == 24.0
+    assert d.says(line_id()).starts_with("streak 6, best streak 14, today 1:12 / 2:00")
+    assert head(s) is .None
+    assert d.w.rect_of(note_id(1)) is .None
+}
+
+test "a garden with no subjects has no top line, and a note stands there alone" {
+    let (s, w) = app.sample.stage(.None)
+    w.garden.subjects = []
+    w.show(mut s)
+    let _ = tell(mut s, .Read)
+    let d = stand(mut s, 1100.0, 720.0)
+    assert d.w.rect_of(line_id()) is .None
+    assert !showing(s)
+    let _ = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+    d.show(s)
+    assert showing(s)
+    assert d.w.rect_of(line_id()) is .None
+    let .Some(r) = d.w.rect_of(note_id(1)) else { assert false; return }
+    // Where the line would be, its hairline 1 out.
+    assert r.y == LINE_TOP - 1.0
+    assert r.x + r.w == 1100.0 - LINE_RIGHT + 1.0
+}
+
+test "the goal met brings a note that shows under the top line, is said once and goes after its time" {
+    let (s, _) = app.sample.stage(.None)
+    let d = stand(mut s, 1100.0, 720.0)
+    let cmds = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+    assert texts(s) == ["Goal met for today."]
+    assert waits(cmds) == (FADE_STEPS + 1).to_u64()
+    d.show(s)
+    let .Some(line) = d.w.rect_of(line_id()) else { assert false; return }
+    let .Some(r) = d.w.rect_of(note_id(1)) else { assert false; return }
+    // Under the line with 8 between and flush with its right edge, its hairline 1 out on every side.
+    assert r.y == line.y + line.h + 8.0 - 1.0
+    assert r.x + r.w == line.x + line.w + 1.0
+    // 36 tall to the point, so its foot is one sharp hairline.
+    assert r.h == 36.0
+    assert d.says(heard_id(1)).starts_with("Goal met for today.")
+    // A redraw says nothing new: the same node with the same words.
+    d.show(s)
+    assert d.says(heard_id(1)).starts_with("Goal met for today.")
+    // Its fade takes its steps, and then it is gone.
+    let rest = pass(mut s, move cmds)
+    assert waits(rest) == 0
+    assert s.notes.queue.len() == 0
+    d.show(s)
+    assert d.w.rect_of(note_id(1)) is .None
+    assert d.says(heard_id(1)) == ""
+}
+
+test "with motion paused, by the switch or by the system, a note stands in its full light until it goes" {
+    for calm in [false, true] {
+        let (s, _) = app.sample.stage(.None)
+        s.calm = calm
+        s.still = !calm
+        let cmds = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+        assert waits(cmds) == 1
+        let _ = pass(mut s, move cmds)
+        assert s.notes.queue.is_empty()
+    }
+}
+
+test "notes show one at a time, each for its own time, and a note queued behind never cuts the first short" {
+    let (s, _) = app.sample.stage(.None)
+    let first = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+    let second = tell(mut s, .Planted(a_plant("p1", "clover", .Common, false, 1)))
+    // The second starts no time of its own while the first shows.
+    assert waits(second) == 0
+    assert texts(s) == ["Goal met for today.", "Planted a clover."]
+    let Some(h) = head(s) else { assert false; return }
+    assert h.text == "Goal met for today."
+    let next = pass(mut s, move first)
+    assert texts(s) == ["Planted a clover."]
+    assert waits(next) == (FADE_STEPS + 1).to_u64()
+    assert s.notes.faded == 0
+    let last = pass(mut s, move next)
+    assert texts(s).len() == 0
+    assert waits(last) == 0
+}
+
+test "a plant is announced once by its id, whether Stop or the news reports it first" {
+    let (s, _) = app.sample.stage(.None)
+    let p = a_plant("p7", "moonflower", .Rare, true, 1)
+    let cmds = ui.Cmds.new<app.Msg>()
+    planted(mut s, p, mut cmds)
+    let _ = tell(mut s, .Planted(p.clone()))
+    assert texts(s) == ["New species: Moonflower. Rare."]
+    let (t, _) = app.sample.stage(.None)
+    let _ = tell(mut t, .Planted(p.clone()))
+    let cmds2 = ui.Cmds.new<app.Msg>()
+    planted(mut t, p, mut cmds2)
+    assert texts(t) == ["New species: Moonflower. Rare."]
+}
+
+test "a plant luck had a hand in says so, and a plain one does not" {
+    let (s, _) = app.sample.stage(.None)
+    let _ = tell(mut s, .Planted(a_plant("a", "moonflower", .Rare, false, 2)))
+    let _ = tell(mut s, .Planted(a_plant("b", "clover", .Common, false, 2)))
+    let _ = tell(mut s, .Planted(a_plant("c", "daisy", .Common, true, 3)))
+    assert texts(s) == ["Lucky find: Moonflower. Rare.", "Planted a clover.", "Lucky find: Daisy. Common. New species."]
+}
+
+test "a plant's note goes straight after the one showing, ahead of those that only wait, and at most three wait" {
+    let (s, _) = app.sample.stage(.None)
+    let _ = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+    let cmds = ui.Cmds.new<app.Msg>()
+    waiting(mut s, .None, mut cmds)
+    w_animals(mut s, ["owl"])
+    let _ = tell(mut s, .Planted(a_plant("a", "clover", .Common, false, 1)))
+    assert texts(s) == ["Goal met for today.", "Planted a clover.", "An owl has come to the garden."]
+    // Several plants at once, as after the inbox: each is said, in order, and the queue stays short.
+    let cmds3 = ui.Cmds.new<app.Msg>()
+    planted(mut s, a_plant("b", "daisy", .Common, false, 1), mut cmds3)
+    planted(mut s, a_plant("c", "tulip", .Common, false, 1), mut cmds3)
+    planted(mut s, a_plant("d", "fern", .Uncommon, false, 1), mut cmds3)
+    // Past three waiting the owl's note gives way first, then the oldest plant's; the note showing stays.
+    assert rules.shell_collection.NOTES_WAITING == 3
+    assert texts(s) == ["Goal met for today.", "Planted a daisy.", "Planted a tulip.", "Planted a fern."]
+}
+
+/// Gives the garden more animals and has it read.
+fn w_animals(mut s: app.State, ids: [str]) {
+    let .Some(g) = s.read else { return }
+    let next = g.clone()
+    for id in ids { next.unlocks.push(rules.Unlock { kind: .Animal, ref_id: id.clone(), at: app.sample.NOON }) }
+    s.read = .Some(move next)
+    let _ = tell(mut s, .Read)
+}
+
+test "nothing is news on the first read, and animals and decorations that came since make one note each" {
+    let (s, _) = app.sample.stage(.None)
+    assert s.notes.queue.len() == 0
+    assert s.notes.seen_unlocks is .Some(_)
+    let .Some(g) = s.read else { assert false; return }
+    let bare = g.clone()
+    bare.unlocks = []
+    s.read = .Some(bare.clone())
+    // What is no longer there is not news either.
+    let _ = tell(mut s, .Read)
+    assert s.notes.queue.len() == 0
+    let next = move bare
+    let animals: Vec<str> = ["snail", "owl"]
+    let all = rules.plants.decor_catalog().decorations
+    let decor: Vec<str> = [all[0].id.clone(), all[1].id.clone()]
+    for id in animals { next.unlocks.push(rules.Unlock { kind: .Animal, ref_id: id.clone(), at: app.sample.NOON }) }
+    for id in decor { next.unlocks.push(rules.Unlock { kind: .Decor, ref_id: id.clone(), at: app.sample.NOON }) }
+    s.read = .Some(move next)
+    let _ = tell(mut s, .Read)
+    assert s.notes.queue.len() == 2
+    assert s.notes.queue[0].text == rules.shell_collection.animals_note(animals, rules.plants.animal_catalog())
+    assert s.notes.queue[1].decor is .Some(_)
+    // The same garden read again is not news.
+    let _ = tell(mut s, .Read)
+    assert s.notes.queue.len() == 2
+}
+
+test "a lucky visitor that comes is said ahead of the notes that wait, and one that goes is said too" {
+    let (s, _) = app.sample.stage(.None)
+    let _ = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+    w_animals(mut s, ["owl"])
+    let .Some(g) = s.read else { assert false; return }
+    let with = g.clone()
+    with.visit = .Some(rules.Visit { visitor: "gold-hare", arrived_at: app.sample.NOON, leaves_at: app.sample.NOON + 86400000, plants_left: 3, luck: 2 })
+    s.read = .Some(move with)
+    let _ = tell(mut s, .Read)
+    assert texts(s) == ["Goal met for today.", "A gold hare has come. Luck x2 for 3 plants.", "An owl has come to the garden."]
+    let .Some(g2) = s.read else { assert false; return }
+    let without = g2.clone()
+    without.visit = .None
+    s.read = .Some(move without)
+    let _ = tell(mut s, .Read)
+    // The note of its coming still waited: it is dropped for the one that says it has gone.
+    let now = texts(s)
+    assert now.contains("The gold hare has gone.")
+    assert !now.contains("A gold hare has come. Luck x2 for 3 plants.")
+}
+
+test "notes wait while the opening plays and while the window is out of sight, and their time starts when they can be seen" {
+    let (s, _) = app.sample.stage(.None)
+    // Straight to the notes: the garden here has no opening of its own to tell of.
+    s.opening = .In
+    let cmds = ui.Cmds.new<app.Msg>()
+    news(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }), mut cmds)
+    assert waits(cmds) == 0
+    assert head(s) is .None
+    let d = stand(mut s, 1100.0, 720.0)
+    assert d.w.rect_of(note_id(1)) is .None
+    assert d.says(heard_id(1)) == ""
+    assert d.w.rect_of(line_id()) is .Some(_)
+    s.opening = .Done
+    let now = tell(mut s, .Opening)
+    assert waits(now) == (FADE_STEPS + 1).to_u64()
+    d.show(s)
+    assert d.w.rect_of(note_id(1)) is .Some(_)
+    let _ = pass(mut s, move now)
+    assert s.notes.queue.len() == 0
+    // Out of sight.
+    s.shown = false
+    let hidden = tell(mut s, .Planted(a_plant("h", "clover", .Common, false, 1)))
+    assert waits(hidden) == 0
+    assert head(s) is .None
+    s.shown = true
+    let back = ui.Cmds.new<app.Msg>()
+    news(mut s, .Shown, mut back)
+    assert waits(back) == (FADE_STEPS + 1).to_u64()
+    let .Some(h) = head(s) else { assert false; return }
+    assert h.text == "Planted a clover."
+}
+
+test "a note that comes under onboarding waits for its end, and its time starts there" {
+    let (s, _) = app.sample.stage(.None)
+    s.onboarding.decided = true
+    s.onboarding.wanted = true
+    s.onboarding.up = true
+    let held = tell(mut s, .Planted(a_plant("o", "clover", .Common, false, 1)))
+    assert waits(held) == 0
+    assert head(s) is .None
+    assert texts(s) == ["Planted a clover."]
+    // What onboarding does as it ends.
+    s.onboarding.wanted = false
+    s.onboarding.up = false
+    let cmds = ui.Cmds.new<app.Msg>()
+    tend(mut s, mut cmds)
+    assert waits(cmds) == (FADE_STEPS + 1).to_u64()
+    let .Some(h) = head(s) else { assert false; return }
+    assert h.text == "Planted a clover."
+    // Asked again while it stands, it starts no second clock.
+    let again = ui.Cmds.new<app.Msg>()
+    tend(mut s, mut again)
+    assert waits(again) == 0
+}
+
+test "while the shell has not arrived the top line is not drawn" {
+    let (s, _) = app.sample.stage(.None)
+    s.opening = .Wait
+    let d = stand(mut s, 1100.0, 720.0)
+    assert d.w.rect_of(line_id()) is .None
+}
+
+test "lost window titles are said once a launch, when the garden is in sight, and not again for another garden" {
+    let (s, w) = app.sample.stage(.None)
+    w.garden.tracker = rules.Tracker { on: true, available: true, titles: .Lost }
+    w.show(mut s)
+    s.shown = false
+    let _ = tell(mut s, .Read)
+    assert s.notes.queue.len() == 0
+    assert !s.notes.lost_told
+    s.shown = true
+    let _ = tell(mut s, .Shown)
+    assert texts(s) == [rules.mac.TITLES_LOST_NOTE]
+    assert s.notes.lost_told
+    let _ = tell(mut s, .Read)
+    assert s.notes.queue.len() == 1
+    let _ = tell(mut s, .Another)
+    assert s.notes.queue.len() == 0
+    let _ = tell(mut s, .Read)
+    assert s.notes.queue.len() == 0
+    assert s.notes.lost_told
+}
+
+test "a garden still in onboarding is asked about window titles there, and never told here" {
+    let (s, w) = app.sample.stage(.None)
+    w.garden.tracker = rules.Tracker { on: true, available: true, titles: .Lost }
+    w.show(mut s)
+    s.onboarding.up = true
+    let _ = tell(mut s, .Read)
+    assert s.notes.lost_told
+    s.onboarding.up = false
+    let _ = tell(mut s, .Read)
+    assert s.notes.queue.len() == 0
+    // Nothing of the notes is drawn under onboarding.
+    s.onboarding.up = true
+    let d = stand(mut s, 1100.0, 720.0)
+    assert d.w.rect_of(line_id()) is .None
+}
+
+test "another garden in this one's place announces nothing again, and what was just said of the change stands" {
+    let (s, _) = app.sample.stage(.None)
+    let _ = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+    let _ = tell(mut s, .Planted(a_plant("p1", "clover", .Common, false, 1)))
+    say(mut s, "Sidebar pinned.")
+    let _ = tell(mut s, .Another)
+    assert s.notes.queue.len() == 0
+    assert s.notes.seen_unlocks is .None
+    assert s.notes.seen_visit is .None
+    assert s.notes.said == "Sidebar pinned."
+    let .Some(g) = s.read else { assert false; return }
+    let other = g.clone()
+    other.unlocks.push(rules.Unlock { kind: .Animal, ref_id: "owl", at: app.sample.NOON })
+    other.visit = .Some(rules.Visit { visitor: "gold-hare", arrived_at: app.sample.NOON, leaves_at: app.sample.NOON + 86400000, plants_left: 3, luck: 2 })
+    s.read = .Some(move other)
+    let _ = tell(mut s, .Read)
+    assert s.notes.queue.len() == 0
+    // A note's number is never given twice, so a time that still runs for an old note takes no new one with it.
+    let cmds = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+    assert s.notes.queue[0].n == 3
+    let stale = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Notes(.Next(1)), mut stale)
+    assert s.notes.queue.len() == 1
+    let _ = pass(mut s, move cmds)
+    assert s.notes.queue.len() == 0
+}
+
+test "a press where a note stands goes through to the garden" {
+    let (s, _) = app.sample.stage(.None)
+    let d = stand(mut s, 1100.0, 720.0)
+    let _ = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+    d.show(s)
+    let .Some(n) = d.w.rect_of(note_id(1)) else { assert false; return }
+    let before = s.garden.heard()
+    d.w.input_with(mut s, .Down { x: n.x + n.w / 2.0, y: n.y + n.h / 2.0 }, notes_draw, notes_drive)
+    d.w.input_with(mut s, .Up { x: n.x + n.w / 2.0, y: n.y + n.h / 2.0 }, notes_draw, notes_drive)
+    assert s.garden.heard() == before + 1
+}
+
+test "the what's-new card's waiting note goes ahead of the others, and goes when the card shows" {
+    let (s, _) = app.sample.stage(.None)
+    let _ = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+    w_animals(mut s, ["owl"])
+    let cmds = ui.Cmds.new<app.Msg>()
+    waiting(mut s, .Some("News is waiting. Close the card to see it."), mut cmds)
+    assert texts(s) == ["Goal met for today.", "News is waiting. Close the card to see it.", "An owl has come to the garden."]
+    waiting(mut s, .None, mut cmds)
+    assert texts(s) == ["Goal met for today.", "An owl has come to the garden."]
+    // Asked to go when nothing waits, nothing goes.
+    waiting(mut s, .None, mut cmds)
+    assert s.notes.queue.len() == 2
+    // The waiting note at the head goes at once, and the next one's time starts.
+    let (t, _) = app.sample.stage(.None)
+    let first = ui.Cmds.new<app.Msg>()
+    waiting(mut t, .Some("News is waiting. Close the card to see it."), mut first)
+    w_animals(mut t, ["owl"])
+    let then = ui.Cmds.new<app.Msg>()
+    waiting(mut t, .None, mut then)
+    assert texts(t) == ["An owl has come to the garden."]
+    assert waits(then) == (FADE_STEPS + 1).to_u64()
+    // The first note's time, still running, does not take the owl with it.
+    let _ = pass(mut t, move first)
+    assert texts(t) == ["An owl has come to the garden."]
+}
+
+test "beside a card the top line moves left of it, and in a narrow window it shares a strip above the card with its note to the left" {
+    let (s, _) = app.sample.stage(.Settings)
+    let _ = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+    let d = stand(mut s, 1100.0, 720.0)
+    let .Some(r) = d.w.rect_of(line_id()) else { assert false; return }
+    assert r.x + r.w == 1100.0 - 14.0 - app.theme.panel_w(1100.0, false) - 16.0
+    assert r.y == 10.0
+    let .Some(n) = d.w.rect_of(note_id(1)) else { assert false; return }
+    assert n.y > r.y + r.h
+    // The smallest window.
+    let e = stand(mut s, 760.0, 520.0)
+    let .Some(r2) = e.w.rect_of(line_id()) else { assert false; return }
+    let .Some(n2) = e.w.rect_of(note_id(1)) else { assert false; return }
+    assert r2.x + r2.w == 760.0 - 14.0
+    assert std.f32.abs(n2.x + n2.w - 1.0 + 10.0 - r2.x) < 0.6
+    assert std.f32.abs((n2.y + n2.h / 2.0) - (r2.y + r2.h / 2.0)) < 0.6
+    // It ends above the card, which starts lower for it.
+    assert s.card_top() == 42.0
+    assert n2.y + n2.h <= 42.0
+    assert n2.x >= app.theme.RAIL
+}
+
+test "the notes draw in a tiny window and a vast one without a trap" {
+    let (s, _) = app.sample.stage(.Stats)
+    let _ = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+    let sizes: Vec<(f32, f32)> = [(200.0, 120.0), (760.0, 520.0), (1100.0, 720.0), (3840.0, 2160.0)]
+    for size in sizes {
+        let d = stand(mut s, size.0, size.1)
+        d.show(s)
+        assert d.w.node_count() > 0
+    }
+}
+
+test "a bad answer is kept as a plain sentence, and a stale time changes nothing" {
+    let (s, _) = app.sample.stage(.None)
+    let cmds = ui.Cmds.new<app.Msg>()
+    answer(mut s, "x", .Bad("That did not work."), mut cmds)
+    assert s.notes.problem == "That did not work."
+    app.on(mut s, .Notes(.Next(9)), mut cmds)
+    app.on(mut s, .Notes(.Fade(9)), mut cmds)
+    assert s.notes.queue.len() == 0
+    assert s.notes.faded == 0
+    assert waits(cmds) == 0
+}

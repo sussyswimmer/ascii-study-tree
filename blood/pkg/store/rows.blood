@@ -1,0 +1,224 @@
+/// Reading the garden's rows as the types the app uses. Everything here only reads.
+namespace store.rows
+
+// ---- sections and subjects ----
+
+/// The live sections in their order.
+pub fn sections(mut s: store.Store) -> Vec<rules.Section> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT id, name, sort FROM sections WHERE deleted_at IS NULL ORDER BY sort, id", [])?
+    let out: Vec<rules.Section> = []
+    for i in 0..rows.len() { out.push(rules.Section { id: rows.text(i, 0)?, name: rows.text(i, 1)?, sort: rows.int(i, 2)? }) }
+    out
+}
+
+/// One section, deleted or not. Fails when there is none.
+pub fn section(mut s: store.Store, id: str) -> rules.Section needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT name, sort FROM sections WHERE id = ?1", [store.text(id)])?
+    if rows.is_empty() { fail store.refused(store.GONE_SECTION) }
+    rules.Section { id: id.clone(), name: rows.text(0, 0)?, sort: rows.int(0, 1)? }
+}
+
+pub fn section_is_live(mut s: store.Store, id: str) -> bool needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.present("SELECT 1 FROM sections WHERE id = ?1 AND deleted_at IS NULL", [store.text(id)])?
+}
+
+const SUBJECT_COLUMNS: str = "s.id, s.section_id, s.name, s.color, s.sort, s.archived, s.points"
+
+// A subject's row, with no week and no last study yet.
+priv fn subject_at(rows: store.Rows, i: u64) -> rules.Subject fails { rules.names.Refused } {
+    rules.Subject {
+        id: rows.text(i, 0)?,
+        section_id: rows.opt_text(i, 1)?,
+        name: rows.text(i, 2)?,
+        color: rows.text(i, 3)?,
+        sort: rows.int(i, 4)?,
+        archived: rows.flag(i, 5)?,
+        points: rows.int(i, 6)?,
+        minutes7d: 0,
+        last_studied_at: .None,
+        week: [0, 0, 0, 0, 0, 0, 0],
+    }
+}
+
+/// The live subjects, archived ones included, in tree order: each section in turn, then those in no section.
+pub fn subjects(mut s: store.Store, now: i64) -> Vec<rules.Subject> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows(
+        "SELECT ${SUBJECT_COLUMNS} FROM subjects s LEFT JOIN sections c ON c.id = s.section_id AND c.deleted_at IS NULL
+         WHERE s.deleted_at IS NULL ORDER BY c.id IS NULL, c.sort, s.sort, s.id",
+        [],
+    )?
+    let out: Vec<rules.Subject> = []
+    for i in 0..rows.len() { out.push(subject_at(rows, i)?) }
+    fill_studied(mut s, mut out, now)?
+    out
+}
+
+/// One subject, deleted or not. Fails when there is none.
+pub fn subject(mut s: store.Store, id: str, now: i64) -> rules.Subject needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT ${SUBJECT_COLUMNS} FROM subjects s WHERE s.id = ?1", [store.text(id)])?
+    if rows.is_empty() { fail store.refused(store.GONE_SUBJECT) }
+    let one: Vec<rules.Subject> = [subject_at(rows, 0)?]
+    fill_studied(mut s, mut one, now)?
+    one[0].clone()
+}
+
+/// The removed subjects, the last removed first, each with its week and last study as a live one has.
+pub fn deleted_subjects(mut s: store.Store, now: i64) -> Vec<rules.Deleted<rules.Subject>> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT ${SUBJECT_COLUMNS}, s.deleted_at FROM subjects s WHERE s.deleted_at IS NOT NULL ORDER BY s.deleted_at DESC, s.id", [])?
+    if rows.is_empty() { return [] }
+    let found: Vec<rules.Subject> = []
+    for i in 0..rows.len() { found.push(subject_at(rows, i)?) }
+    fill_studied(mut s, mut found, now)?
+    let out: Vec<rules.Deleted<rules.Subject>> = []
+    for i in 0..found.len() { out.push(rules.Deleted { row: found[i].clone(), deleted_at: rows.int(i, 7)? }) }
+    out
+}
+
+/// The colour of each live subject, archived ones included, for `rules.names.pick_color`.
+pub fn colors_in_use(mut s: store.Store) -> Vec<str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT color FROM subjects WHERE deleted_at IS NULL", [])?
+    let out: Vec<str> = []
+    for i in 0..rows.len() { out.push(rows.text(i, 0)?) }
+    out
+}
+
+/// What a change to a live subject has to know of it.
+pub struct LiveSubject { archived: bool, section_id: Option<str> }
+
+/// A live subject's archived flag and section. Fails when it is gone.
+pub fn live_subject(mut s: store.Store, id: str) -> store.rows.LiveSubject needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT archived, section_id FROM subjects WHERE id = ?1 AND deleted_at IS NULL", [store.text(id)])?
+    if rows.is_empty() { fail store.refused(store.GONE_SUBJECT) }
+    LiveSubject { archived: rows.flag(0, 0)?, section_id: rows.opt_text(0, 1)? }
+}
+
+/// Where a new section goes: after the last one.
+pub fn next_section_sort(mut s: store.Store) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.number("SELECT COALESCE(MAX(sort) + 1, 0) FROM sections WHERE deleted_at IS NULL", [])?
+}
+
+/// Where a new subject goes in a section, or among those in none.
+pub fn next_subject_sort(mut s: store.Store, section_id: Option<str>) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.number("SELECT COALESCE(MAX(sort) + 1, 0) FROM subjects WHERE deleted_at IS NULL AND section_id IS ?1", [store.opt_text(section_id)])?
+}
+
+pub struct Placed { id: str, sort: i64 }
+
+/// The live subjects of a section, or those in none, in their order.
+pub fn subjects_in(mut s: store.Store, section_id: Option<str>) -> Vec<store.rows.Placed> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT id, sort FROM subjects WHERE deleted_at IS NULL AND section_id IS ?1 ORDER BY sort, id", [store.opt_text(section_id)])?
+    let out: Vec<Placed> = []
+    for i in 0..rows.len() { out.push(Placed { id: rows.text(i, 0)?, sort: rows.int(i, 1)? }) }
+    out
+}
+
+// ---- what was studied ----
+
+// Each subject's last study, and its minutes on each of the last 7 local days.
+priv fn fill_studied(mut s: store.Store, mut subjects: Vec<rules.Subject>, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let counted = store.days.COUNTED_SESSION
+    let last: Map<str, i64> = Map.new()
+    let ends = s.rows(
+        "SELECT x.subject_id, MAX(COALESCE(x.ended_at, x.started_at + x.focused_s * 1000)) FROM sessions x
+         WHERE ${counted} AND x.subject_id IS NOT NULL GROUP BY x.subject_id",
+        [],
+    )?
+    for i in 0..ends.len() { last.insert(ends.text(i, 0)?, ends.int(i, 1)?) }
+    let weeks = studied_days(mut s, now)?
+    let today = s.zone.day(now)
+    for i in 0..subjects.len() {
+        let id = subjects[i].id.clone()
+        subjects[i].last_studied_at = last.get_cloned_str(id)
+        if weeks.get_view_str(id) is .Some(days) { subjects[i].week = rules.streak.week_of(days, today) }
+        let sum: i64 = 0
+        for m: i64 in subjects[i].week { sum = sum + m }
+        subjects[i].minutes7d = sum
+    }
+}
+
+priv fn add_ms(mut all: Map<str, Map<str, i64>>, subject: str, date: str, ms: i64) {
+    let days: Map<str, i64> = all.get_cloned_str(subject) ?? Map.new()
+    days.insert(date.clone(), (days.get_cloned_str(date) ?? 0) + ms)
+    all.insert(subject.clone(), days)
+}
+
+// The counted ms of each subject on each of the last 7 local days, by the subject's id and then the date.
+priv fn studied_days(mut s: store.Store, now: i64) -> Map<str, Map<str, i64>> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let counted = store.days.COUNTED_SESSION
+    let today = s.zone.day(now)
+    let out: Map<str, Map<str, i64>> = Map.new()
+    let rows = s.rows(
+        "SELECT x.subject_id, d.date, d.focused_s FROM session_days d JOIN sessions x ON x.id = d.session_id
+         WHERE ${counted} AND x.subject_id IS NOT NULL AND d.date >= ?1 AND d.date <= ?2",
+        [store.text(base.zone.add_days(today, -6)), store.text(today)],
+    )?
+    for i in 0..rows.len() {
+        let date = rows.text(i, 1)?
+        if base.zone.is_date(date) { add_ms(mut out, rows.text(i, 0)?, date, rows.int(i, 2)? * 1000) }
+    }
+    // A session from before days were kept has none of its own: it is laid on its span. Seven local days never reach back past nine days of UTC.
+    let spans = s.rows(
+        "SELECT x.subject_id, x.started_at, x.focused_s FROM sessions x
+         WHERE ${counted} AND x.subject_id IS NOT NULL AND x.started_at + x.focused_s * 1000 > ?1 AND x.id NOT IN (SELECT session_id FROM session_days)",
+        [store.int(now - 9 * store.DAY_MS)],
+    )?
+    for i in 0..spans.len() {
+        let from = spans.int(i, 1)?
+        for piece in rules.streak.split_by_day(from, from + spans.int(i, 2)? * 1000, s.zone) { add_ms(mut out, spans.text(i, 0)?, piece.date, piece.ms) }
+    }
+    out
+}
+
+pub struct Named { id: str, name: str }
+
+/// The subject that Start starts when none is picked, from the composer, the tray, the hotkey and the widget alike: that of the tracked session under way, else of
+/// the last manual session, one under 10 minutes too, else the subject studied last. Only a live subject that is not archived.
+pub fn start_subject(mut s: store.Store) -> Option<store.rows.Named> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let of = [
+        "x.source = 'auto' AND x.status = 'open' AND x.deleted_at IS NULL AND s.deleted_at IS NULL AND s.archived = 0 ORDER BY x.started_at DESC",
+        "x.source = 'manual' AND x.deleted_at IS NULL AND s.deleted_at IS NULL AND s.archived = 0 ORDER BY x.started_at DESC",
+        "${store.days.COUNTED_SESSION} AND s.deleted_at IS NULL AND s.archived = 0 ORDER BY x.ended_at DESC",
+    ]
+    for which: str in of {
+        let rows = s.rows("SELECT s.id, s.name FROM sessions x JOIN subjects s ON s.id = x.subject_id WHERE ${which}, x.id DESC LIMIT 1", [])?
+        if !rows.is_empty() { return .Some(Named { id: rows.text(0, 0)?, name: rows.text(0, 1)? }) }
+    }
+    .None
+}
+
+// ---- plants, unlocks and the inbox ----
+
+/// The live plants in slot order.
+pub fn plants(mut s: store.Store) -> Vec<rules.Plant> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT id, COALESCE(session_id, ''), species, rarity, slot, planted_at FROM plants WHERE deleted_at IS NULL ORDER BY slot, id", [])?
+    let out: Vec<rules.Plant> = []
+    for i in 0..rows.len() {
+        let .Some(rarity) = rules.parse_rarity(rows.text(i, 3)?) else { fail store.refused("The garden could not be saved or read (unknown rarity).") }
+        out.push(rules.Plant {
+            id: rows.text(i, 0)?, session_id: rows.text(i, 1)?, species: rows.text(i, 2)?, rarity, slot: rows.int(i, 4)?, planted_at: rows.int(i, 5)?,
+        })
+    }
+    out
+}
+
+/// Every unlock, in the order they came.
+pub fn unlocks(mut s: store.Store) -> Vec<rules.Unlock> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT kind, ref, at FROM unlocks ORDER BY at, ref, kind", [])?
+    let out: Vec<rules.Unlock> = []
+    for i in 0..rows.len() {
+        let .Some(kind) = rules.parse_unlock_kind(rows.text(i, 0)?) else { fail store.refused("The garden could not be saved or read (unknown unlock).") }
+        out.push(rules.Unlock { kind, ref_id: rows.text(i, 1)?, at: rows.int(i, 2)? })
+    }
+    out
+}
+
+/// How many sessions wait in the Review inbox.
+pub fn inbox_count(mut s: store.Store) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.number("SELECT COUNT(*) FROM sessions WHERE status = 'inbox' AND deleted_at IS NULL", [])?
+}
+
+/// Tells of the inbox when it no longer holds `before` sessions.
+pub fn inbox_changed(mut s: store.Store, before: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let count = inbox_count(mut s)?
+    if count != before { s.tell(.Inbox(rules.InboxEvent { count })) }
+}

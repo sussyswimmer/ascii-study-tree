@@ -1,0 +1,472 @@
+namespace rules.plants
+
+// 2^32, and where the cumulative percent `c` is first passed.
+const WHOLE: u64 = 4294967296
+
+priv fn cut(c: u64) -> u64 { (c * WHOLE + 99) / 100 }
+
+// The plain roll, with no visitor here.
+priv fn plain(c: SpeciesCatalog, id: str, run_s: i64, epics: i64) -> Choice { roll(c, id, run_s, epics, Luck.none()) }
+
+priv fn rare_of(c: SpeciesCatalog, id: str, run_s: i64) -> rules.Rarity { plain(c, id, run_s, 0).rarity }
+
+priv fn species_at(c: SpeciesCatalog, rarity: rules.Rarity, u2: u64) -> str { species_of(c, rarity, u2.to_u32(), Luck.none()) }
+
+// The first id "p4-<n>" whose u1 lies in [from, to).
+priv fn find(from: u64, to: u64) -> str {
+    for n in 0..1000000u64 {
+        let id = "p4-$n"
+        let u1 = draws(id).u1.to_u64()
+        if u1 >= from && u1 < to { return id }
+    }
+    assert false
+    ""
+}
+
+priv fn joined(v: Vec<str>) -> str { std.text.join(v, " ") }
+
+test "the catalogues are valid" {
+    let c = species_catalog()
+    let a = animal_catalog()
+    let d = decor_catalog()
+    assert check_species(c) is .None
+    assert check_animals(a) is .None
+    assert check_decorations(d, a) is .None
+    assert c.species.len() == 24
+    assert c.epic_per_week == 2
+    let wanted: Vec<rules.Rarity> = [.Common, .Uncommon, .Rare, .Epic, .Legendary]
+    let counts = ""
+    for r in wanted {
+        let n: u64 = 0
+        for s in c.species { if s.rarity == r { n = n + 1 } }
+        counts.push("$n ")
+    }
+    assert counts == "6 6 5 4 3 "
+    let ids: Set<str> = Set.new()
+    for s in c.species {
+        assert ids.insert(s.id.clone())
+        assert s.weight > 0
+    }
+    let odds = ""
+    for r in c.odds { odds.push("${r.min_run_s}:${r.percent[0]},${r.percent[1]},${r.percent[2]},${r.percent[3]} ") }
+    assert odds == "0:85,15,0,0 1500:62,30,8,0 3600:45,37,18,0 5400:35,35,22,8 "
+    assert c.odds_order == [.Common, .Uncommon, .Rare, .Epic]
+    let stones = ""
+    for m in c.milestones {
+        let kind = match m.kind { .Streak => "streak", .Hours => "hours" }
+        stones.push("$kind:${m.at}:${m.species} ")
+    }
+    assert stones == "streak:30:phoenix-lily hours:100:glasswing-sapling hours:250:comet-vine "
+    assert a.max_default == 3 && a.max_limit == 5
+    let marks = ""
+    for x in a.animals {
+        marks.push("${x.id}:${x.hours} ")
+        assert !ids.contains_str(x.id)
+    }
+    assert marks == "snail:1 butterfly:5 rabbit:10 bird:20 cat:40 fox:75 owl:100 "
+    assert d.decorations.len() == 21
+    let first = ""
+    for i in 0..7u64 { first.push("${d.decorations[i].id}:${d.decorations[i].hours} ") }
+    assert first == "bench:30 lantern:50 fence:60 pond:70 birdbath:80 beehive:90 lantern-2:110 "
+    let lanterns: u64 = 0
+    for x in d.decorations {
+        if x.name == "Lantern" { lanterns = lanterns + 1 }
+        assert !ids.contains_str(x.id)
+        for b in a.animals { assert b.id != x.id }
+    }
+    assert lanterns == 16
+    assert d.decorations[20].hours == 250
+}
+
+test "a broken catalogue is caught" {
+    let good = species_catalog()
+    let c = good.clone()
+    c.odds[1].percent[0] = c.odds[1].percent[0] + 1
+    assert check_species(c) is .Some(_)
+    c = good.clone()
+    c.species[3].weight = 0
+    assert check_species(c) is .Some(_)
+    c = good.clone()
+    c.milestones[0].species = "daisy"
+    assert check_species(c) is .Some(_)
+    c = good.clone()
+    let one = c.odds[1].clone()
+    c.odds[1] = c.odds[2].clone()
+    c.odds[2] = one
+    assert check_species(c) is .Some(_)
+    let animals = animal_catalog()
+    let a = animals.clone()
+    a.animals[1].id = "snail"
+    assert check_animals(a) is .Some(_)
+    let decor = decor_catalog()
+    let d = decor.clone()
+    d.decorations[1].id = "bench"
+    assert check_decorations(d, animals) == .Some("decoration id \"bench\" empty or repeated")
+    d = decor.clone()
+    d.decorations[1].id = ""
+    assert check_decorations(d, animals) == .Some("decoration id \"\" empty or repeated")
+    d = decor.clone()
+    d.decorations[0].hours = 0
+    assert check_decorations(d, animals) == .Some("bench at 0 hours, after 0")
+    d = decor.clone()
+    let fence = d.decorations[2].clone()
+    d.decorations[2] = d.decorations[1].clone()
+    d.decorations[1] = fence
+    assert check_decorations(d, animals) == .Some("lantern at 50 hours, after 60")
+    d = decor.clone()
+    d.decorations[6].hours = 100
+    assert check_decorations(d, animals) == .Some("2 things at 100 hours")
+    d = decor.clone()
+    d.decorations[0].hours = 35
+    assert check_decorations(d, animals) == .Some("0 things at 30 hours")
+    d = decor.clone()
+    d.decorations.truncate(20)
+    assert check_decorations(d, animals) == .Some("0 things at 250 hours")
+    a = animals.clone()
+    a.animals.retain({ x => x.id != "cat" })
+    assert check_decorations(decor, a) is .Some(_)
+}
+
+test "the odds rows turn at their boundaries" {
+    let c = species_catalog()
+    assert odds_row(c, 0).min_run_s == 0
+    assert odds_row(c, 1499).min_run_s == 0
+    assert odds_row(c, 1500).min_run_s == 1500
+    assert odds_row(c, 3599).min_run_s == 1500
+    assert odds_row(c, 3600).min_run_s == 3600
+    assert odds_row(c, 5399).min_run_s == 3600
+    assert odds_row(c, 5400).min_run_s == 5400
+    assert odds_row(c, 1000000000).min_run_s == 5400
+    let a = find(cut(62), cut(85))
+    assert rare_of(c, a, 1499) == .Common && rare_of(c, a, 1500) == .Uncommon
+    let b = find(cut(85), cut(92))
+    assert rare_of(c, b, 1499) == .Uncommon && rare_of(c, b, 1500) == .Uncommon
+    let r = find(cut(92), WHOLE)
+    assert rare_of(c, r, 1499) == .Uncommon && rare_of(c, r, 1500) == .Rare
+    let e = find(cut(45), cut(62))
+    assert rare_of(c, e, 3599) == .Common && rare_of(c, e, 3600) == .Uncommon
+    let f = find(cut(82), cut(92))
+    assert rare_of(c, f, 3599) == .Uncommon && rare_of(c, f, 3600) == .Rare
+    assert rare_of(c, r, 5399) == .Rare && rare_of(c, r, 5400) == .Epic
+    let g = find(cut(35), cut(45))
+    assert rare_of(c, g, 5399) == .Common && rare_of(c, g, 5400) == .Uncommon
+    let h = find(cut(70), cut(82))
+    assert rare_of(c, h, 5399) == .Uncommon && rare_of(c, h, 5400) == .Rare
+    // Over many ids the shares follow the row.
+    let tally: Vec<i64> = [0, 0, 0, 0, 0]
+    for k in 0..20000u64 {
+        let got = rare_of(c, "share-$k", 5400)
+        let at: u64 = match got { .Common => 0, .Uncommon => 1, .Rare => 2, .Epic => 3, .Legendary => 4 }
+        tally[at] = tally[at] + 1
+    }
+    let want: Vec<i64> = [35, 35, 22, 8]
+    for i in 0..4u64 { assert (tally[i].to_f64() / 200.0 - want[i].to_f64()).abs() < 1.5 }
+    assert tally[4] == 0
+}
+
+test "rarity cuts are exact" {
+    let c = species_catalog()
+    for row in c.odds {
+        let at: i64 = 0
+        for i in 0..4u64 {
+            at = at + row.percent[i]
+            if row.percent[i] == 0 || at == 100 { continue }
+            let edge = cut(at.to_u64())
+            assert rarity_of(c, (edge - 1).to_u32(), row, 1) == c.odds_order[i]
+            assert rarity_of(c, edge.to_u32(), row, 1) != c.odds_order[i]
+        }
+        assert rarity_of(c, 0u32, row, 1) == .Common
+        let last: u64 = 0
+        for i in 0..4u64 { if row.percent[i] > 0 { last = i } }
+        assert rarity_of(c, 0xffffffffu32, row, 1) == c.odds_order[last]
+    }
+    assert rarity_of(c, 3650722201u32, odds_row(c, 0), 1) == .Common
+    assert rarity_of(c, 3650722202u32, odds_row(c, 0), 1) == .Uncommon
+}
+
+test "species weight cuts" {
+    let c = species_catalog()
+    let commons: Vec<str> = []
+    for s in c.species { if s.rarity == .Common { commons.push(s.id.clone()) } }
+    for k in 1..commons.len() {
+        let first = (k * WHOLE + 5) / 6
+        assert species_at(c, .Common, first - 1) == commons[k - 1]
+        assert species_at(c, .Common, first) == commons[k]
+    }
+    assert species_at(c, .Common, 0) == "daisy"
+    assert species_at(c, .Common, WHOLE - 1) == "buttercup"
+    // Every rarity: equal weights split the range evenly, in catalogue order.
+    let all: Vec<rules.Rarity> = [.Common, .Uncommon, .Rare, .Epic, .Legendary]
+    for rarity in all {
+        let pool: Vec<str> = []
+        for s in c.species { if s.rarity == rarity { pool.push(s.id.clone()) } }
+        for i in 0..pool.len() {
+            let from = (i * WHOLE + pool.len() - 1) / pool.len()
+            assert species_at(c, rarity, from) == pool[i]
+            if from > 0 { assert species_at(c, rarity, from - 1) == pool[i - 1] }
+        }
+    }
+    // Weights count: tulip at 4 of 9 takes u2 in [2/9, 6/9).
+    let w = c.clone()
+    for i in 0..w.species.len() {
+        if w.species[i].rarity == .Common {
+            let weight: i64 = if w.species[i].id == "tulip" { 4 } else { 1 }
+            w.species[i].weight = weight
+        }
+    }
+    let two = (2 * WHOLE + 8) / 9
+    let six = (6 * WHOLE + 8) / 9
+    assert species_at(w, .Common, two - 1) == "clover"
+    assert species_at(w, .Common, two) == "tulip"
+    assert species_at(w, .Common, six - 1) == "tulip"
+    assert species_at(w, .Common, six) == "grass-tuft"
+    assert species_at(c, .Rare, WHOLE - 1) == "frost-iris"
+    // Three rares weighing 1, 2 and 3, with a common between them.
+    let custom = c.clone()
+    custom.species = [
+        Species { id: "a", name: "A", rarity: .Rare, weight: 1 },
+        Species { id: "x", name: "X", rarity: .Common, weight: 5 },
+        Species { id: "b", name: "B", rarity: .Rare, weight: 2 },
+        Species { id: "c", name: "C", rarity: .Rare, weight: 3 },
+    ]
+    assert species_at(custom, .Rare, 0) == "a"
+    assert species_at(custom, .Rare, 715827882) == "a"
+    assert species_at(custom, .Rare, 715827883) == "b"
+    assert species_at(custom, .Rare, 2147483647) == "b"
+    assert species_at(custom, .Rare, 2147483648) == "c"
+    assert species_at(custom, .Rare, WHOLE - 1) == "c"
+    assert species_at(custom, .Epic, 0) == ""
+}
+
+test "the epic cap" {
+    let c = species_catalog()
+    let id = find(cut(92), WHOLE)
+    let d = draws(id)
+    assert plain(c, id, 5400, 0).rarity == .Epic
+    assert plain(c, id, 5400, 1).rarity == .Epic
+    // The third that week plants a rare, its species drawn from the rares with the same u2.
+    assert plain(c, id, 5400, 2) == Choice { species: species_of(c, .Rare, d.u2, Luck.none()), rarity: .Rare }
+    assert plain(c, id, 5400, 7).rarity == .Rare
+    let others: Vec<rules.Rarity> = [.Common, .Uncommon, .Rare]
+    for r in others { assert cap_epic(c, r, 9) == r }
+}
+
+test "epics are counted by the local week" {
+    let day: i64 = 86400000
+    // 2027-03-01 10:00 UTC, a Monday.
+    let mon = base.zone.day_number("2027-03-01") * day + 36000000
+    let utc = base.zone.Zone.utc()
+    let east = base.zone.Zone.fixed(34200)
+    let plants: Vec<PlantLike> = [
+        PlantLike { species: "starbloom", rarity: .Epic, planted_at: mon },
+        PlantLike { species: "starbloom", rarity: .Epic, planted_at: mon + day },
+        PlantLike { species: "starbloom", rarity: .Rare, planted_at: mon + 2 * day },
+        PlantLike { species: "starbloom", rarity: .Epic, planted_at: mon - day },
+        PlantLike { species: "starbloom", rarity: .Epic, planted_at: mon + 3 * day, deleted_at: .Some(5) },
+    ]
+    assert epics_in_week(plants, mon + 6 * day, utc) == 2
+    assert epics_in_week(plants, mon + 7 * day, utc) == 0
+    // Sunday 15:00 UTC is already Monday nine and a half hours east.
+    let sunday = base.zone.day_number("2027-03-07") * day + 54000000
+    assert east.day(sunday) == "2027-03-08"
+    assert epics_in_week(plants, sunday, east) == 0
+    assert epics_in_week(plants, sunday, utc) == 2
+    let c = species_catalog()
+    let id = find(cut(92), WHOLE)
+    let input = PlantInput { session_id: id.clone(), longest_run_s: 5400, planted_at: sunday, plants: plants.clone(), legendaries: true, best_streak: 0, total_s: 0 }
+    let capped = choose_plant(c, input, utc)
+    assert capped.rarity == .Rare && capped.species == species_of(c, .Rare, draws(id).u2, Luck.none())
+    assert capped.slot == 5
+    let fresh = PlantInput { session_id: id.clone(), longest_run_s: 5400, planted_at: sunday, plants: plants.clone(), legendaries: true, best_streak: 0, total_s: 0 }
+    assert choose_plant(c, fresh, east).rarity == .Epic
+}
+
+test "legendaries are owed in milestone order" {
+    let c = species_catalog()
+    let none: Set<str> = Set.new()
+    assert owed_legendaries(c, 29, 100 * HOUR_S - 1, none).is_empty()
+    assert joined(owed_legendaries(c, 30, 0, none)) == "phoenix-lily"
+    assert joined(owed_legendaries(c, 0, 100 * HOUR_S, none)) == "glasswing-sapling"
+    assert joined(owed_legendaries(c, 31, 250 * HOUR_S, none)) == "phoenix-lily glasswing-sapling comet-vine"
+    let phoenix: Set<str> = Set.new()
+    phoenix.insert("phoenix-lily")
+    assert joined(owed_legendaries(c, 40, 250 * HOUR_S, phoenix)) == "glasswing-sapling comet-vine"
+    // An owed legendary takes the place of the roll; the backfill passes none.
+    let owed = owed_legendaries(c, 30, 0, none)
+    assert choose(c, "p4-0", 5400, 0, owed, Luck.none()) == Choice { species: "phoenix-lily", rarity: .Legendary }
+    let nothing: Vec<str> = []
+    assert choose(c, "p4-0", 5400, 0, nothing, Luck.none()) == plain(c, "p4-0", 5400, 0)
+}
+
+test "a legendary takes the roll's place at planting, and a deleted one still counts as planted" {
+    let c = species_catalog()
+    let utc = base.zone.Zone.utc()
+    let at = base.zone.day_number("2027-03-01") * 86400000
+    let none: Vec<PlantLike> = []
+    let owed = PlantInput { session_id: "p4-3", longest_run_s: 600, planted_at: at, plants: none, legendaries: true, best_streak: 40, total_s: 300 * HOUR_S }
+    assert choose_plant(c, owed, utc) == Chosen { species: "phoenix-lily", rarity: .Legendary, slot: 0 }
+    // The backfill owes none.
+    let empty: Vec<PlantLike> = []
+    let backfill = PlantInput { session_id: "p4-3", longest_run_s: 600, planted_at: at, plants: empty, legendaries: false, best_streak: 40, total_s: 300 * HOUR_S }
+    let rolled = plain(c, "p4-3", 600, 0)
+    assert choose_plant(c, backfill, utc) == Chosen { species: rolled.species.clone(), rarity: rolled.rarity, slot: 0 }
+    let gone: Vec<PlantLike> = [PlantLike { species: "phoenix-lily", rarity: .Legendary, planted_at: 0, deleted_at: .Some(1) }]
+    let after = PlantInput { session_id: "p4-3", longest_run_s: 600, planted_at: at, plants: gone, legendaries: true, best_streak: 40, total_s: 300 * HOUR_S }
+    let got = choose_plant(c, after, utc)
+    assert got.species == "glasswing-sapling" && got.slot == 1
+}
+
+test "animals and decorations unlock at their marks, and the limit parses" {
+    let a = animal_catalog()
+    assert animals_reached(a, HOUR_S - 1).is_empty()
+    assert joined(animals_reached(a, HOUR_S)) == "snail"
+    assert joined(animals_reached(a, 5 * HOUR_S - 1)) == "snail"
+    assert animals_reached(a, 20 * HOUR_S).len() == 4
+    assert animals_reached(a, 100 * HOUR_S).len() == 7
+    let d = decor_catalog()
+    assert decor_rank(d, "bench") == 0
+    assert decor_rank(d, "lantern-2") < decor_rank(d, "lantern-10")
+    assert decor_rank(d, "lantern-16") < decor_rank(d, "statue")
+    assert parse_animals_max(a, "0") == .Some(0)
+    assert parse_animals_max(a, "3") == .Some(3)
+    assert parse_animals_max(a, "5") == .Some(5)
+    assert parse_animals_max(a, "05") == .Some(5)
+    assert parse_animals_max(a, "000") == .Some(0)
+    assert parse_animals_max(a, "0000005") == .Some(5)
+    for bad in ["", "6", "10", "-1", "+3", " 3", "3 ", "3.0", "1e0", "three", "３", "99999999999999999999"] {
+        assert parse_animals_max(a, bad) is .None
+    }
+    assert animals_max_from(a, .None) == 3
+    assert animals_max_from(a, .Some("x")) == 3
+    assert animals_max_from(a, .Some("0")) == 0
+    assert BAD_ANIMALS_MAX == "The animal limit is 0 to 5."
+}
+
+// ---- the shared vectors ----
+
+@derive(std.Json)
+priv struct WantSession { id: str, fnv: u32, u1: u32, u2: u32 }
+@derive(std.Json)
+priv struct WantText { text: str, fnv: u32 }
+@derive(std.Json)
+priv struct WantHash { a: u32, b: u32, hash: u32 }
+@derive(std.Json)
+priv struct WantHours { totalS: i64, animals: Vec<str>, decor: Vec<str> }
+@derive(std.Json)
+priv struct WantShared { sessions: Vec<WantSession>, texts: Vec<WantText>, hash32: Vec<WantHash>, hours: Vec<WantHours> }
+@derive(std.Json)
+priv struct WantRoll { sessionId: str, longestRunS: i64, epicsThisWeek: i64, rarity: str, species: str }
+@derive(std.Json)
+priv struct WantRolls { rolls: Vec<WantRoll> }
+@derive(std.Json)
+priv struct WantLucky { sessionId: str, longestRunS: i64, epicsThisWeek: i64, luck: u32, found: Vec<str>, rarity: str, species: str }
+@derive(std.Json)
+priv struct WantLuck { rolls: Vec<WantLucky> }
+
+test "hashes, draws and what the hours bring match the shared vectors" {
+    provide { std.sys.Host } {
+        let v = std.json.decode<WantShared>(std.sys.Fs.read_text("../scripts/fixtures/p4-vectors.json")?)?
+        assert !v.texts.is_empty() && !v.hash32.is_empty() && v.sessions.len() >= 20 && v.hours.len() > 10
+        for t in v.texts { assert base.fnv1a(t.text) == t.fnv }
+        for p in v.hash32 { assert base.hash32(p.a, p.b) == p.hash }
+        for s in v.sessions { assert draws(s.id) == Draws { h: s.fnv, u1: s.u1, u2: s.u2 } }
+        assert base.fnv1a("") == 0x811c9dc5u32
+        assert base.fnv1a("a") == 0xe40c292cu32
+        assert base.fnv1a("foobar") == 0xbf9cf968u32
+        assert base.hash32(0x9e3779b9u32, 0u32) == 0u32
+        let a = animal_catalog()
+        let d = decor_catalog()
+        for row in v.hours {
+            assert "${row.totalS} ${joined(animals_reached(a, row.totalS))}" == "${row.totalS} ${joined(row.animals.clone())}"
+            assert "${row.totalS} ${joined(decor_reached(d, row.totalS))}" == "${row.totalS} ${joined(row.decor.clone())}"
+        }
+    } catch { _ => assert false }
+}
+
+test "rolls match the vectors at every cut, plain and lucky" {
+    provide { std.sys.Host } {
+        let c = species_catalog()
+        let v = std.json.decode<WantRolls>(std.sys.Fs.read_text("../src-tauri/tests/fixtures/p4-rolls.json")?)?
+        assert v.rolls.len() > 100
+        for r in v.rolls {
+            let got = plain(c, r.sessionId, r.longestRunS, r.epicsThisWeek)
+            assert "${r.sessionId} ${r.longestRunS} ${got.rarity.word()} ${got.species}" == "${r.sessionId} ${r.longestRunS} ${r.rarity} ${r.species}"
+        }
+        let l = std.json.decode<WantLuck>(std.sys.Fs.read_text("../scripts/fixtures/visitor-vectors.json")?)?
+        assert l.rolls.len() > 50
+        for r in l.rolls {
+            let found: Set<str> = Set.new()
+            for s in r.found { found.insert(s.clone()) }
+            let got = roll(c, r.sessionId, r.longestRunS, r.epicsThisWeek, Luck { times: r.luck, found })
+            assert "${r.sessionId} ${r.luck} ${got.rarity.word()} ${got.species}" == "${r.sessionId} ${r.luck} ${r.rarity} ${r.species}"
+        }
+    } catch { _ => assert false }
+}
+
+// ---- against the TypeScript rules ----
+
+@derive(std.Json)
+priv struct WantPlant { species: str, rarity: str, planted_at: i64, deleted_at: Option<i64> }
+@derive(std.Json)
+priv struct WantGarden {
+    offset: i64
+    sessionId: str
+    longestRunS: i64
+    plantedAt: i64
+    plants: Vec<WantPlant>
+    legendaries: bool
+    bestStreak: i64
+    totalS: i64
+    luck: u32
+    species: str
+    rarity: str
+    slot: i64
+}
+@derive(std.Json)
+priv struct WantUnlock { kind: str, r#ref: str, at: i64 }
+@derive(std.Json)
+priv struct WantUnlocks { rows: Vec<WantUnlock>, sorted: Vec<WantUnlock> }
+@derive(std.Json)
+priv struct WantEnded { id: str, ended_at: i64 }
+@derive(std.Json)
+priv struct WantBackfill { rows: Vec<WantEnded>, sorted: Vec<str> }
+@derive(std.Json)
+priv struct Want { gardens: Vec<WantGarden>, unlocks: Vec<WantUnlocks>, backfills: Vec<WantBackfill> }
+
+test "planting, the unlock order and the backfill order match the TypeScript" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/plants.json")?)?
+        assert want.gardens.len() > 200
+        let c = species_catalog()
+        for g in want.gardens {
+            let plants: Vec<PlantLike> = []
+            for p in g.plants {
+                plants.push(PlantLike { species: p.species.clone(), rarity: rules.parse_rarity(p.rarity) ?? .Common, planted_at: p.planted_at, deleted_at: p.deleted_at })
+            }
+            let input = PlantInput {
+                session_id: g.sessionId.clone(), longest_run_s: g.longestRunS, planted_at: g.plantedAt, plants, legendaries: g.legendaries,
+                best_streak: g.bestStreak, total_s: g.totalS, luck: g.luck,
+            }
+            let got = choose_plant(c, input, base.zone.Zone.fixed(g.offset))
+            assert "${g.sessionId} ${got.rarity.word()} ${got.species} ${got.slot}" == "${g.sessionId} ${g.rarity} ${g.species} ${g.slot}"
+        }
+        for u in want.unlocks {
+            let rows: Vec<rules.Unlock> = []
+            for r in u.rows { rows.push(rules.Unlock { kind: rules.parse_unlock_kind(r.kind) ?? .Species, ref_id: r.r#ref.clone(), at: r.at }) }
+            sort_unlocks(mut rows)
+            let a = ""
+            for r in rows { a.push("${r.at} ${r.ref_id} ${r.kind.word()}, ") }
+            let b = ""
+            for r in u.sorted { b.push("${r.at} ${r.r#ref} ${r.kind}, ") }
+            assert a == b
+        }
+        for x in want.backfills {
+            let rows: Vec<Backfill> = []
+            for r in x.rows { rows.push(Backfill { id: r.id.clone(), ended_at: r.ended_at }) }
+            backfill_order(mut rows)
+            let ids: Vec<str> = []
+            for r in rows { ids.push(r.id.clone()) }
+            assert joined(ids) == joined(x.sorted.clone())
+        }
+    } catch { _ => assert false }
+}

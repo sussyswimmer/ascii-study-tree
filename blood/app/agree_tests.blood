@@ -1,0 +1,17 @@
+namespace app.agree
+
+// What two packages each know for themselves, and only the program sees side by side.
+
+test "the camera leaves free at the window's foot just what the composer takes" {
+    assert app.theme.COMPOSER_PX == app.theme.COMPOSER_H + app.theme.COMPOSER_GAP
+}
+
+test "the decorations the garden draws are the ones the rules hand out, in the order they are earned" {
+    let earned = rules.plants.decor_catalog().decorations
+    let drawn = scene.decor.catalog()
+    assert drawn.len() == earned.len() && drawn.len() > 0
+    for i in 0..drawn.len() {
+        assert drawn[i].id == earned[i].id
+        assert drawn[i].name == earned[i].name && drawn[i].hours == earned[i].hours.to_f64()
+    }
+}

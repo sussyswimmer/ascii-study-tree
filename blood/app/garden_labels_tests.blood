@@ -1,0 +1,29 @@
+namespace app.garden_labels
+
+test "a label is the subject's name in brackets, cut when it is long, with its hours while it is pointed at" {
+    assert label_text("Economics", 2100.0, false) == "[Economics]"
+    assert label_text("Economics", 2100.0, true) == "[Economics ${scene.labels.hours_text(2100.0)}]"
+    assert label_text("Fourteen parts", 0.0, false) == "[Fourteen parts]"
+    assert label_text("Fifteen letters", 0.0, false) == "[Fifteen lette~]"
+    // Letters are counted, not bytes.
+    assert label_text("数数数数数数数数数数数数数数", 0.0, false) == "[数数数数数数数数数数数数数数]"
+    assert label_text("数数数数数数数数数数数数数数数", 0.0, false) == "[数数数数数数数数数数数数数~]"
+    assert label_text("éclair éclair é", 0.0, false) == "[éclair éclair~]"
+}
+
+test "a label dims with its crown, fades on, and goes" {
+    assert label_light(10.0, 20.0, 30.0) == 1.0 && label_light(20.0, 20.0, 30.0) == 1.0
+    let was = 1.0
+    for i in 1..31 {
+        let k = label_light(20.0 + i.to_f64(), 20.0, 30.0)
+        assert k <= was
+        was = k
+    }
+    assert was == 0.0 && (label_light(26.0, 20.0, 30.0) - 0.22).abs() < 0.000001
+}
+
+test "a colour is scaled toward black part by part" {
+    assert dim(0x00C86432u32, 1.0) == 0x00C86432u32
+    assert dim(0x00C86432u32, 0.5) == 0x00643219u32
+    assert dim(0x00C86432u32, 0.0) == 0u32
+}

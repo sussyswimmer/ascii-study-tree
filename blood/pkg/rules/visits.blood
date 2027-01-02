@@ -1,0 +1,547 @@
+/// The first and returning visits (spec 2.8 "Closing and quitting", 2.11 "How P7 fills Settings and the first and returning visits"): when the garden
+/// counts as seen, what the what's-new card lists, where a card may stand so it never covers the tree, the tour's steps, the shape of its scrim, and what
+/// the recovery page says and offers.
+namespace rules.visits
+
+// ---- another garden in this one's place ----
+
+/// What of a garden tells it from another.
+@derive(Copy, Eq, Show)
+pub struct Seen { seed: u32, total_points: i64 }
+
+/// Whether the garden just read is another garden than the one shown (an import, a restored backup, a new garden after a recovery), so that nothing of
+/// the old one may linger. A garden keeps its seed for life and its total never drops (spec 2.5), so either of those changing says so. They cannot say it
+/// every time: a newer export of this same garden has its seed and more points, just as a garden that only grew has. So an import is also watched as it
+/// is made, and `swapped` says one has ended since the garden shown was read. Nothing before is a first read, not a change.
+pub fn replaced(before: Option<rules.visits.Seen>, next: rules.visits.Seen, swapped: bool) -> bool {
+    let .Some(was) = before else { return false }
+    swapped || was.seed != next.seed || next.total_points < was.total_points
+}
+
+/// The shell's panels that outlive a garden replaced under them: Settings alone, where the import was asked for and where it says how it ended.
+pub fn outlives(panel: Option<str>) -> bool {
+    let .Some(name) = panel else { return false }
+    name == "settings"
+}
+
+// ---- whether the window is up as the page loads ----
+
+/// Whether the main window is up once the page has loaded. `asked` is the window's own answer (after a start at login it is hidden and no event says so).
+/// `said` is what the shown event has said since the page began to listen, which it does before it asks: an event is newer than the answer, so it wins,
+/// and a window opened from the tray while the page was still loading is not left undrawn.
+pub fn shown_at_load(asked: bool, said: Option<bool>) -> bool { said ?? asked }
+
+// ---- when the garden counts as seen ----
+
+/// `Ask` is reading what is new, `Mark` marking the garden seen.
+@derive(Copy, Eq, Show)
+pub enum SeenStep { Ask, Mark }
+
+/// While the garden stays in sight it is marked seen this often, so a crash loses little.
+pub const SEEN_EVERY_MS: i64 = 300000
+
+/// What to ask of the store as the garden comes into sight or goes out of it (`was`, then `now`): coming into sight asks what is new and only then marks
+/// it seen, since marking resets what is counted from; going out of sight marks it once more. `quiet`: it came into sight by being opened on the recovery
+/// page, which is no return from time away, so nothing is asked.
+pub fn seen_steps(was: bool, now: bool, quiet: bool) -> Vec<rules.visits.SeenStep> {
+    if was == now { return [] }
+    if !now || quiet { return [.Mark] }
+    [.Ask, .Mark]
+}
+
+// ---- the what's-new card ----
+
+/// The most lines the card lists before "and N more".
+pub const NEWS_LINES: i64 = 6
+
+@derive(Copy, Eq, Show)
+pub enum NewsKind { Plant, Branch, Animals, Decor, Freeze, Streak }
+
+/// A line of the card. `fresh` is a plant of a new species; `color` is a branch's.
+@derive(Eq, Show)
+pub struct NewsLine {
+    kind: rules.visits.NewsKind
+    text: str
+    fresh: bool = false
+    color: str = ""
+}
+
+pub struct News {
+    /// "Since yesterday 21:40".
+    since: str
+    lines: Vec<rules.visits.NewsLine>
+    /// How many lines were left out: "and 3 more".
+    more: i64
+    /// "3 sessions to review", which opens the inbox; "" when nothing waits there.
+    inbox: str
+}
+
+/// The catalogues the card names things from. Read them once and keep them.
+pub struct Catalogs {
+    species: rules.plants.SpeciesCatalog
+    animals: rules.plants.AnimalCatalog
+    decor: rules.plants.DecorCatalog
+}
+
+pub fn catalogs() -> rules.visits.Catalogs {
+    rules.visits.Catalogs { species: rules.plants.species_catalog(), animals: rules.plants.animal_catalog(), decor: rules.plants.decor_catalog() }
+}
+
+/// Whole glyph cells a branch grew, by its drawn length at the opening camera: `cell_units` is how many world units one cell spans there, and
+/// `bough_length` is the tree's length of a branch for its points (`scene.tree.bough_length`).
+pub fn cells_grown(from: i64, to: i64, cell_units: f64, bough_length: |f64| -> f64) -> i64 {
+    if !(cell_units > 0.0) { return 0 }
+    let cells = ((bough_length(to.to_f64()) - bough_length(from.to_f64())) / cell_units + 0.000000001).floor()
+    std.num.max(0, cells.to_i64())
+}
+
+/// The focused minutes behind a branch's growth, for a branch that grew less than a cell. The store counts growth in points, which are minutes weighed by
+/// the multipliers (spec 2.5), so `points` alone says up to half as much again as was studied. `week` is the subject's real minutes on each of the last 7
+/// local days, today first (empty for a subject the garden no longer has), and `days` how many days ago the garden was last seen: no more was studied
+/// since then than on those days together. The smaller of the two is said. It is exact when nothing else was studied on the day the garden was last seen,
+/// and never more than the points.
+pub fn minutes_grown(points: f64, week: [i64], days: i64) -> i64 {
+    let grown = std.num.max(1, points.floor().to_i64())
+    if days < 0 || days >= week.len().to_i64() { return grown }
+    let studied: i64 = 0
+    for d in 0..days + 1 { studied += std.num.max(0, week[d.to_u64()]) }
+    std.num.max(1, std.num.min(grown, studied))
+}
+
+/// "Economics branch grew 4 cells.", or by its minutes when that is under one cell: "Economics branch grew for 12m.". `minutes` are `minutes_grown`'s;
+/// left out, its points stand for them, as on a branch's label.
+pub fn branch_text(name: str, from: i64, to: i64, cell_units: f64, minutes: Option<i64>, bough_length: |f64| -> f64) -> str {
+    let cells = rules.visits.cells_grown(from, to, cell_units, { p => bough_length(p) })
+    if cells >= 1 { return "$name branch grew ${rules.shell_stats.count_text(cells, "cell", .None)}." }
+    "$name branch grew for ${rules.shell.minutes_text(minutes ?? std.num.max(1, to - from))}."
+}
+
+const SHORT_DAYS: [str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+/// When the garden was last seen: "Since 09:12" earlier today, "Since yesterday 21:40", "Since Mon 14 Dec".
+pub fn since_text(since: i64, now: i64, zone: base.zone.Zone) -> str {
+    let days = zone.days_apart(since, now)
+    if days <= 0 { return "Since ${rules.shell_detect.time_text(since, zone)}" }
+    if days == 1 { return "Since yesterday ${rules.shell_detect.time_text(since, zone)}" }
+    let date = zone.day(since)
+    let b: [u8] = date
+    let month = (b[5] - '0').to_u64() * 10 + (b[6] - '0').to_u64()
+    let day = (b[8] - '0').to_u64() * 10 + (b[9] - '0').to_u64()
+    "Since ${SHORT_DAYS[(zone.weekday(since) % 7).to_u64()]} $day ${rules.shell_collection.MONTHS[month - 1]}"
+}
+
+/// What the card lists (spec 2.11), in this order: each new plant (the store gives new species first), each branch that grew (most grown first), the
+/// animals that came (one line for them all), the decorations earned (one line too), a freeze that was used, a streak that ended. At most `cap` lines
+/// (`NEWS_LINES`, or fewer where the window leaves the card less room), then how many more there are. The line that opens the inbox stands apart, after
+/// them, and counts as one of the lines, so a long list never hides the one line that can be acted on. `subjects` give each subject's real minutes a day,
+/// for a branch that grew less than a cell.
+pub fn news_of(
+    news: rules.WhatsNew,
+    cell_units: f64,
+    now: i64,
+    zone: base.zone.Zone,
+    cap: i64,
+    subjects: [rules.Subject],
+    names: rules.visits.Catalogs,
+    bough_length: |f64| -> f64,
+) -> rules.visits.News {
+    let all: Vec<rules.visits.NewsLine> = []
+    let days = zone.days_apart(news.since, now)
+    for p in news.plants {
+        let text = rules.shell_collection.plant_note(p.species, p.rarity, p.is_new, names.species)
+        all.push(rules.visits.NewsLine { kind: .Plant, text, fresh: p.is_new })
+    }
+    for b in news.branches {
+        let week: Vec<i64> = []
+        for s in subjects {
+            if s.id != b.subject_id { continue }
+            for m in s.week { week.push(m) }
+        }
+        let minutes = rules.visits.minutes_grown((b.to - b.from).to_f64(), week, days)
+        let text = rules.visits.branch_text(b.name, b.from, b.to, cell_units, .Some(minutes), { p => bough_length(p) })
+        all.push(rules.visits.NewsLine { kind: .Branch, text, color: b.color.clone() })
+    }
+    if news.animals.len() > 0 {
+        all.push(rules.visits.NewsLine { kind: .Animals, text: rules.shell_collection.animals_note(news.animals, names.animals) })
+    }
+    if news.decor.len() > 0 {
+        all.push(rules.visits.NewsLine { kind: .Decor, text: rules.shell_collection.decor_note(news.decor, names.decor) })
+    }
+    if news.freezes_used == 1 {
+        all.push(rules.visits.NewsLine { kind: .Freeze, text: "A streak freeze covered a missed day." })
+    } else if news.freezes_used > 1 {
+        all.push(rules.visits.NewsLine { kind: .Freeze, text: "${news.freezes_used} streak freezes covered missed days." })
+    }
+    if news.streak_ended is .Some(lost) {
+        if lost > 0 { all.push(rules.visits.NewsLine { kind: .Streak, text: "Your $lost-day streak ended." }) }
+    }
+    let inbox = if news.inbox > 0 { "${rules.shell_stats.count_text(news.inbox, "session", .None)} to review" } else { "" }
+    let taken: i64 = if inbox == "" { 0 } else { 1 }
+    let room = std.num.max(1, std.num.min(NEWS_LINES, cap) - taken).to_u64()
+    let total = all.len()
+    let lines: Vec<rules.visits.NewsLine> = []
+    for i in 0..std.num.min(total, room) {
+        let l = all[i]
+        lines.push(rules.visits.NewsLine { kind: l.kind, text: l.text.clone(), fresh: l.fresh, color: l.color.clone() })
+    }
+    let more = (total - lines.len()).to_i64()
+    rules.visits.News { since: rules.visits.since_text(news.since, now, zone), lines, more, inbox }
+}
+
+/// A shape the card may take: which of its widths, and how many lines.
+@derive(Copy, Eq, Show)
+pub struct NewsShape { size: u8, cap: i64 }
+
+priv fn shape(size: u8, cap: i64) -> rules.visits.NewsShape { rules.visits.NewsShape { size, cap } }
+
+/// The shapes the card may take, tried in this order until one stands clear of the tree: its widest with every line first, then narrower (a narrow window
+/// leaves only a strip beside the tree), then with fewer lines.
+pub fn news_shapes() -> [rules.visits.NewsShape; 8] {
+    [shape(0, 6), shape(1, 6), shape(2, 6), shape(3, 6), shape(0, 4), shape(3, 4), shape(0, 3), shape(3, 3)]
+}
+
+/// "and 3 more".
+pub fn more_text(n: i64) -> str { "and $n more" }
+
+priv fn news_count(view: rules.visits.News) -> i64 { view.lines.len().to_i64() + view.more + if view.inbox != "" { 1 } else { 0 } }
+
+/// What a screen reader hears when the card shows without taking focus.
+pub fn news_said(view: rules.visits.News) -> str { "What's new: ${rules.shell_stats.count_text(news_count(view), "thing", .None)}. Escape closes it." }
+
+/// What is said, and shown under the top line, when there is news and no room for its card yet (a panel in the way, a small window).
+pub fn news_waiting(view: rules.visits.News) -> str {
+    let n = news_count(view)
+    "What's new: ${rules.shell_stats.count_text(n, "thing", .None)}. ${if n == 1 { "It shows" } else { "They show" }} when there is room."
+}
+
+@derive(Copy, Eq, Show)
+pub enum Entrance { Focus, Say, Wait }
+
+/// How the card makes itself known (spec 2.11). It takes focus only when it can show the moment the news comes and nobody is typing: then it is read out,
+/// and Escape and Tab start from it. Someone typing keeps their place and is told. News that must wait for room is told at once, and its card, when it
+/// shows later, is told again and never takes focus: by then the user is in the middle of something else.
+pub fn news_entrance(arrived_clear: bool, later: bool, typing: bool) -> rules.visits.Entrance {
+    if later { return .Say }
+    if !arrived_clear { return .Wait }
+    if typing { .Say } else { .Focus }
+}
+
+// ---- where a card may stand ----
+
+/// A box in the window, in points.
+@derive(Copy, Eq, Show)
+pub struct Box { x: f64, y: f64, w: f64, h: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct Size { w: f64, h: f64 }
+
+/// A card's top left corner.
+@derive(Copy, Eq, Show)
+pub struct At { x: f64, y: f64 }
+
+/// Whether two boxes come within `gap` of each other.
+pub fn near(a: rules.visits.Box, b: rules.visits.Box, gap: f64) -> bool {
+    a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap
+}
+
+/// The area two boxes share.
+priv fn shared(a: rules.visits.Box, b: rules.visits.Box) -> f64 {
+    let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x)
+    let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y)
+    if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
+}
+
+/// The smallest box around some boxes, or nothing for none.
+pub fn around(boxes: [rules.visits.Box]) -> Option<rules.visits.Box> {
+    if boxes.len() == 0 { return .None }
+    let x0 = boxes[0].x
+    let y0 = boxes[0].y
+    let x1 = boxes[0].x + boxes[0].w
+    let y1 = boxes[0].y + boxes[0].h
+    for b in boxes {
+        x0 = x0.min(b.x)
+        y0 = y0.min(b.y)
+        x1 = x1.max(b.x + b.w)
+        y1 = y1.max(b.y + b.h)
+    }
+    .Some(rules.visits.Box { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+}
+
+/// A box grown by `by` on every side, then cut to the part inside `within`. Nothing when none of it is inside.
+pub fn fitted(box: rules.visits.Box, by: f64, within: rules.visits.Box) -> Option<rules.visits.Box> {
+    let x0 = within.x.max(box.x - by)
+    let y0 = within.y.max(box.y - by)
+    let x1 = (within.x + within.w).min(box.x + box.w + by)
+    let y1 = (within.y + within.h).min(box.y + box.h + by)
+    if x1 - x0 >= 1.0 && y1 - y0 >= 1.0 { .Some(rules.visits.Box { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }) } else { .None }
+}
+
+/// Where a card stands, and whether that is clear of everything it was to keep off.
+@derive(Copy, Eq, Show)
+pub struct Placed { x: f64, y: f64, clear: bool }
+
+/// Where a card of `size` stands: the first of `places` (top left corners, in order of preference) at which it comes within `gap` of none of the boxes in
+/// `keep`. When none is clear, the place that covers the least of them, marked not clear. `held` is where it stands now: it stays there while that is
+/// still clear, so a card never hops about as the view drifts.
+pub fn place_card(
+    size: rules.visits.Size,
+    places: [rules.visits.At],
+    keep: [rules.visits.Box],
+    gap: f64,
+    held: Option<rules.visits.At>,
+) -> Option<rules.visits.Placed> {
+    let order: Vec<rules.visits.At> = []
+    if held is .Some(h) {
+        for p in places {
+            if p.x == h.x && p.y == h.y {
+                order.push(h)
+                break
+            }
+        }
+    }
+    for p in places { order.push(p) }
+    let least: Option<rules.visits.Placed> = .None
+    let least_area: f64 = 0.0
+    for p in order {
+        let card = rules.visits.Box { x: p.x, y: p.y, w: size.w, h: size.h }
+        let area: f64 = 0.0
+        let touched = false
+        for k in keep {
+            if !rules.visits.near(card, k, gap) { continue }
+            touched = true
+            area += shared(card, k) + 1.0
+        }
+        if !touched { return .Some(rules.visits.Placed { x: p.x, y: p.y, clear: true }) }
+        if least is .None || area < least_area {
+            least = .Some(rules.visits.Placed { x: p.x, y: p.y, clear: false })
+            least_area = area
+        }
+    }
+    least
+}
+
+priv fn at(x: f64, y: f64) -> rules.visits.At { rules.visits.At { x, y } }
+
+/// The four corners of the room the garden leaves free (inside the rail, under the top line, above the composer), as places for a card: the lower corners
+/// first, since a tree is widest at its crown, then the upper ones. A card too big for the room gets no place.
+pub fn corner_places(room: rules.visits.Box, size: rules.visits.Size) -> Vec<rules.visits.At> {
+    if size.w > room.w || size.h > room.h { return [] }
+    let left = base.round_up(room.x)
+    let right = base.round_up(room.x + room.w - size.w)
+    let top = base.round_up(room.y)
+    let bottom = base.round_up(room.y + room.h - size.h)
+    [at(right, bottom), at(left, bottom), at(right, top), at(left, top)]
+}
+
+/// Places for a card that points at `target`, in order: to its right, to its left, above it and below it, each `gap` off and kept inside `room` (where a
+/// side has no room for the card, that place is left out). Beside the target the card lines up with its top; above and below, with its middle.
+pub fn beside_places(room: rules.visits.Box, size: rules.visits.Size, target: rules.visits.Box, gap: f64) -> Vec<rules.visits.At> {
+    let out: Vec<rules.visits.At> = []
+    if size.w > room.w || size.h > room.h { return out }
+    let clamp_x = base.round_up((room.x + room.w - size.w).min(room.x.max(target.x + target.w / 2.0 - size.w / 2.0)))
+    let clamp_y = base.round_up((room.y + room.h - size.h).min(room.y.max(target.y)))
+    if target.x + target.w + gap + size.w <= room.x + room.w { out.push(at(base.round_up(target.x + target.w + gap), clamp_y)) }
+    if target.x - gap - size.w >= room.x { out.push(at(base.round_up(target.x - gap - size.w), clamp_y)) }
+    if target.y - gap - size.h >= room.y { out.push(at(clamp_x, base.round_up(target.y - gap - size.h))) }
+    if target.y + target.h + gap + size.h <= room.y + room.h { out.push(at(clamp_x, base.round_up(target.y + target.h + gap))) }
+    out
+}
+
+// ---- the tour ----
+
+@derive(Copy, Eq, Show)
+pub enum TourTarget { Tree, Composer, Rail, Plants }
+
+@derive(Eq, Show)
+pub struct TourStep {
+    target: rules.visits.TourTarget
+    title: str
+    text: str
+}
+
+priv fn step(target: rules.visits.TourTarget, title: str, text: str) -> rules.visits.TourStep {
+    rules.visits.TourStep { target, title: title.clone(), text: text.clone() }
+}
+
+/// The tour's 4 steps (spec 2.11): the tree and its branches, the composer, the rail and the sidebar, plants and the Review inbox.
+pub fn tour() -> Vec<rules.visits.TourStep> { rules.visits.tour_steps(false, false) }
+
+/// The tour's steps as they are said now: with a session of the user's own running, the second is about the timer on screen (the composer is then the
+/// timer bar, with no box to type in and no Start); with the sidebar pinned, the third is about it (it is already out, so there is no rail to rest the
+/// pointer on).
+pub fn tour_steps(running: bool, pinned: bool) -> Vec<rules.visits.TourStep> {
+    let composer = if running {
+        step(.Composer, "Your session", "A session is running. The bar shows its time, and it runs until you press Stop. A session counts from 10 minutes.")
+    } else {
+        step(.Composer, "Start here", "Type a subject and press Start. The timer runs until you press Stop. A session counts from 10 minutes.")
+    }
+    let rail = if pinned {
+        step(.Rail, "Everything else", "The sidebar holds the Inbox, Stats, your Collection, Rules and Settings, then your sections and their subjects. Take the pin out and it folds to a rail.")
+    } else {
+        step(.Rail, "Everything else", "The rail holds the Inbox, Stats, your Collection, Rules and Settings, and a badge for each subject. Rest the pointer on it and the full list slides out.")
+    }
+    [
+        step(.Tree, "Your tree", "One tree, with a branch for each subject in its own colour. It grows while you study, a little every few minutes."),
+        composer,
+        rail,
+        step(.Plants, "Plants and the Inbox", "Every session that counts plants one plant by the tree. Study that Tilth notices on its own waits in the Inbox until you plant it."),
+    ]
+}
+
+/// The setting that says whether the tour is still owed: "0" owed (onboarding writes it as it ends), "1" finished or skipped, unset in a garden from
+/// before there was a tour.
+pub const TOUR_DONE: str = "tour.done"
+
+/// Whether the tour shows: Settings asked for it, or the garden still owes it. A garden with no value is not shown it unasked.
+pub fn tour_wanted(setting: Option<str>, asked: bool) -> bool {
+    if asked { return true }
+    let .Some(value) = setting else { return false }
+    value == "0"
+}
+
+@derive(Copy, Eq, Show)
+pub enum TourTurn { Next, Back }
+
+/// The step after Next or Back, or None after the last step's Next. Back on the first step stays there.
+pub fn tour_move(from: i64, turn: rules.visits.TourTurn, steps: i64) -> Option<i64> {
+    if turn == .Back { return .Some(std.num.max(0, from - 1)) }
+    if from + 1 >= steps { .None } else { .Some(from + 1) }
+}
+
+/// What a screen reader hears at each step.
+pub fn tour_said(index: i64, steps: [rules.visits.TourStep]) -> str {
+    if index < 0 || index >= steps.len().to_i64() { return "" }
+    let i = index.to_u64()
+    "Step ${index + 1} of ${steps.len()}. ${steps[i].title}. ${steps[i].text}"
+}
+
+priv fn px(n: f64) -> str { "${base.round_up(n).to_i64()}px" }
+
+priv fn point(x: f64, y: f64) -> str { "${px(x)} ${px(y)}" }
+
+/// The tour's scrim as one polygon, filled by the even-odd rule: round the window, then out to each hole, round it and back, so the holes are cut out and
+/// the rest dims. Its points, in order.
+pub fn scrim_points(w: f64, h: f64, holes: [rules.visits.Box]) -> Vec<rules.visits.At> {
+    let points: Vec<rules.visits.At> = [at(0.0, 0.0), at(w, 0.0), at(w, h), at(0.0, h), at(0.0, 0.0)]
+    for b in holes {
+        points.push(at(b.x, b.y))
+        points.push(at(b.x, b.y + b.h))
+        points.push(at(b.x + b.w, b.y + b.h))
+        points.push(at(b.x + b.w, b.y))
+        points.push(at(b.x, b.y))
+        points.push(at(0.0, 0.0))
+    }
+    points
+}
+
+/// The same shape in words, as a clip path reads it.
+pub fn scrim_shape(w: f64, h: f64, holes: [rules.visits.Box]) -> str {
+    let words: Vec<str> = []
+    for p in rules.visits.scrim_points(w, h, holes) { words.push(point(p.x, p.y)) }
+    "polygon(evenodd, ${std.text.join(words, ", ")})"
+}
+
+// ---- the recovery page ----
+
+/// A question asked before a choice is done.
+@derive(Eq, Show)
+pub struct Confirm { title: str, text: str, yes: str, no: str }
+
+pub struct RecoveryChoice {
+    /// What recovery is asked to do; None is to quit.
+    action: Option<rules.Recover>
+    label: str
+    /// The one way on that the page leads with.
+    primary: bool = false
+    confirm: Option<rules.visits.Confirm> = .None
+}
+
+pub struct RecoveryView {
+    title: str
+    /// The store's own sentence for why.
+    reason: str
+    /// What happens next, and to the file that would not open: short paragraphs.
+    notes: Vec<str>
+    /// The quiet way out first, the way on last.
+    choices: Vec<rules.visits.RecoveryChoice>
+}
+
+priv fn quit() -> rules.visits.RecoveryChoice { rules.visits.RecoveryChoice { action: .None, label: "Quit" } }
+
+/// What the recovery page says and offers (spec 2.11 "Recovery"). A damaged garden: Restore the backup from <date> when there is one, Start a new garden
+/// (asked first), and Quit. A file that is only busy: Try again and Quit. A garden from a newer Tilth: Quit alone.
+pub fn recovery_view(r: rules.Recovery) -> rules.visits.RecoveryView {
+    if r.kind == .Newer {
+        return rules.visits.RecoveryView {
+            title: "This garden needs a newer Tilth",
+            reason: r.reason.clone(),
+            notes: ["Your garden is left exactly as it is. Nothing was changed or moved."],
+            choices: [quit()],
+        }
+    }
+    if r.kind == .Busy {
+        return rules.visits.RecoveryView {
+            title: "Tilth could not open your garden",
+            reason: r.reason.clone(),
+            notes: ["The garden itself is not at fault, and nothing was changed or moved. Once that is put right, try again."],
+            choices: [quit(), rules.visits.RecoveryChoice { action: .Some(.Again), label: "Try again", primary: true }],
+        }
+    }
+    let day = if r.backup is .Some(date) { rules.shell_collection.day_text(date) } else { "" }
+    let has = r.backup is .Some(_)
+    let fresh = rules.visits.RecoveryChoice {
+        action: .Some(.New),
+        label: "Start a new garden",
+        primary: !has,
+        confirm: .Some(rules.visits.Confirm {
+            title: "Start a new garden?",
+            text: "It starts empty, with a new tree. The file that would not open is kept under a new name${if has { ", and so is the backup" } else { "" }}.",
+            yes: "Start a new garden",
+            no: "Go back",
+        }),
+    }
+    let backup_note = if has {
+        "A backup from $day opens. It holds your garden as it was then, without anything studied since."
+    } else {
+        "There is no backup that opens."
+    }
+    let choices: Vec<rules.visits.RecoveryChoice> = [quit(), fresh]
+    if has { choices.push(rules.visits.RecoveryChoice { action: .Some(.Restore), label: "Restore the backup from $day", primary: true }) }
+    rules.visits.RecoveryView {
+        title: "Tilth could not open your garden",
+        reason: r.reason.clone(),
+        notes: [backup_note, "The file that would not open is kept under a new name. It is never deleted."],
+        choices,
+    }
+}
+
+/// What is said once the page has opened the garden, since the page goes and the garden stands in its place with no word: which backup it is, or that the
+/// garden is open. A new garden says nothing here: its first question (onboarding) is read out as it shows.
+pub fn opened_text(action: rules.Recover, recovery: rules.Recovery) -> str {
+    if action == .New { return "" }
+    if action == .Restore && recovery.backup is .Some(date) { return "The backup from ${rules.shell_collection.day_text(date)} is open." }
+    "Your garden is open."
+}
+
+/// What the page says while the store works, which can take 10 seconds or more.
+pub fn working_text(action: rules.Recover) -> str {
+    let what = match action { .Restore => "Restoring the backup.", .New => "Starting a new garden.", .Again => "Trying again." }
+    "$what This can take a few seconds."
+}
+
+/// What the page says when a try fails: the store's own words. When they only repeat the reason the page already gives (the file is still in use, still
+/// damaged), it says that the try changed nothing instead of saying the same line twice.
+pub fn failure_text(message: str, reason: str) -> str {
+    let said = rules.classify.trim(message)
+    if said == "" || said == rules.classify.trim(reason) { return "Tilth tried, and the garden still would not open." }
+    said
+}
+
+/// The cells of the bar that moves while the store works: a short lit run going round. `tick` counts up.
+pub fn working_cells(tick: f64, cells: i64, run: i64) -> Vec<bool> {
+    let out: Vec<bool> = []
+    if cells <= 0 { return out }
+    let from = std.i64.rem_floor(tick.floor().to_i64(), cells)
+    for i in 0..cells { out.push((i - from + cells) % cells < run) }
+    out
+}

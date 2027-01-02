@@ -1,0 +1,214 @@
+/// The connection between Tilth and the program a browser starts (`link.host`): a Unix socket in Tilth's own folder on Linux and macOS, a named pipe on Windows,
+/// for this user alone and with no network port. What goes over it is lines of JSON, one message a line.
+///
+/// Tilth's side never waits: `Server.step` takes what has come and sends what it can, and is called again a little later. What is said may hold the link, so no error
+/// and no message of this module repeats any of it.
+namespace link.pipe
+
+/// No message of the extension's is near this. A longer line is not one of its, and ends the connection.
+pub const LINE_MAX: u64 = 65536
+
+priv const LINE_END: u8 = 10
+
+// At most this much is read from one browser in one step, so that none can keep the app from its other work.
+priv const AT_ONCE: u64 = 262144
+
+// How long nobody is let in after that went wrong: out of files, or the like, which may pass.
+priv const PAUSE_MS: i64 = 1000
+
+/// What the connection is called for the garden in the folder `dir`: on Windows the pipe's name, which follows from the folder, so that each user has one of their
+/// own; elsewhere the socket's file in it.
+pub fn name_for(windows: bool, dir: str) -> str { if windows { pipe_name(dir) } else { std.path.join_in(.Posix, dir, "link.sock") } }
+
+@overflow(wrap)
+priv fn hash(text: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    let bytes: [u8] = text
+    for b in bytes { h = (h ^ b.to_u64()) * 0x100000001b3 }
+    h
+}
+
+priv fn pipe_name(dir: str) -> str { "\\\\.\\pipe\\${desk.folders.APP_ID}.${std.text.fmt_hex_u64(hash(std.text.lower(dir)), 16)}" }
+
+priv fn name_here(dir: str) -> str { name_for(std.os.target() is .Windows, dir) }
+
+/// What the system says of an error of its own.
+pub fn why(said: i64) -> str {
+    let code = std.num.clamp(0 - said, 0, 2147483647).to_i32()
+    if std.os.target() is .Windows { return "system error $code" }
+    "${std.os.Errno { code }.message()} (system error $code)"
+}
+
+/// One side of a connection: what came and is not read yet, and what is still to go.
+pub struct Wire {
+    priv end: i64
+    priv coming: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// How far `coming` was searched for the end of a line.
+    priv searched: u64 = 0
+    priv going: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The other side has gone, or said what it never should.
+    priv over: bool = false
+}
+
+pub fn Wire.end(w: Wire) -> i64 { w.end }
+/// The other side has gone, and what it said before was taken.
+pub fn Wire.gone(w: Wire) -> bool { w.over }
+/// Whether something is still to go.
+pub fn Wire.waiting(w: Wire) -> bool { !w.going.is_empty() }
+
+/// Takes what has come. False when there was nothing.
+pub fn Wire.take(mut w: Wire) -> bool needs { link.Sys } {
+    if w.over { return false }
+    let room: [u8; 4096] = [0; 4096]
+    let n = link.Sys.raw_read(w.end, mut room)
+    if n < 0 { w.over = true }
+    if n <= 0 { return false }
+    w.coming.push_bytes(room[..n.to_u64()])
+    true
+}
+
+/// The next whole line of what has come, without its end. None when there is none yet; `broken` when what came is no line: it has no end, or is not UTF-8.
+pub fn Wire.line(mut w: Wire, mut broken: bool) -> Option<str> {
+    let bytes = w.coming.view_of()
+    let at = w.searched
+    while at < bytes.len() && bytes[at] != LINE_END { at = at + 1 }
+    w.searched = at
+    if at > LINE_MAX {
+        broken = true
+        return .None
+    }
+    if at == bytes.len() { return .None }
+    let text = (try w.coming.to_str_range(0, at)).ok()
+    w.coming.consume(at + 1)
+    w.searched = 0
+    if text is .None { broken = true }
+    text
+}
+
+/// Adds a line to what is to go. An end of line inside it is only ever space between JSON's parts.
+pub fn Wire.say(mut w: Wire, bytes: [u8]) {
+    for b in bytes { w.going.push_byte(if b == LINE_END { 32u8 } else { b }) }
+    w.going.push_byte(LINE_END)
+}
+
+/// Sends what the other side takes now. False when it has gone.
+pub fn Wire.send(mut w: Wire) -> bool needs { link.Sys } {
+    while !w.going.is_empty() {
+        let n = link.Sys.raw_write(w.end, w.going.view_of())
+        if n < 0 {
+            w.going.clear()
+            return false
+        }
+        if n == 0 { break }
+        w.going.consume(n.to_u64())
+    }
+    true
+}
+
+pub fn Wire.close(mut w: Wire) needs { link.Sys } {
+    w.over = true
+    link.Sys.raw_close(w.end)
+}
+
+/// Connects to the Tilth that has the garden in `dir`. None when none runs.
+pub fn connect(dir: str) -> Option<Wire> needs { link.Sys } {
+    let end = link.Sys.raw_connect(name_here(dir))
+    if end <= 0 { .None } else { .Some(Wire { end }) }
+}
+
+/// What came of a step, in order. A connection is a number, never used twice.
+@derive(Eq)
+pub enum Event {
+    Opened(u64),
+    Line(u64, str),
+    Closed(u64),
+}
+
+priv struct Caller { id: u64, wire: Wire }
+
+/// Tilth's side: whoever connects, each with a number.
+pub struct Server {
+    /// 0 when nobody can be heard.
+    priv ear: i64
+    priv callers: Vec<Caller> = []
+    priv next: u64 = 1
+    /// Nobody is let in before this moment.
+    priv deaf_until: i64 = 0
+}
+
+/// One that hears nobody.
+pub fn Server.none() -> Server { Server { ear: 0 } }
+
+/// Listens for the garden in `dir`. Tilth has the garden's lock before it listens, so a socket left there by a crash is no one's.
+pub fn listen(dir: str) -> Server needs { link.Sys, std.sys.Fs } fails { rules.names.Refused } {
+    let name = name_here(dir)
+    // One that cannot go is in the way of listening, which then says so.
+    if !(std.os.target() is .Windows) { let _ = (try std.sys.Fs.remove(name)).ok() }
+    let ear = link.Sys.raw_listen(name)
+    if ear <= 0 { fail rules.names.Refused { message: why(ear) } }
+    Server { ear }
+}
+
+/// Lets in who has called, and takes and sends what there is. `now` is in ms of a clock nobody can set.
+pub fn Server.step(mut s: Server, now: i64) -> Vec<Event> needs { link.Sys, std.sys.Stdio } {
+    let out: Vec<Event> = []
+    while s.ear != 0 && now >= s.deaf_until {
+        let end = link.Sys.raw_accept(s.ear)
+        if end == 0 { break }
+        if end < 0 {
+            std.sys.Stdio.eprintln("tilth: a browser could not connect: ${why(end)}")
+            s.deaf_until = now + PAUSE_MS
+            break
+        }
+        out.push(.Opened(s.next))
+        s.callers.push(Caller { id: s.next, wire: Wire { end } })
+        s.next = s.next + 1
+    }
+    let i: u64 = 0
+    while i < s.callers.len() {
+        let id = s.callers[i].id
+        let broken = false
+        let read: u64 = 0
+        let more = false
+        while !broken {
+            if s.callers[i].wire.line(mut broken) is .Some(text) {
+                read = read + text.len() + 1
+                out.push(.Line(id, text))
+                if read >= AT_ONCE {
+                    more = true
+                    break
+                }
+            } else if !broken && !s.callers[i].wire.take() { break }
+        }
+        if broken || (s.callers[i].wire.over && !more) {
+            s.callers[i].wire.close()
+            out.push(.Closed(id))
+            let _ = s.callers.try_remove(i)
+        } else {
+            // Gone in the meantime: the next step hears it.
+            let _ = s.callers[i].wire.send()
+            i = i + 1
+        }
+    }
+    out
+}
+
+/// Sends a line to one of them, now as far as it goes and the rest in the next steps. One that has gone hears nothing.
+pub fn Server.say(mut s: Server, id: u64, text: str) needs { link.Sys } {
+    for i in 0..s.callers.len() {
+        if s.callers[i].id == id {
+            s.callers[i].wire.say(text)
+            let _ = s.callers[i].wire.send()
+        }
+    }
+}
+
+/// Whether anybody is connected.
+pub fn Server.busy(s: Server) -> bool { !s.callers.is_empty() }
+
+pub fn Server.close(mut s: Server) needs { link.Sys } {
+    for i in 0..s.callers.len() { s.callers[i].wire.close() }
+    s.callers.clear()
+    if s.ear != 0 { link.Sys.raw_deafen(s.ear) }
+    s.ear = 0
+}

@@ -1,0 +1,671 @@
+/// The study tree's mesh, held to what the garden builds (tools/vectors/skin.ts) and to its rules: colours on their own limbs, the glint at the tips that grew,
+/// the leaf budget, quiet growth, and the tree in parts being the whole tree.
+namespace scene.skin
+
+const COLOURS: [str; 4] = ["#A63A2B", "#2F4A8A", "#1F6B52", "#855510"]
+/// The points of the tree the look was approved with.
+const DEMO: [f64; 4] = [900.0, 720.0, 420.0, 260.0]
+
+// ---- against the garden's own meshes ----
+
+@derive(std.Json)
+priv struct WantMesh {
+    verts: u32, tris: u32, dots: u64, marks: f64, index: f64, ramps: f64, gust: f64, kind: f64,
+    sums: Vec<f64>, bounds: Vec<f64>, at: Vec<Vec<f64>>,
+}
+@derive(std.Json)
+priv struct Case { name: str, seed: u32, points: Vec<f64>, leaf: f64, colors: Vec<str>, before: Vec<f64>, mesh: WantMesh }
+@derive(std.Json)
+priv struct Glow { colour: str, glow: Vec<f64> }
+@derive(std.Json)
+priv struct Golden { fresh_tip: f64, leaf_budget: u32, glows: Vec<Glow>, ramps: u64, palette: f64, cases: Vec<Case> }
+
+priv fn close(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
+
+/// Every value weighted by its place in the list, so a swap shows.
+priv fn sum(list: [f64]) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..list.len() { s += list[i] * (i % 89 + 1).to_f64() }
+    s
+}
+priv fn sum_f32(list: [f32]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum_u8(list: [u8]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum_u16(list: [u16]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum_u32(list: [u32]) -> f64 { sum(list.map { x => x.to_f64() }) }
+
+/// Notes each way a mesh is not the one wanted.
+priv fn compare(mut wrong: Vec<str>, name: str, m: scene.Mesh, w: WantMesh) {
+    if m.verts != w.verts || m.tris != w.tris || m.dots.len() != w.dots { wrong.push("${name}: ${m.verts} vertices and ${m.tris} triangles, not ${w.verts} and ${w.tris}") }
+    if sum_u32(m.index) != w.index { wrong.push("${name}: index") }
+    if sum_u16(m.ramp) != w.ramps { wrong.push("${name}: ramp") }
+    if sum_u8(m.gust) != w.gust { wrong.push("${name}: gust") }
+    if sum_u8(m.kind) != w.kind { wrong.push("${name}: kind") }
+    if (if m.fresh.len() == 0 { -1.0 } else { sum_u8(m.fresh) }) != w.marks { wrong.push("${name}: fresh") }
+    // Each value may be a last place of an f32 off.
+    let slack = 1e-5 * m.verts.to_f64()
+    let sums = [sum_f32(m.pos), sum_f32(m.from), sum_f32(m.via), sum_f32(m.nrm), sum_f32(m.birth), sum_f32(m.span), sum_f32(m.ao), sum_f32(m.sway), sum_f32(m.tone)]
+    for i in 0..9 { if !close(sums[i], w.sums[i], slack) { wrong.push("${name} list ${i}: ${sums[i]} is not ${w.sums[i]}") } }
+    let bounds = [m.top, m.floor, m.ball.x, m.ball.y, m.ball.z, m.ball.r]
+    for i in 0..6 { if !close(bounds[i], w.bounds[i], 1e-9) { wrong.push("${name} bound ${i}: ${bounds[i]} is not ${w.bounds[i]}") } }
+    for row in w.at {
+        let v = row[0].to_u64()
+        if v >= m.verts.to_u64() { continue }
+        let got: Vec<f32> = []
+        for i in 0..3 { got.push(m.pos[v * 3 + i]) }
+        for i in 0..3 { got.push(m.from[v * 3 + i]) }
+        for i in 0..3 { got.push(m.via[v * 3 + i]) }
+        for i in 0..3 { got.push(m.nrm[v * 3 + i]) }
+        for x in [m.birth[v], m.span[v], m.ao[v], m.sway[v], m.tone[v], m.kind[v].to_f32(), m.gust[v].to_f32()] { got.push(x) }
+        for i in 0..got.len() { if !close(got[i].to_f64(), row[1 + i], 1e-5) { wrong.push("${name} vertex ${v} value ${i}: ${got[i]} is not ${row[1 + i]}") } }
+    }
+}
+
+test "skin: every mesh is the garden's" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Golden>(std.sys.Fs.read_text("pkg/scene/vectors/skin.json")?)?
+        assert FRESH_TIP == want.fresh_tip
+        assert LEAF_BUDGET == want.leaf_budget
+        for g in want.glows {
+            let c = subject_glow(g.colour)
+            assert close(c.x, g.glow[0], 1e-12) && close(c.y, g.glow[1], 1e-12) && close(c.z, g.glow[2], 1e-12)
+        }
+        let wrong: Vec<str> = []
+        let pal = scene.mesh.palette()
+        for c in want.cases {
+            let shape = shape_of(c.seed, c.points, c.leaf)
+            let grown = if c.before.len() > 0 { scene.tree.newest_growth(.Some(shape_of(c.seed, c.before, c.leaf)), shape) } else { Set.new() }
+            compare(mut wrong, c.name, build_tree(mut pal, shape, c.colors, c.seed, grown), c.mesh)
+        }
+        if wrong.len() > 0 { let _ = dbg(wrong.clone()) }
+        assert wrong.len() == 0
+        assert pal.rgb.len() == want.ramps * scene.TONES.to_u64() * 3
+        assert close(sum(pal.rgb), want.palette, 1e-6)
+    }
+}
+
+// ---- helpers ----
+
+priv fn subjects_of(points: [f64], leaf: f64 = 1.0) -> Vec<scene.tree.SubjectIn> {
+    let out: Vec<scene.tree.SubjectIn> = []
+    for i in 0..points.len() { out.push(.{ key: "s${i}", points: points[i], leaf }) }
+    out
+}
+/// The shape of a garden of these points, its subjects keyed by their place.
+priv fn shape_of(seed: u32, points: [f64], leaf: f64 = 1.0, total: f64 = 0.0) -> scene.tree.TreeShape {
+    scene.tree.tree_shape(.{ seed, subjects: subjects_of(points, leaf), total })
+}
+priv fn only(id: u32) -> Set<u32> {
+    let s: Set<u32> = Set.new()
+    let _ = s.insert(id)
+    s
+}
+/// A mesh of a whole tree that nobody compares the ramp numbers of.
+priv fn mesh_for(shape: scene.tree.TreeShape, colours: [str], seed: u32, grown: Set<u32>) -> scene.Mesh {
+    let pal = scene.mesh.palette()
+    build_tree(mut pal, shape, colours, seed, grown)
+}
+/// The mesh of a shape's trunk and the limbs of those subjects that are asked for, in the shape's order. A sprout's tuft is left out, so how many vertices a part
+/// has can be told by building with it and without.
+priv fn mesh_of(mut pal: scene.Palette, shape: scene.tree.TreeShape, colours: [str], keep: (u32) -> bool) -> scene.Mesh {
+    let limbs: Vec<scene.tree.Limb> = []
+    for l in shape.limbs { if keep(l.subject) { limbs.push(l.clone()) } }
+    build_tree(mut pal, scene.tree.TreeShape { limbs: move limbs, sprout: .None, ..shape.clone() }, colours, 12, Set.new())
+}
+priv fn at_vertex(m: scene.Mesh, v: u64) -> base.V3 { base.v3(m.pos[v * 3].to_f64(), m.pos[v * 3 + 1].to_f64(), m.pos[v * 3 + 2].to_f64()) }
+priv fn dist(a: base.V3, b: base.V3) -> f64 { a.sub(b).len() }
+/// Whether a count is within 5% of what it was where the limit was set: room for a small change of the look. A missing or doubled part moves it by far more.
+priv fn about(count: u64, set: f64) -> bool { (count.to_f64() - set).abs() <= 0.05 * set }
+/// How many of a mesh's vertices are leaves: the blades of every pad and the core behind them. Twigs and limbs are wood.
+priv fn leaf_verts(m: scene.Mesh) -> u64 {
+    let n: u64 = 0
+    for k in m.kind { if k == scene.BUSH { n += 1 } }
+    n
+}
+/// Whether two meshes have the same geometry, whatever their colours.
+priv fn same_form(a: scene.Mesh, b: scene.Mesh) -> bool {
+    a.pos == b.pos && a.from == b.from && a.via == b.via && a.nrm == b.nrm && a.birth == b.birth && a.span == b.span && a.ao == b.ao && a.sway == b.sway
+        && a.gust == b.gust && a.tone == b.tone && a.kind == b.kind && a.index == b.index && a.dots == b.dots
+}
+priv fn same_mesh(a: scene.Mesh, b: scene.Mesh) -> bool { same_form(a, b) && a.ramp == b.ramp && a.dot_ramp == b.dot_ramp && a.fresh == b.fresh }
+/// The triangles that are another colour in one mesh than in the other. Both are of one shape and share a palette.
+priv fn repainted(a: scene.Mesh, b: scene.Mesh) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for t in 0..a.ramp.len() { if a.ramp[t] != b.ramp[t] { out.push(t) } }
+    out
+}
+priv fn all_finite(list: [f32]) -> bool {
+    for x in list { if !x.is_finite() { return false } }
+    true
+}
+/// The colours with one of them swapped.
+priv fn with_colour(colours: [str], place: u64, colour: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..colours.len() { out.push(if i == place { colour.clone() } else { colours[i].clone() }) }
+    out
+}
+priv fn tip_of(l: scene.tree.Limb) -> base.V3 { l.nodes[l.nodes.len() - 1].p }
+/// How many glinting vertices of a mesh lie within a distance of a point.
+priv fn glint_near(m: scene.Mesh, c: base.V3, within: f64) -> u64 {
+    let n: u64 = 0
+    for i in 0..m.fresh.len() { if m.fresh[i] != 0 && dist(at_vertex(m, i), c) < within { n += 1 } }
+    n
+}
+/// A node a step or two back from a limb's tip, well clear of the pad's own twigs and inside the last FRESH_TIP of the limb.
+priv fn under_tip(l: scene.tree.Limb) -> Option<scene.tree.LimbNode> {
+    for n in l.nodes { if n.s >= l.len - FRESH_TIP + 0.1 && n.s <= l.len - 0.25 { return .Some(n) } }
+    .None
+}
+
+/// The glinting vertices of a mesh: how many, how many of them are leaves, how far the furthest is past the pad of the nearest named limb (measured from that
+/// limb's tip), and how far the furthest glinting wood is from the nearest of their tips.
+@derive(Copy)
+priv struct Glint { count: u64, leaves: u64, past: f64, wood: f64 }
+priv fn glint_of(m: scene.Mesh, shape: scene.tree.TreeShape, named: Set<u32>) -> Glint {
+    let found = Glint { count: 0, leaves: 0, past: 0.0, wood: 0.0 }
+    for i in 0..m.fresh.len() {
+        if m.fresh[i] == 0 { continue }
+        found.count += 1
+        let p = at_vertex(m, i)
+        let past: f64 = std.f64.INFINITY
+        let wood: f64 = std.f64.INFINITY
+        for l in shape.limbs {
+            if !named.contains(l.id) { continue }
+            let d = dist(p, tip_of(l))
+            past = past.min(d - l.pad.r)
+            wood = wood.min(d)
+        }
+        found.past = found.past.max(past)
+        if m.kind[i] != scene.SOLID { found.leaves += 1 } else { found.wood = found.wood.max(wood) }
+    }
+    found
+}
+
+/// How many leaves a shape asks for, and how many leaf vertices the tree draws for it, worked out the long way. A leaf is 15 vertices, and a pad whose core
+/// (half its radius, times its density to the 1.5) passes 0.12 has 48 more behind its leaves. A sprout's tuft is left out.
+@derive(Copy)
+priv struct Leaves { asked: f64, verts: u64 }
+priv fn leaf_ask(l: scene.tree.Limb, share: f64) -> f64 { (64.0 * l.pad.r * l.pad.r * l.pad.density.pow(1.5) * share + 0.5).floor() }
+priv fn leaf_model(shape: scene.tree.TreeShape) -> Leaves {
+    let asked: f64 = 0.0
+    let by: Map<u32, f64> = Map.new()
+    for l in shape.limbs {
+        asked += leaf_ask(l, 1.0)
+        by.insert(l.subject, (by.lookup(l.subject) ?? 0.0) + leaf_ask(l, 1.0))
+    }
+    let each = LEAF_BUDGET.to_f64() / by.len().to_f64().max(1.0)
+    let verts: f64 = 0.0
+    for l in shape.limbs {
+        let share = if asked <= LEAF_BUDGET.to_f64() { 1.0 } else { (each / (by.lookup(l.subject) ?? 1.0).max(1.0)).min(1.0) }
+        verts += 15.0 * leaf_ask(l, share) + if 0.5 * l.pad.r * l.pad.density.pow(1.5) > 0.12 { 48.0 } else { 0.0 }
+    }
+    .{ asked, verts: verts.to_u64() }
+}
+/// The leaf vertices of every subject's crown built alone, added up.
+priv fn leaves_alone(shape: scene.tree.TreeShape, count: u32, colours: [str]) -> u64 {
+    let pal = scene.mesh.palette()
+    let n: u64 = 0
+    for s in 0..count { n += leaf_verts(mesh_of(mut pal, shape, colours) { subject => subject == s }) }
+    n
+}
+
+// ---- the mesh's rules ----
+
+test "skin: the same shape gives the same finite mesh, and the bark follows the seed" {
+    let shape = shape_of(12, DEMO, 0.9)
+    let pal = scene.mesh.palette()
+    let m = build_tree(mut pal, shape, COLOURS, 12, Set.new())
+    assert same_mesh(m, build_tree(mut pal, shape, COLOURS, 12, Set.new()))
+    for part in [m.pos.clone(), m.from.clone(), m.via.clone(), m.nrm.clone(), m.birth.clone(), m.span.clone(), m.ao.clone(), m.sway.clone(), m.tone.clone()] { assert all_finite(part) }
+    assert m.ball.x.is_finite() && m.ball.y.is_finite() && m.ball.z.is_finite() && m.ball.r.is_finite()
+    assert about(m.verts.to_u64(), 16884.0)
+    assert m.fresh.len() == 0
+    assert (m.top - shape.top).abs() < 0.8
+    assert !same_form(m, build_tree(mut pal, shape, COLOURS, 13, Set.new()))
+}
+
+test "skin: limbs and leaves grow in with their limb, and every one sways" {
+    let shape = shape_of(12, DEMO, 0.9)
+    let pal = scene.mesh.palette()
+    let m = build_tree(mut pal, shape, COLOURS, 12, Set.new())
+    let trunk = mesh_of(mut pal, shape, COLOURS) { _ => false }
+    // The placeholder tree has outgrown its tuft, so its mesh is its trunk and then its limbs.
+    assert shape.sprout is .None
+    let first_limb: f64 = std.f64.INFINITY
+    let first_pad: f64 = std.f64.INFINITY
+    let last_pad: f64 = 0.0
+    for l in shape.limbs {
+        first_limb = first_limb.min(l.nodes[0].birth)
+        first_pad = first_pad.min(l.pad.birth)
+        last_pad = last_pad.max(l.pad.birth)
+    }
+    let early: f64 = std.f64.INFINITY
+    let early_leaf: f64 = std.f64.INFINITY
+    let late: f64 = 0.0
+    let still: u32 = 0
+    for i in trunk.verts.to_u64()..m.verts.to_u64() {
+        let b = m.birth[i].to_f64()
+        early = early.min(b)
+        late = late.max(b)
+        if m.kind[i] != scene.SOLID { early_leaf = early_leaf.min(b) }
+        if m.sway[i] == 0.0 { still += 1 }
+    }
+    assert early >= first_limb - 1e-6
+    assert early_leaf >= first_pad - 1e-6
+    assert late >= last_pad && late <= last_pad + 0.06
+    assert still == 0
+}
+
+test "skin: a subject's colour is on its own limbs and nowhere else" {
+    let shape = shape_of(12, DEMO, 0.9)
+    let pal = scene.mesh.palette()
+    let m = build_tree(mut pal, shape, COLOURS, 12, Set.new())
+    let trunk = mesh_of(mut pal, shape, COLOURS) { _ => false }
+    let painted: u64 = 0
+    for s in 0u32..4 {
+        let other = build_tree(mut pal, shape, with_colour(COLOURS, s.to_u64(), "#7A2F8A"), 12, Set.new())
+        assert same_form(other, m)
+        let changed = repainted(m, other)
+        assert changed.len() > 0
+        // How far a vertex is outside the subject's own limbs: past the nearest node's radius or the nearest pad's. Worked out once a vertex.
+        let outside = Vec.filled(m.verts.to_u64(), -1.0f64)
+        let stray: f64 = 0.0
+        for t in changed {
+            for corner in 0u64..3 {
+                let v = m.index[t * 3 + corner].to_u64()
+                if outside[v] < 0.0 {
+                    let p = at_vertex(m, v)
+                    let off: f64 = std.f64.INFINITY
+                    for l in shape.limbs {
+                        if l.subject != s { continue }
+                        off = off.min(dist(p, l.pad.c) - l.pad.r)
+                        for n in l.nodes { off = off.min(dist(p, n.p) - n.r) }
+                    }
+                    outside[v] = off.max(0.0)
+                }
+                stray = stray.max(outside[v])
+            }
+        }
+        // A leaf stands at most 0.53 past its pad's radius in this tree, so 0.9 is a triangle on some other subject's limb.
+        assert stray < 0.9
+        painted += changed.len()
+    }
+    // Every triangle of a limb takes its own subject's colour, and the trunk takes none.
+    assert painted + trunk.tris.to_u64() == m.tris.to_u64()
+}
+
+test "skin: a subject's colour is its own place's, and one with none is grey" {
+    let six = shape_of(12, [150.0, 150.0, 150.0, 150.0, 150.0, 150.0])
+    let colours: [str; 6] = ["#A63A2B", "#2F4A8A", "#1F6B52", "#855510", "#7A2F8A", "#208A8A"]
+    let pal = scene.mesh.palette()
+    let all = mesh_of(mut pal, six, colours) { _ => true }
+    let first = repainted(all, mesh_of(mut pal, six, with_colour(colours, 0, "#FFFFFF")) { _ => true })
+    let fifth = repainted(all, mesh_of(mut pal, six, with_colour(colours, 4, "#FFFFFF")) { _ => true })
+    assert first.len() > 0 && fifth.len() > 0
+    let of_first: Set<u64> = Set.new()
+    for t in first { let _ = of_first.insert(t) }
+    for t in fifth { assert !of_first.contains(t) }
+    let four = mesh_of(mut pal, six, COLOURS) { _ => true }
+    assert repainted(four, mesh_of(mut pal, six, with_colour(COLOURS, 0, "#FFFFFF")) { _ => true }) == first
+    // The fifth and the sixth are as they would be with grey named for them.
+    assert same_mesh(four, mesh_of(mut pal, six, ["#A63A2B", "#2F4A8A", "#1F6B52", "#855510", "#808080", "#808080"]) { _ => true })
+}
+
+test "skin: the newest growth glints at its tip, wood and leaves, and nowhere else" {
+    let shape = shape_of(12, DEMO, 0.9)
+    let grown = shape_of(12, [900.0, 720.0, 450.0, 260.0], 0.9)
+    for bough in grown.limbs {
+        if bough.depth != 0 { continue }
+        let lit = mesh_for(grown, COLOURS, 12, only(bough.id))
+        let glint = glint_of(lit, grown, only(bough.id))
+        // The limits are numbers of their own and not FRESH_TIP and a margin, so a wider glint shows.
+        assert glint.count > 0 && glint.past < 0.9
+        assert glint.wood < 0.7
+        assert glint.leaves > 0 && glint.leaves < glint.count
+        assert under_tip(bough) is .Some(_)
+        if under_tip(bough) is .Some(n) { assert glint_near(lit, n.p, n.r + 1e-3) >= 4 }
+    }
+    let newest = scene.tree.newest_growth(.Some(shape.clone()), grown)
+    let pal = scene.mesh.palette()
+    let marked = build_tree(mut pal, grown, COLOURS, 12, newest)
+    let glint = glint_of(marked, grown, newest)
+    assert glint.count > 0 && glint.count.to_f64() < marked.verts.to_f64() * 0.06
+    assert glint.past < 0.9 && glint.wood < 0.7 && glint.leaves > 0 && glint.leaves < glint.count
+    assert !same_mesh(marked, build_tree(mut pal, grown, COLOURS, 12, Set.new()))
+    // After a long session several limbs are named at once, and every one of them glints at its own tip.
+    let long = shape_of(12, [900.0, 720.0, 1920.0, 260.0], 0.9)
+    let named = scene.tree.newest_growth(.Some(move shape), long)
+    assert named.len() >= 4
+    let lit = mesh_for(long, COLOURS, 12, named)
+    for l in long.limbs { if named.contains(l.id) { assert glint_near(lit, l.pad.c, l.pad.r + 0.6) > 0 } }
+}
+
+test "skin: a fork glints as a bough does, and bare twigs as leaves do" {
+    let bare = shape_of(12, DEMO, 0.0)
+    let tried: u32 = 0
+    for l in bare.limbs {
+        if l.depth != 1 || l.len <= 1.2 || tried > 0 { continue }
+        tried += 1
+        let lit = mesh_for(bare, COLOURS, 12, only(l.id))
+        assert under_tip(l) is .Some(_)
+        if under_tip(l) is .Some(n) { assert glint_near(lit, n.p, n.r + 1e-3) >= 4 }
+        assert glint_near(lit, l.pad.c, 0.04) >= 10
+    }
+    assert tried == 1
+}
+
+test "skin: a newborn limb's leaves keep to its small pad" {
+    let newborn: u32 = 0
+    let spread: f64 = 0.0
+    let before: Set<u32> = Set.new()
+    for l in shape_of(12, [1.0]).limbs { let _ = before.insert(l.id) }
+    for p in 2u32..=300 {
+        let after = shape_of(12, [p.to_f64()])
+        for l in after.limbs {
+            if !before.insert(l.id) { continue }
+            newborn += 1
+            let lit = mesh_for(after, COLOURS, 12, only(l.id))
+            assert lit.fresh.len() > 0
+            for i in 0..lit.fresh.len() { if lit.fresh[i] != 0 { spread = spread.max(dist(at_vertex(lit, i), l.pad.c) - l.pad.r) } }
+        }
+    }
+    assert newborn >= 4
+    assert spread < 0.5
+}
+
+test "skin: a bare tree is twigs, and a sprout a tuft in leaf" {
+    let bare = mesh_for(shape_of(12, DEMO, 0.0), COLOURS, 12, Set.new())
+    assert about(bare.verts.to_u64(), 4539.0)
+    assert leaf_verts(bare) == 0
+    let sprout = mesh_for(shape_of(12, []), [], 12, Set.new())
+    assert about(sprout.verts.to_u64(), 284.0) && sprout.ball.r.is_finite()
+    assert about(leaf_verts(sprout), 198.0)
+}
+
+test "skin: under the leaf budget every leaf is drawn" {
+    let full = shape_of(12, DEMO)
+    let wanted = leaf_model(full)
+    let drawn = leaf_verts(mesh_for(full, COLOURS, 12, Set.new()))
+    assert wanted.asked < LEAF_BUDGET.to_f64()
+    assert drawn == wanted.verts
+    assert drawn == leaves_alone(full, 4, COLOURS)
+    // However unevenly the study is spread: 12 subjects at 100 hours and 8 at half an hour, where each heavy crown asks for more than an even 20th.
+    let points: Vec<f64> = []
+    let colours: Vec<str> = []
+    for i in 0u64..20 {
+        points.push(if i < 12 { 6000.0 } else { 30.0 })
+        colours.push(COLOURS[i % 4].clone())
+    }
+    let uneven = shape_of(3, points)
+    let model = leaf_model(uneven)
+    let heavy: f64 = 0.0
+    for l in uneven.limbs { if l.subject == 0 { heavy += leaf_ask(l, 1.0) } }
+    assert model.asked < LEAF_BUDGET.to_f64() && heavy > LEAF_BUDGET.to_f64() / 20.0
+    let whole = leaf_verts(mesh_for(uneven, colours, 3, Set.new()))
+    assert whole == model.verts
+    assert whole == leaves_alone(uneven, 20, colours)
+}
+
+test "skin: past the leaf budget each crown keeps an even share" {
+    let points = Vec.filled(24, 60000.0f64)
+    let shape = shape_of(12, points)
+    let huge = mesh_for(shape, COLOURS, 12, Set.new())
+    let model = leaf_model(shape)
+    assert model.asked > 1.3 * LEAF_BUDGET.to_f64()
+    assert leaf_verts(huge) == model.verts
+    assert leaf_verts(huge) <= 15 * (LEAF_BUDGET.to_u64() + shape.limbs.len()) + 48 * shape.limbs.len()
+    assert about(huge.verts.to_u64(), 172747.0)
+    assert all_finite(huge.pos)
+    // The budget counts the leaves a pad draws at its density, not those it would carry in full leaf.
+    let sparse_shape = shape_of(12, points, 0.4)
+    let sparse = leaf_model(sparse_shape)
+    assert sparse.asked < LEAF_BUDGET.to_f64()
+    assert leaf_verts(mesh_for(sparse_shape, COLOURS, 12, Set.new())) == sparse.verts
+}
+
+/// Sides of a bough's tube: the vertices from `first` on that stand on the ring of the first bough's foot.
+priv fn sides(m: scene.Mesh, shape: scene.tree.TreeShape, first: u64) -> u64 {
+    for l in shape.limbs {
+        if l.depth != 0 { continue }
+        let n: u64 = 0
+        while (dist(at_vertex(m, first + n), l.nodes[0].p) - l.nodes[0].r).abs() < 1e-4 { n += 1 }
+        return n
+    }
+    0
+}
+
+test "skin: study in one subject leaves the others' mesh alone" {
+    let old = shape_of(12, [100.0, 300.0, 100.0, 100.0], 1.0, 20000.0)
+    let older = shape_of(12, [100.0, 9000.0, 100.0, 100.0], 1.0, 20000.0)
+    assert older.limbs.len() >= old.limbs.len() + 4
+    let pal = scene.mesh.palette()
+    let tail = (mesh_of(mut pal, old, COLOURS) { s => s >= 2 }).verts.to_u64() - (mesh_of(mut pal, old, COLOURS) { _ => false }).verts.to_u64()
+    assert tail > 1000
+    let a = mesh_of(mut pal, old, COLOURS) { _ => true }
+    let b = mesh_of(mut pal, older, COLOURS) { _ => true }
+    let (an, bn) = (a.verts.to_u64(), b.verts.to_u64())
+    assert b.pos[(bn - tail) * 3..bn * 3] == a.pos[(an - tail) * 3..an * 3]
+    assert b.tone[bn - tail..bn] == a.tone[an - tail..an]
+    assert b.birth[bn - tail..bn] == a.birth[an - tail..an]
+    // A bough's bark keeps its tones while the bough thickens and its tube gains sides. The bough's first ring follows the trunk's vertices.
+    let slim = shape_of(12, [400.0, 100.0, 100.0, 100.0], 1.0, 20000.0)
+    let stout = shape_of(12, [900.0, 100.0, 100.0, 100.0], 1.0, 20000.0)
+    let first = (mesh_of(mut pal, slim, COLOURS) { _ => false }).verts.to_u64()
+    let slim_mesh = mesh_of(mut pal, slim, COLOURS) { _ => true }
+    let stout_mesh = mesh_of(mut pal, stout, COLOURS) { _ => true }
+    assert sides(slim_mesh, slim, first) >= 4
+    assert sides(stout_mesh, stout, first) > sides(slim_mesh, slim, first)
+    assert stout_mesh.tone[first] == slim_mesh.tone[first]
+}
+
+// ---- the tree in parts ----
+
+/// The parts of a tree laid end to end as one mesh.
+priv struct Joined {
+    m: scene.Mesh
+    parts: u32 = 0
+    /// Whether every part has vertices and a ball to cull by.
+    sound: bool = true
+}
+priv fn join(t: TreeMeshes) -> Joined {
+    let pal = scene.mesh.palette()
+    let j = Joined { m: scene.mesh.build_with(mut pal, 0, 1.0, 1.0) { _ => () } }
+    j.m.top = -std.f64.INFINITY
+    t.each { m, _ =>
+        j.parts += 1
+        if m.verts == 0 || !(m.ball.x.is_finite() && m.ball.y.is_finite() && m.ball.z.is_finite() && m.ball.r.is_finite()) { j.sound = false }
+        for x in m.index { j.m.index.push(x + j.m.verts) }
+        for x in m.dots { j.m.dots.push(x + j.m.verts) }
+        for i in 0..m.verts.to_u64() { j.m.fresh.push(if m.fresh.len() > 0 { m.fresh[i] } else { 0 }) }
+        j.m.pos.append_cloned(m.pos)
+        j.m.from.append_cloned(m.from)
+        j.m.via.append_cloned(m.via)
+        j.m.nrm.append_cloned(m.nrm)
+        j.m.birth.append_cloned(m.birth)
+        j.m.span.append_cloned(m.span)
+        j.m.ao.append_cloned(m.ao)
+        j.m.sway.append_cloned(m.sway)
+        j.m.gust.append_cloned(m.gust)
+        j.m.tone.append_cloned(m.tone)
+        j.m.kind.append_cloned(m.kind)
+        j.m.ramp.append_cloned(m.ramp)
+        j.m.dot_ramp.append_cloned(m.dot_ramp)
+        j.m.verts += m.verts
+        j.m.tris += m.tris
+        j.m.top = j.m.top.max(m.top)
+    }
+    move j
+}
+/// Whether the parts, joined, are the whole mesh, vertex for vertex.
+priv fn is_whole(t: TreeMeshes, whole: scene.Mesh) -> bool {
+    let j = join(t)
+    let fresh = if whole.fresh.len() > 0 { whole.fresh.clone() } else { Vec.filled(whole.verts.to_u64(), 0u8) }
+    j.sound && j.m.verts == whole.verts && j.m.tris == whole.tris && same_form(j.m, whole) && j.m.ramp == whole.ramp && j.m.dot_ramp == whole.dot_ramp && j.m.fresh == fresh
+        && j.m.top == whole.top
+}
+
+/// A subject as the garden has it: its key, points, leaf and colour move together when it is put in another place.
+priv struct Kept { key: str, points: f64, leaf: f64, colour: str }
+/// A garden being studied, its tree kept in parts and checked against a whole build at every step.
+priv struct Session { tree: TreeMeshes, pal: scene.Palette, seed: u32, subs: Vec<Kept>, before: Option<scene.tree.TreeShape> = .None, steps: u32 = 0 }
+
+priv fn step(mut s: Session, what: str, glints: bool = true) needs { std.test.Asserts } {
+    let input: Vec<scene.tree.SubjectIn> = []
+    let colours: Vec<str> = []
+    for k in s.subs {
+        input.push(.{ key: k.key.clone(), points: k.points, leaf: k.leaf })
+        colours.push(k.colour.clone())
+    }
+    let shape = scene.tree.tree_shape(.{ seed: s.seed, subjects: move input })
+    // Nothing glints on the first build: the tree it is compared with is itself.
+    let grown = if glints && s.before is .Some(_) { scene.tree.newest_growth(s.before, shape) } else { Set.new() }
+    s.tree.build(mut s.pal, shape, colours, s.seed, grown)
+    let whole = build_tree(mut s.pal, shape, colours, s.seed, grown)
+    std.test.assert_eq(what, is_whole(s.tree, whole), true)
+    s.before = .Some(move shape)
+    s.steps += 1
+}
+
+test "skin: the tree in parts is the whole tree at every step of a session" {
+    let s = Session { tree: TreeMeshes.new(), pal: scene.mesh.palette(), seed: 7, subs: [] }
+    for i in 0u64..4 { s.subs.push(.{ key: "s${i}", points: DEMO[i], leaf: 1.0, colour: COLOURS[i].clone() }) }
+    step(mut s, "the first build")
+    for i in 1u32..=6 {
+        s.subs[0].points += 1.0
+        step(mut s, "a point in the first subject (${i})")
+    }
+    step(mut s, "the same shape again, its glint over", false)
+    s.subs[2].points += 40.0
+    step(mut s, "forty points in the third subject")
+    s.subs[1].leaf = 0.4
+    step(mut s, "the second crown thinned")
+    for i in 0u64..4 { s.subs[i].colour = COLOURS[(i + 1) % 4].clone() }
+    step(mut s, "every subject recoloured")
+    assert s.tree.rebuilt == 4
+    s.subs.swap(0, 1)
+    step(mut s, "the first two subjects reordered")
+    let _ = s.subs.remove(1)?
+    step(mut s, "a subject deleted, the ones after it moving up")
+    s.subs.push(.{ key: "s9", points: 30.0, leaf: 1.0, colour: COLOURS[1].clone() })
+    step(mut s, "a new subject begun")
+    s.seed = 8
+    step(mut s, "another garden's seed")
+    // A new garden, where the tuft is a part of its own.
+    for p in [0.0f64, 1.0, 12.0, 30.0] {
+        s.subs = [.{ key: "s0", points: p, leaf: 1.0, colour: COLOURS[0].clone() }]
+        step(mut s, "a new garden at ${p} points")
+        assert s.tree.tuft is .Some(_)
+    }
+    assert s.steps == 19
+}
+
+priv fn colours_of(count: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..count { out.push(COLOURS[i % 4].clone()) }
+    out
+}
+/// An old garden: 24 subjects at 100 hours each, past the leaf budget and with its trunk full grown, and `more` points in the sixth.
+priv fn old_points(more: f64) -> Vec<f64> {
+    let out = Vec.filled(24, 6000.0f64)
+    out[5] += more
+    out
+}
+
+/// The old garden a point on, with a new subject of `points` after the others.
+priv fn with_new(points: f64) -> scene.tree.TreeShape {
+    let list = subjects_of(old_points(1.0))
+    list.push(.{ key: "new", points, leaf: 1.0 })
+    scene.tree.tree_shape(.{ seed: 3, subjects: move list })
+}
+
+test "skin: a point in an old garden rebuilds the studied subject alone" {
+    let colours = colours_of(24)
+    let pal = scene.mesh.palette()
+    let t = TreeMeshes.new()
+    let old = shape_of(3, old_points(0.0))
+    assert old.height == 10.0
+    t.build(mut pal, old, colours, 3, Set.new())
+    assert t.rebuilt == 24
+    assert is_whole(t, build_tree(mut pal, old, colours, 3, Set.new()))
+    let later = shape_of(3, old_points(1.0))
+    let grown = scene.tree.newest_growth(.Some(move old), later)
+    t.build(mut pal, later, colours, 3, grown)
+    assert t.rebuilt == 1
+    assert t.boughs.len() == 24
+    for b in t.boughs { assert b.made == (if b.subject == 5 { 2 } else { 1 }) }
+    assert is_whole(t, build_tree(mut pal, later, colours, 3, grown))
+    t.build(mut pal, later, colours, 3, grown)
+    assert t.rebuilt == 0
+    // A new subject's first minute: its bough takes a share of the leaf budget, so every crown thins a little and is rebuilt, though no other limb moved.
+    let colours25 = colours_of(25)
+    // Adding the subject takes a place on the trunk and moves the boughs, so that build is a whole one. Its first point moves no limb but its own.
+    t.build(mut pal, with_new(0.0), colours25, 3, Set.new())
+    let sharing = with_new(1.0)
+    t.build(mut pal, sharing, colours25, 3, Set.new())
+    assert t.rebuilt == 25
+    assert is_whole(t, build_tree(mut pal, sharing, colours25, 3, Set.new()))
+    // Another seed names every limb afresh, so nothing kept can be mistaken for it.
+    let reseeded = shape_of(4, old_points(0.0))
+    t.build(mut pal, reseeded, colours, 4, Set.new())
+    assert t.rebuilt == 24
+    assert is_whole(t, build_tree(mut pal, reseeded, colours, 4, Set.new()))
+}
+
+test "skin: a tick in an old garden costs a small part of a whole build" {
+    provide { std.sys.Host } {
+        let colours = colours_of(24)
+        let pal = scene.mesh.palette()
+        let t = TreeMeshes.new()
+        let now = shape_of(3, old_points(0.0))
+        t.build(mut pal, now, colours, 3, Set.new())
+        let ticks: Vec<f64> = []
+        let whole: f64 = std.f64.INFINITY
+        for run in 0u32..5 {
+            let next = shape_of(3, old_points(run.to_f64() + 1.0))
+            let grown = scene.tree.newest_growth(.Some(move now), next)
+            let timer = std.time.Timer.start()
+            t.build(mut pal, next, colours, 3, grown)
+            ticks.push(timer.elapsed_ns().to_f64())
+            assert t.rebuilt == 1
+            if run < 2 {
+                let again = std.time.Timer.start()
+                let m = build_tree(mut pal, next, colours, 3, Set.new())
+                whole = whole.min(again.elapsed_ns().to_f64())
+                assert m.verts > 100000
+            }
+            now = move next
+        }
+        // Both are measured in the same run, so the comparison holds on any machine.
+        assert base.yardstick.median(ticks) < whole / 4.0
+    }
+}
+
+/// Milliseconds a timer has run.
+priv fn ms_of(timer: std.time.Timer) -> f64 needs { std.sys.Clock } { timer.elapsed_ns().to_f64() / 1000000.0 }
+
+test "skin: a big tree's shape, the placeholder tree's mesh and a big tree's mesh are made in time" {
+    provide { std.sys.Host } {
+        let shapes: Vec<f64> = []
+        let meshes: Vec<f64> = []
+        let bigs: Vec<f64> = []
+        let yards: Vec<f64> = []
+        for run in 0u32..9 {
+            yards.push(base.yardstick.yard())
+            let timer = std.time.Timer.start()
+            let shape = shape_of(run, old_points(0.0))
+            shapes.push(ms_of(timer))
+            assert shape.limbs.len() > 100
+            let small = std.time.Timer.start()
+            assert mesh_for(shape_of(run, DEMO), COLOURS, run, Set.new()).verts > 0
+            meshes.push(ms_of(small))
+            if run >= 3 { continue }
+            let big = std.time.Timer.start()
+            assert mesh_for(shape, COLOURS, run, Set.new()).verts > 100000
+            bigs.push(ms_of(big))
+        }
+        // Medians, so one slow run fails nothing. A garden at rest pays none of these: a minute of study pays the first and a part of the others.
+        let slow = base.yardstick.slowness(yards)
+        assert base.yardstick.median(shapes) < 4.5 * slow
+        assert base.yardstick.median(meshes) < 100.0 * slow
+        assert base.yardstick.median(bigs) < 600.0 * slow
+    }
+}

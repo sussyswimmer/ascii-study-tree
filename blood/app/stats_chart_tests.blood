@@ -1,0 +1,291 @@
+/// The Stats card's files, charts and closing, with the helpers of `stats_tests.blood`.
+namespace app.stats_tests
+
+// ---- files ----
+
+test "Stats: CSV saves the chart under its name and says where the file went; Export everything does the same" {
+    let (s, d) = open()
+    go(mut d, mut s, "subjects")
+    assert d.says(csv_id(0)) == "Save Time by subject as CSV, button"
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Stats(.Csv(0)), mut cmds)
+    assert s.stats.busy
+    let asks = s.take_asks()
+    assert asks.len() == 1
+    let .SaveCsv { name, text } = asks[0].ask else { assert false; return }
+    assert name == rules.stats.csv_name(.TimeBySubject, s.stats.range ?? rules.stats.Range { from: "", to: "" })
+    assert name == "tilth-time-by-subject-2026-12-17-to-2026-12-23.csv"
+    assert text.starts_with("Subject,")
+    // One file at a time: a second press while the first is written asks for nothing.
+    app.on(mut s, .Stats(.Export), mut cmds)
+    assert s.take_asks().len() == 0
+    assert d.says(export_id()).contains("dimmed") || s.stats.busy
+    answered(mut d, mut s, "save", .Good(.Path("/home/me/Downloads/tilth-subjects.csv")))
+    assert !s.stats.busy
+    assert s.stats.saved == "Saved to /home/me/Downloads/tilth-subjects.csv"
+    assert d.says(saved_id()).starts_with("Saved to /home/me/Downloads/tilth-subjects.csv")
+    d.press(mut s, export_id())
+    assert s.stats.saved == "Saved to Downloads/tilth.json"
+    // A name alone is said as a name.
+    app.on(mut s, .Stats(.Export), mut cmds)
+    let _ = s.take_asks()
+    answered(mut d, mut s, "save", .Good(.Path("tilth.json")))
+    assert s.stats.saved == "Saved as tilth.json"
+}
+
+test "Stats: a file that could not be written says why, and the next one can be tried" {
+    let (s, d) = open()
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Stats(.Csv(0)), mut cmds)
+    let _ = s.take_asks()
+    answered(mut d, mut s, "save", .Bad("The Downloads folder is full."))
+    assert s.stats.save_failed
+    assert s.stats.saved == "The Downloads folder is full."
+    assert d.says(card().child("foot").child("failed").child("body").child("words")).starts_with("The Downloads folder is full.")
+    assert !s.stats.busy
+    d.press(mut s, csv_id(0))
+    assert !s.stats.save_failed
+    assert s.stats.saved.starts_with("Saved to Downloads/")
+    // The line has its room: the view gives it up.
+    assert app.stats_frame.frame(s).foot_h > 0.0
+}
+
+test "Stats: every chart with numbers has a CSV of its own, named after its view and range" {
+    let (s, d) = open()
+    let names: Vec<str> = []
+    for i in 0..9 {
+        d.press(mut s, app.stats_frame.tab_id(s, i))
+        for p in s.stats.page.parts {
+            if p is .Figure(f) && f.csv_name != "" {
+                assert f.csv_name.starts_with("tilth-")
+                assert f.csv_name.ends_with(".csv")
+                assert f.csv.len() > 0
+                if !names.contains(f.csv_name) { names.push(f.csv_name.clone()) }
+            }
+        }
+    }
+    assert names.len() >= 12
+}
+
+// ---- reading a chart ----
+
+test "Stats: the pointer lights the mark under it and a line under the chart says its value; off the chart it goes out" {
+    let (s, d) = open()
+    go(mut d, mut s, "subjects")
+    let at = first_chart(s)
+    let chart = chart_at(s, at)
+    let .Some(r) = d.w.rect_of(part(at).child("box")) else { assert false; return }
+    assert r.w == chart.cols.to_f32() * 8.0
+    assert r.h == chart.rows.to_f32() * 16.0
+    let hit = chart.hits[0]
+    if s.stats.page.parts[at] is .Figure(f) { assert d.says(read_id(at)).starts_with(f.rest) } else { assert false }
+    d.move_to(mut s, r.x + hit.col.to_f32() * 8.0 + 4.0, r.y + hit.row.to_f32() * 16.0 + 8.0)
+    assert s.stats.picked == .Some(app.stats.Mark { part: at, mark: hit.index, keys: false })
+    assert d.says(read_id(at)).starts_with(chart.marks[hit.index])
+    // Between two marks the lit one stays.
+    d.move_to(mut s, r.x + r.w - 1.0, r.y + r.h - 1.0)
+    assert !(s.stats.picked is .None)
+    d.move_to(mut s, 80.0, 600.0)
+    assert s.stats.picked is .None
+    if s.stats.page.parts[at] is .Figure(f) { assert d.says(read_id(at)).starts_with(f.rest) } else { assert false }
+}
+
+test "Stats: the arrow keys read a chart out mark by mark, Home and End go to its ends, and leaving it puts the mark out" {
+    let (s, d) = open()
+    go(mut d, mut s, "trend")
+    let at = first_chart(s)
+    let chart = chart_at(s, at)
+    assert d.says(keys_id(at)) == "Focused time each day, chart. The arrow keys read it out., button"
+    d.press(mut s, keys_id(at))
+    assert d.w.focused() == keys_id(at)
+    d.key(mut s, .Right)
+    assert s.stats.picked == .Some(app.stats.Mark { part: at, mark: 0, keys: true })
+    assert d.says(read_id(at)).starts_with(chart.marks[0])
+    d.key(mut s, .Right)
+    assert s.stats.picked == .Some(app.stats.Mark { part: at, mark: 1, keys: true })
+    d.key(mut s, .End)
+    assert s.stats.picked == .Some(app.stats.Mark { part: at, mark: chart.marks.len() - 1, keys: true })
+    d.key(mut s, .Home)
+    assert s.stats.picked == .Some(app.stats.Mark { part: at, mark: 0, keys: true })
+    // The pointer leaving does not put out what the keyboard lit.
+    d.move_to(mut s, 80.0, 600.0)
+    assert !(s.stats.picked is .None)
+    // The arrows are the chart's while it has the keyboard: the tab does not change.
+    assert s.stats.tab == tab_of("trend")
+    d.key(mut s, .Tab)
+    assert d.w.focused() != keys_id(at)
+    assert s.stats.picked is .None
+}
+
+test "Stats: a chart's numbers are there as rows for a reader, and a picture alone is named" {
+    let (s, d) = open()
+    go(mut d, mut s, "subjects")
+    let at = first_chart(s)
+    let .Figure(f) = s.stats.page.parts[at] else { assert false; return }
+    assert f.table.len() >= 2
+    assert d.says(part(at).child("box").child("table")).starts_with("Time by subject, table")
+    assert d.says(part(at).child("box").child("table").index(1)).starts_with(f.table[1])
+    assert d.says(part(at).child("head").child("title").child("words")) == "Time by subject, heading"
+}
+
+test "Stats: a mark the keyboard picks below the view is scrolled into sight with room for its line" {
+    let (s, d) = open_at(1100.0, 520.0)
+    go(mut d, mut s, "distraction")
+    let at = first_chart(s)
+    let chart = chart_at(s, at)
+    let body = card().child("body")
+    let .Some(b) = d.w.rect_of(body) else { assert false; return }
+    d.press(mut s, keys_id(at))
+    d.key(mut s, .End)
+    let .Some(m) = s.stats.picked else { assert false; return }
+    assert m.mark == chart.marks.len() - 1
+    let .Some(r) = app.stats_frame.mark_rect(s, m) else { assert false; return }
+    let .Some(box) = d.w.rect_of(part(at).child("box")) else { assert false; return }
+    assert box.y + r.y >= b.y
+    assert box.y + r.y + r.h <= b.y + b.h
+    // The rule the scroll follows: nothing moves while the mark is in sight, and it is brought just inside when it is not.
+    let view = ui.Rect { x: 0.0, y: 100.0, w: 800.0, h: 300.0 }
+    assert app.stats_frame.reveal_mark(200.0, 16.0, view, 40.0) == 40.0
+    assert app.stats_frame.reveal_mark(90.0, 16.0, view, 40.0) == 22.0
+    assert app.stats_frame.reveal_mark(90.0, 16.0, view, 5.0) == 0.0
+    assert app.stats_frame.reveal_mark(380.0, 16.0, view, 40.0) == 84.0
+}
+
+// ---- closing ----
+
+test "Stats: Escape and the close button close the card, and an open list takes Escape first" {
+    let (s, d) = open()
+    d.press(mut s, app.stats_frame.select_id(s, .Section))
+    assert s.stats.menu.open
+    d.key(mut s, .Escape)
+    assert !s.stats.menu.open
+    assert s.panel is .Stats
+    d.key(mut s, .Escape)
+    assert s.panel is .None
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Open(.Stats), mut cmds)
+    d.turn(mut s)
+    d.press(mut s, close_id())
+    assert s.panel is .None
+    // What a closed card hears changes nothing it shows.
+    answered(mut d, mut s, "save", .Good(.Path("Downloads/x.csv")))
+    assert s.stats.saved == ""
+}
+
+// ---- the page's own rules ----
+
+test "Stats: things in a row go to the next line when the row is full" {
+    assert app.stats_page.flow([100.0, 100.0, 100.0], 10.0, 320.0) == [3]
+    assert app.stats_page.flow([100.0, 100.0, 100.0], 10.0, 319.0) == [2, 1]
+    assert app.stats_page.flow([500.0, 100.0], 10.0, 300.0) == [1, 1]
+    assert app.stats_page.flow([], 10.0, 300.0).len() == 0
+}
+
+test "Stats: the animals take a second row where the system's mark leaves no room for the last" {
+    // The bundled faces have no such mark, so its place is fixed: at the card's widest the owl stands alone, as in the original.
+    provide { std.sys.Host } {
+        let fonts = app.stats.fonts_from("app/fonts")
+        assert fonts.sans is .Some(_)
+        let animals: Vec<app.stats_page.Item> = []
+        for (name, hours) in [("Snail", 1u64), ("Butterfly", 5), ("Rabbit", 10), ("Bird", 20), ("Cat", 40), ("Fox", 75), ("Owl", 100)] {
+            animals.push(app.stats_page.Item { name: name.clone(), here: false, note: "at ${hours}h" })
+        }
+        let rows = app.stats_page.item_rows(move animals, fonts, 806.0)
+        assert rows.len() == 2 && rows[0].len() == 6 && rows[1].len() == 1
+    }
+}
+
+test "Stats: the calendar's own rules: the month's name, a month back and on, and never a day that has not come" {
+    assert app.stats_dates.month_words("2026-12-01") == "Dec 2026"
+    let today = "2026-12-23"
+    let c = app.stats_dates.Calendar.open_on(.From, "2026-03-31", today)
+    assert c.open && c.month == "2026-03-01" && c.at == "2026-03-31"
+    // February has no 31st: the day is its last.
+    assert c.on(.Month(-1), today) is .None
+    assert c.month == "2026-02-01" && c.at == "2026-02-28"
+    assert c.on(.Move(1), today) is .None
+    assert c.month == "2026-03-01" && c.at == "2026-03-01"
+    // A field with a day after today, or with no date, opens on today.
+    let late = app.stats_dates.Calendar.open_on(.To, "2027-05-05", today)
+    assert late.at == today
+    let unset = app.stats_dates.Calendar.open_on(.To, "", today)
+    assert unset.at == today && unset.month == "2026-12-01"
+    assert unset.on(.Month(1), today) is .None
+    assert unset.month == "2026-12-01"
+    assert unset.on(.Pick(base.zone.day_number("2026-12-24")), today) is .None
+    assert unset.open
+    assert unset.on(.Pick(base.zone.day_number("2026-12-02")), today) == .Some("2026-12-02")
+    assert !unset.open
+    // With no day known to be today there is no calendar.
+    assert !app.stats_dates.Calendar.open_on(.To, "", "").open
+}
+
+test "Stats: the line at the view's foot says the lit mark while its own line is out of sight, and Escape still closes the card" {
+    let (s, d) = open_at(1100.0, 430.0)
+    d.press(mut s, range_id(range_of("all")))
+    go(mut d, mut s, "subjects")
+    let at = first_chart(s)
+    let chart = chart_at(s, at)
+    let f = app.stats_frame.frame(s)
+    // Tall enough that its readout is under the view.
+    assert chart.rows.to_f32() * 16.0 > f.body_max
+    assert app.stats_frame.pinned(s, f) is .None
+    assert !d.there(pin_id())
+    d.w.input_with(mut s, .Focus { id: keys_id(at) }, draw_it, drive)
+    d.turn(mut s)
+    // The mark at the chart's top: its own line is at the chart's foot, under the view.
+    d.key(mut s, .Home)
+    let .Some(m) = s.stats.picked else { assert false; return }
+    let .Some(said) = app.stats_frame.pinned(s, app.stats_frame.frame(s)) else { assert false; return }
+    assert said.words == chart.marks[m.mark]
+    assert d.there(pin_id())
+    let .Some(pin) = d.w.rect_of(pin_id()) else { assert false; return }
+    let .Some(body) = d.w.rect_of(card().child("body")) else { assert false; return }
+    // It lies over the view's foot with the view's own edge under it, as wide as the chart's own line, so the keyboard's ring shows beside it. The view
+    // keeps its height.
+    assert pin.h == app.stats_page.READ_H.to_f32()
+    assert pin.y + pin.h == body.y + body.h - app.stats_page.PAD_BOTTOM.to_f32()
+    assert pin.x == body.x + app.stats_page.PAD_LEFT.to_f32() && pin.w == f.chart_w
+    assert body.h == f.body_max
+    // The pointer goes through it to the chart under it: the mark it reads stays lit.
+    d.move_to(mut s, pin.x + 40.0, pin.y + 12.0)
+    assert !(s.stats.picked is .None)
+    assert d.there(pin_id())
+    // A chart nearly gone under the view's foot: the line never climbs over its chart's name, and goes no lower than the view.
+    let page = s.stats.page.clone()
+    let lefts: [f32; 4] = [20.0, 33.0, 34.0, 35.0]
+    for i in 0..lefts.len() {
+        let left = lefts[i]
+        s.stats.page.tops[at] = (f.body_max - left + s.stats.scroll).to_f64()
+        let .Some(low) = app.stats_frame.pinned(s, app.stats_frame.frame(s)) else { assert false; return }
+        assert low.top == f.body_max - (if i < 2 { left } else { 34.0 })
+        assert low.h == (if i == 0 { 20.0 } else { 30.0 })
+    }
+    s.stats.page = page
+    // The keyboard on a tab leaves the view where it was scrolled to.
+    let _ = d.w.set_host_scroll(card().child("body"), 40.0, .Settled, 0)
+    d.turn(mut s)
+    assert s.stats.scroll == 40.0
+    d.w.input_with(mut s, .Focus { id: app.stats_frame.tab_id(s, 0) }, draw_it, drive)
+    d.turn(mut s)
+    assert d.w.scroll_of(card().child("body")) == 40.0
+    d.key(mut s, .Escape)
+    assert s.panel is .None
+}
+
+fn pin_id() -> ui.Id { over().child("pinned").child("pin") }
+
+test "Stats: a name too long for its filter is one line that ends before the arrow, in any script" {
+    let (s, d) = open()
+    for name in ["L\u{1ecb}ch s\u{1eed} Vi\u{1ec7}t Nam th\u{1edd}i k\u{1ef3} c\u{1ead}n \u{0111}\u{1ea1}i v\u{00e0} hi\u{1ec7}n \u{0111}\u{1ea1}i", "\u{9ad8}\u{7ea7}\u{7ecf}\u{6d4e}\u{5b66}\u{4e0e}\u{5546}\u{4e1a}\u{7ba1}\u{7406}\u{5bfc}\u{8bba}\u{9ad8}\u{7ea7}\u{7ecf}\u{6d4e}"] {
+        s.stats.choices.subjects[0].label = name.clone()
+        s.stats.shown.subject_id = .Some(s.stats.choices.subjects[0].id.clone())
+        d.show(s)
+        let pick = app.stats_frame.select_id(s, .Subject)
+        // It is read whole.
+        assert d.says(pick).contains(name)
+        let face = app.stats_frame.select_box(s, .Subject).child("face")
+        let (.Some(word), .Some(mark)) = (d.w.rect_of(face.child("clip").child("name")), d.w.rect_of(face.child("mark"))) else { assert false; return }
+        assert word.h < 24.0 && word.w > 60.0 && word.x + word.w <= mark.x - 8.0
+    }
+}

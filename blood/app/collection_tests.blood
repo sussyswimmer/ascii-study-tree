@@ -1,0 +1,311 @@
+namespace app.collection
+
+// The Collection card drawn in the garden's window over the sample, pressed and typed at as a user does.
+
+struct Rig { s: app.State, world: app.sample.World }
+
+fn rig_draw(r: Rig, mut v: ui.View<app.Msg>) { app.draw(.Garden, r.s, mut v) }
+
+/// One message, then everything it asked of the store answered and told, as the loop does, with what it asks of the window kept.
+fn rig_on(mut r: Rig, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.on(mut r.s, move m, mut cmds)
+    let news: Vec<app.News> = []
+    for _ in 0..16 {
+        for a in move r.s.take_asks() {
+            let answer = r.world.carry(mut r.s, a.ask, mut news)
+            if !(a.who is .Shell) { app.on(mut r.s, .Answered { who: a.who, tag: a.tag, answer: move answer }, mut cmds) }
+        }
+        for n in move std.mem.take(mut news) { app.on(mut r.s, .News(move n), mut cmds) }
+        if r.s.out.is_empty() { break }
+    }
+    move cmds
+}
+
+struct Desk { w: ui.Scene<app.Msg>, sh: ui.FakeShell }
+
+fn rig(panel: app.Panel, moment: str) -> Rig {
+    let (s, world) = app.sample.stage(.None)
+    if moment != "" {
+        world.at_moment(moment, mut s)
+        world.show(mut s)
+    }
+    let r = Rig { s, world }
+    if !(panel is .None) { let _ = rig_on(mut r, .Open(panel.clone()), ui.Cmds.new<app.Msg>()) }
+    r
+}
+
+fn Desk.show(mut d: Desk, mut r: Rig) {
+    d.w.invalidate()
+    let _ = d.w.step_with(r, mut d.sh, ui.OutlineText {}, rig_draw)
+    // What the window does after each turn: the cards follow, and what moved is drawn.
+    for _ in 0..4 {
+        if !r.s.follow_focus(mut d.w, 0) { break }
+        d.w.invalidate()
+        let _ = d.w.step_with(r, mut d.sh, ui.OutlineText {}, rig_draw)
+    }
+}
+
+fn desk(mut r: Rig, w: f32, h: f32) -> Desk {
+    r.s.room = app.Room { w, h }
+    r.s.garden.resize(w, h, 1.0, app.theme.COMPOSER_PX)
+    let d = Desk { w: ui.Scene.open<app.Msg>(4096, w, h), sh: ui.FakeShell {} }
+    d.w.prefer(.Instant)
+    d.show(mut r)
+    d
+}
+
+fn Desk.key(mut d: Desk, mut r: Rig, key: ui.KeyIn) {
+    d.w.input_with(mut r, .Key { key }, rig_draw, rig_on)
+    d.show(mut r)
+}
+
+fn Desk.focus(mut d: Desk, mut r: Rig, id: ui.Id) {
+    d.w.input_with(mut r, .Focus { id }, rig_draw, rig_on)
+    d.show(mut r)
+}
+
+fn Desk.press(mut d: Desk, mut r: Rig, id: ui.Id) {
+    let .Some(b) = d.w.rect_of(id) else { assert false; return }
+    d.w.input_with(mut r, .Down { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }, rig_draw, rig_on)
+    d.w.input_with(mut r, .Up { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }, rig_draw, rig_on)
+    d.show(mut r)
+}
+
+fn Desk.send(mut d: Desk, mut r: Rig, move m: app.Msg) {
+    let cmds = rig_on(mut r, move m, ui.Cmds.new<app.Msg>())
+    // A message the screen sends on to the shell is carried as the window carries it.
+    let later: Vec<app.Msg> = []
+    cmds.drain({ (move e: ui.Effect<app.Msg>) -> () => if move e is .Send { msg } { later.push(move msg) } })
+    for next in move later { let _ = rig_on(mut r, move next, ui.Cmds.new<app.Msg>()) }
+    d.show(mut r)
+}
+
+fn body() -> ui.Id { card_id().child("body") }
+fn part(rarity: str) -> ui.Id { body().child("in").child(rarity) }
+fn herb(rarity: str, i: u64) -> ui.Id { part(rarity).index(i).child("row") }
+fn visitor(i: u64) -> ui.Id { body().child("in").child("lucky").index(i).child("row") }
+
+test "the card says how many species are found, and each rarity its own count" {
+    let r = rig(.Collection, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let c = shown(r.s)
+    assert c.total == 24 && c.found == 16 && c.groups.len() == 5
+    assert d.w.a11y.speak(card_id()) == "Collection, dialog"
+    assert d.w.a11y.speak(card_id().child("head").child("title")) == "Collection, heading"
+    assert d.w.a11y.speak(card_id().child("head").child("count")) == "16 of 24 found, text"
+    assert d.w.a11y.speak(part("common").child("head").child("name")) == "Common, 6 of 6 found, heading"
+    assert d.w.a11y.speak(part("legendary").child("head").child("name")) == "Legendary, 1 of 3 found, heading"
+    // Every rarity is there, common first, with as many rows as the catalogue has species of it.
+    let n: u64 = 0
+    for g in c.groups {
+        for j in 0..g.rows.len() {
+            assert d.w.rect_of(herb(g.rarity.word(), j)) is .Some(_)
+            n += 1
+        }
+    }
+    assert n == 24
+}
+
+test "a found species says its name, how many are planted and the day it was found; one not found says only that" {
+    let r = rig(.Collection, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let c = shown(r.s)
+    let first = c.groups[0].rows[0]
+    assert first.found
+    let .Some(at) = first.found_at else { assert false; return }
+    let said = "${first.name}, ${rules.shell_collection.planted_text(first.planted)}, found ${rules.shell_collection.day_text(r.s.zone.day(at))}"
+    assert d.w.a11y.speak(herb("common", 0)) == "$said, group"
+    // A species that is not found shows three marks and never its name.
+    for g in c.groups {
+        for j in 0..g.rows.len() {
+            let row = g.rows[j]
+            let words = d.w.a11y.speak(herb(g.rarity.word(), j))
+            if row.found {
+                assert std.text.starts_with(words, row.name)
+            } else {
+                assert std.text.starts_with(words, "Not found yet")
+                assert !std.text.contains(words, row.name)
+                assert d.w.rect_of(herb(g.rarity.word(), j).child("top").child("name")) is .Some(_)
+            }
+        }
+    }
+    // An unfound legendary says how it is earned.
+    assert std.text.starts_with(d.w.a11y.speak(herb("legendary", 0)), "Phoenix lily, 1 planted, found ")
+    assert d.w.a11y.speak(herb("legendary", 1)) == "Not found yet. How to earn: 100 hours, group"
+    assert d.w.a11y.speak(herb("legendary", 2)) == "Not found yet. How to earn: 250 hours, group"
+    assert d.w.rect_of(herb("legendary", 0).child("hint")) is .None && d.w.rect_of(herb("legendary", 1).child("hint")) is .Some(_)
+    // Only a legendary says how: an unfound rare has nothing under its marks.
+    assert d.w.rect_of(herb("epic", 3).child("hint")) is .None
+}
+
+test "each species' mark has the colour of its petals, and each visitor's of its fur" {
+    let marks = species_marks(assets.SPECIES)
+    let cat = rules.plants.species_catalog()
+    assert cat.species.len() == 24
+    for sp in cat.species {
+        let .Some(hex) = marks.lookup(sp.id) else { assert false; return }
+        assert app.theme.parse_hex(hex) is .Some(_)
+    }
+    let fur = visitor_marks(assets.VISITORS)
+    for vis in rules.visitors.visitor_catalog().visitors {
+        let .Some(hex) = fur.lookup(vis.id) else { assert false; return }
+        assert app.theme.parse_hex(hex) is .Some(_)
+    }
+    // A catalogue that cannot be read gives no colours, and the card still draws.
+    assert species_marks("not a catalogue").len() == 0 && visitor_marks("{").len() == 0
+}
+
+test "the lucky visitors are listed with their luck and how long they take, and the one here says what it has left" {
+    let r = rig(.Collection, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let rows = rules.lucky.lucky_rows(.None, r.s.wall_ms, r.s.zone, r.s.collection.visitors)
+    assert rows.len() == 3
+    assert d.w.a11y.speak(lucky_name_id()) == "Lucky visitors, heading"
+    for j in 0..rows.len() {
+        assert d.w.a11y.speak(visitor(j)) == "${rows[j].name}, ${rows[j].luck}, ${rows[j].after}, group"
+        assert d.w.rect_of(visitor(j).child("here")) is .None
+    }
+    assert d.w.rect_of(body().child("in").child("lucky").child("how")) is .Some(_)
+
+    let r = rig(.Collection, "visitor")
+    let d = desk(mut r, 1100.0, 720.0)
+    let .Some(g) = r.s.read else { assert false; return }
+    let rows = rules.lucky.lucky_rows(g.visit, r.s.wall_ms, r.s.zone, r.s.collection.visitors)
+    assert rows[0].here != ""
+    assert d.w.a11y.speak(visitor(0)) == "${rows[0].name}, ${rows[0].luck}, ${rows[0].after}. Here now: ${rows[0].here}, group"
+    assert d.w.rect_of(visitor(0).child("here")) is .Some(_)
+    assert d.w.rect_of(visitor(1).child("here")) is .None
+    // The stretch that is going on stands at the head's right.
+    assert d.w.a11y.speak(lucky_name_id()) == "Lucky visitors, ${rules.lucky.stretch_text(g.stretch_s)}, heading"
+}
+
+test "the arrow keys, Page Up and Down, Home and End scroll the card's list, not the garden" {
+    let r = rig(.Collection, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    assert d.w.scroll_of(body()) == 0.0
+    // The card was given the keyboard as it opened.
+    d.focus(mut r, card_id())
+    let view = r.s.garden.view()
+    d.key(mut r, .Down)
+    assert d.w.scroll_of(body()) == app.kit.CARD_STEP
+    d.key(mut r, .Up)
+    assert d.w.scroll_of(body()) == 0.0
+    d.key(mut r, .PageDown)
+    let page = d.w.scroll_of(body())
+    assert page > app.kit.CARD_STEP
+    d.key(mut r, .PageUp)
+    assert d.w.scroll_of(body()) == 0.0
+    d.key(mut r, .End)
+    let end = d.w.scroll_of(body())
+    assert end > page
+    d.key(mut r, .Down)
+    assert d.w.scroll_of(body()) == end
+    d.key(mut r, .Home)
+    assert d.w.scroll_of(body()) == 0.0
+    d.key(mut r, .Left)
+    d.key(mut r, .Right)
+    assert d.w.scroll_of(body()) == 0.0
+    // The garden was not moved by any of them.
+    assert r.s.garden.view() == view
+    assert r.s.card_focus.keys.len() == 0
+}
+
+test "the composer's line opens the card at its Lucky visitors part, and again when it is already open" {
+    let r = rig(.None, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    assert r.s.panel is .None
+    d.send(mut r, .Collection(.Lucky))
+    assert r.s.panel is .Collection
+    assert r.s.collection.lucky_asks == 1
+    assert d.w.rect_of(lucky_id()) is .Some(_)
+    assert !r.s.collection.lucky_due
+    let .Some(b) = d.w.rect_of(body()) else { assert false; return }
+    let .Some(h) = d.w.rect_of(lucky_id()) else { assert false; return }
+    // The part's head is in sight in the card, at its top or as far up as the list goes.
+    assert h.y >= b.y - 0.5 && h.y + h.h <= b.y + b.h + 0.5
+    assert d.w.scroll_of(body()) > 0.0
+    let was = d.w.scroll_of(body())
+    // Scrolled away and asked for again: it comes back, and the card stays open.
+    d.focus(mut r, card_id())
+    d.key(mut r, .Home)
+    assert d.w.scroll_of(body()) == 0.0
+    d.send(mut r, .Collection(.Lucky))
+    assert r.s.panel is .Collection && r.s.collection.lucky_asks == 2
+    assert d.w.scroll_of(body()) == was
+}
+
+test "Escape and the close button close the card" {
+    let r = rig(.Collection, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    assert d.w.a11y.speak(card_id().child("head").child("close").child("action")) == "Close Collection, button"
+    d.key(mut r, .Escape)
+    assert r.s.panel is .None
+    let r = rig(.Collection, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, card_id().child("head").child("close").child("action"))
+    assert r.s.panel is .None
+    // Shut, it keeps no key.
+    d.send(mut r, .Collection(.Key(.Down)))
+    assert r.s.card_focus.keys.len() == 0
+}
+
+test "a garden that is not read yet shows every species as not found" {
+    let r = rig(.Collection, "")
+    r.s.read = .None
+    let d = desk(mut r, 1100.0, 720.0)
+    let c = shown(r.s)
+    assert c.found == 0 && c.total == 24
+    assert d.w.a11y.speak(card_id().child("head").child("count")) == "0 of 24 found, text"
+    assert d.w.a11y.speak(herb("common", 0)) == "Not found yet, group"
+    assert d.w.a11y.speak(herb("legendary", 0)) == "Not found yet. How to earn: A 30-day streak, group"
+    assert d.w.rect_of(visitor(2)) is .Some(_)
+}
+
+test "the card draws and takes its keys in the smallest window and in one too small for it" {
+    let sizes: [(f32, f32); 5] = [(760.0, 520.0), (1600.0, 1000.0), (420.0, 300.0), (200.0, 140.0), (90.0, 60.0)]
+    for size in sizes {
+        let r = rig(.Collection, "visitor")
+        let d = desk(mut r, size.0, size.1)
+        d.key(mut r, .Down)
+        d.key(mut r, .End)
+        d.send(mut r, .Collection(.Lucky))
+        d.key(mut r, .Home)
+        assert r.s.panel is .Collection
+        if size.0 >= 760.0 {
+            let .Some(c) = d.w.rect_of(card_id()) else { assert false; return }
+            // The card is whole inside the window, over the composer's room.
+            assert c.x >= 0.0 && c.x + c.w <= size.0 && c.y + c.h <= size.1 - 88.0 + 1.5
+            // No row is wider than the card's body.
+            let .Some(b) = d.w.rect_of(body().child("in")) else { assert false; return }
+            let .Some(row) = d.w.rect_of(herb("common", 0)) else { assert false; return }
+            assert row.x >= b.x && row.x + row.w <= b.x + b.w
+        }
+        d.key(mut r, .Escape)
+        assert r.s.panel is .None
+    }
+}
+
+test "a long name is cut to its row with an ellipsis, and one that fits is left whole" {
+    let r = rig(.Collection, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    assert d.w.rect_of(card_id()) is .Some(_)
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<u8>(256, 400.0, 200.0)
+    let seen: Vec<str> = []
+    let _ = w.step_with(0u8, mut sh, ui.OutlineText {}, { (st: u8, mut v: ui.View<u8>) -> () =>
+        let _ = st
+        let font = app.theme.sans(app.theme.T_BODY)
+        seen.push(app.kit.clipped(mut v, "Daisy", font, 200.0))
+        seen.push(app.kit.clipped(mut v, "Hoa c\u{00fa}c d\u{1ea1}i m\u{1ecd}c \u{1edf} ven \u{0111}\u{01b0}\u{1edd}ng l\u{00e0}ng qu\u{00ea} Vi\u{1ec7}t Nam", font, 120.0))
+        seen.push(app.kit.clipped(mut v, "Daisy", font, 1.0))
+        let cut = app.kit.clipped(mut v, "A very long name of a species that cannot fit", font, 120.0)
+        assert v.measure_text(cut, font) <= 120.0
+        seen.push(cut)
+    })
+    assert seen[0] == "Daisy"
+    assert std.text.ends_with(seen[1], "\u{2026}") && std.text.starts_with(seen[1], "Hoa c\u{00fa}c")
+    assert seen[2] == "\u{2026}"
+    assert std.text.ends_with(seen[3], "\u{2026}") && seen[3].len() < 40
+    assert app.kit.panel_room(1100.0, false) == app.theme.panel_w(1100.0, false) - 32.0
+    assert app.kit.panel_room(200.0, false) == 200.0 - app.theme.RAIL - 32.0 - 32.0 || app.kit.panel_room(200.0, false) == 120.0 - 32.0
+}

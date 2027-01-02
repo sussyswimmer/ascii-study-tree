@@ -1,0 +1,49 @@
+/// What the decorations cost: laying a garden out, building each, and a frame's choice once they are built.
+namespace scene.decor
+
+/// A garden's whole catalogue laid out from its seed, a new garden each time.
+pub fn bench_layout(mut b: std.perf.Bencher) -> u64 {
+    let (n, seed): (u64, u32) = (0, 1)
+    while b.step() {
+        n += Layout.of(seed).places.len()
+        seed += 1
+    }
+    n
+}
+
+/// The hardest of the gardens the check walks: its back is grown over.
+pub fn bench_layout_hard(mut b: std.perf.Bencher) -> u64 {
+    let n: u64 = 0
+    while b.step() { n += Layout.of(7862).places.len() }
+    n
+}
+
+priv fn build_one(mut b: std.perf.Bencher, id: str, detail: Detail, night: bool) -> u64 {
+    let (pal, l, n) = (scene.mesh.palette(), Layout.of(7), 0u64)
+    while b.step() { if build_decor(mut pal, l, id, detail, night) is .Some(m) { n += m.verts.to_u64() } }
+    n
+}
+
+pub fn bench_fence(mut b: std.perf.Bencher) -> u64 { build_one(mut b, "fence", .Whole, false) }
+pub fn bench_fence_far(mut b: std.perf.Bencher) -> u64 { build_one(mut b, "fence", .Far, false) }
+pub fn bench_bench(mut b: std.perf.Bencher) -> u64 { build_one(mut b, "bench", .Whole, false) }
+pub fn bench_lantern_lit(mut b: std.perf.Bencher) -> u64 { build_one(mut b, "lantern", .Whole, true) }
+
+/// A frame over all 21 with every mesh already built, day and night in turn.
+pub fn bench_pick_21(mut b: std.perf.Bencher) -> u64 {
+    let pal = scene.mesh.palette()
+    let rig = scene.camera.Rig.new(.{ top: 4.0, floor: -3.0 })
+    rig.fit(2560.0, 1600.0)
+    let view_ = scene.camera.view_of(rig.cam)
+    let bed = DecorBed.new(7)
+    let _ = bed.set_land(1800.0)
+    let _ = bed.set(asked_decor("all"))
+    let _ = bed.pick(mut pal, rig.cam, view_, 0.0, false, 1e9)
+    let _ = bed.pick(mut pal, rig.cam, view_, 0.0, true, 1e9)
+    let (n, night) = (0u64, false)
+    while b.step() {
+        n += bed.pick(mut pal, rig.cam, view_, 0.0, night).len()
+        night = !night
+    }
+    n
+}

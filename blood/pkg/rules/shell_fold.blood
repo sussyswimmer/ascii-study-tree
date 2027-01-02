@@ -1,0 +1,146 @@
+/// Names as a reader sees them, in any script: how two are compared when searching, what counts as a letter, and text in capitals.
+///
+/// The standard library joins letters and marks (NFC). The compatibility forms (NFKC: fullwidth letters, ligatures and the like) come from the table in
+/// shell_fold_table.blood; a form outside its ranges is left as it is. There is no general category but marks, so a letter is what is Alphabetic.
+namespace rules.shell_fold
+
+/// Whether a character joins the letter before it: a mark.
+pub fn is_mark(c: std.text.Char) -> bool { std.text.mark_kind(c) is .Some(_) }
+
+/// A letter or a digit, in any script.
+pub fn is_letter_or_number(c: std.text.Char) -> bool { std.text.is_alphanumeric(c) && !rules.shell_fold.is_mark(c) }
+
+/// A digit or another number.
+pub fn is_number(c: std.text.Char) -> bool { std.text.is_alphanumeric(c) && !std.text.is_alphabetic(c) }
+
+/// Whether a character has a small and a capital form: Latin, Greek, Cyrillic and the like.
+pub fn is_cased(c: std.text.Char) -> bool {
+    let u: u32 = c
+    if std.text.lower_char(c) != std.text.upper_char(c) { return true }
+    u >= 0xdf && entry(rules.shell_fold.CAPITALS, c) is .Some(_)
+}
+
+priv fn is_ascii(text: str) -> bool {
+    let bytes: [u8] = text
+    for b in bytes {
+        if b >= 0x80 { return false }
+    }
+    true
+}
+
+/// A text in capitals.
+pub fn upper(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        let u: u32 = c
+        // Only characters from U+00DF on have capitals longer than one character.
+        let long: Option<str> = .None
+        if u >= 0xdf && (u < 0x600 || (u >= 0x1e00 && u < 0x2000) || (u >= 0xfb00 && u < 0xfb50)) { long = entry(rules.shell_fold.CAPITALS, c) }
+        if long is .Some(x) {
+            out.push(x)
+        } else {
+            out.push_char(std.text.upper_char(c))
+        }
+    }
+    out
+}
+
+/// A text with each letter and its marks joined into one character where there is one (NFC).
+pub fn nfc(text: str) -> str {
+    if is_ascii(text) { return text.clone() }
+    // Taken apart, with the marks of each letter in their usual order.
+    let apart: Vec<std.text.Char> = []
+    for c in text.chars() { take_apart(c, mut apart) }
+    for i in 1..apart.len() {
+        let c = apart[i]
+        let class = std.text.combining_class(c)
+        if class == 0 { continue }
+        let j = i
+        while j > 0 && std.text.combining_class(apart[j - 1]) > class {
+            apart[j] = apart[j - 1]
+            j -= 1
+        }
+        apart[j] = c
+    }
+    // Put together again: a mark joins the last letter unless one of its own class or higher stands between.
+    let out: Vec<std.text.Char> = []
+    let letter: u64 = 0
+    let has_letter = false
+    let last_class: u8 = 0
+    for c in apart {
+        let class = std.text.combining_class(c)
+        if has_letter && (out.len() == letter + 1 || (last_class != 0 && last_class < class)) && std.text.compose(out[letter], c) is .Some(both) {
+            out[letter] = both
+            continue
+        }
+        if class == 0 {
+            letter = out.len()
+            has_letter = true
+        }
+        last_class = class
+        out.push(c)
+    }
+    let s: str = ""
+    for c in out { s.push_char(c) }
+    s
+}
+
+priv fn take_apart(c: std.text.Char, mut into: Vec<std.text.Char>) {
+    match std.text.decompose(c) {
+        .Some(.Single(a)) => take_apart(a, mut into),
+        .Some(.Pair(a, b)) => {
+            take_apart(a, mut into)
+            take_apart(b, mut into)
+        }
+        .None => into.push(c),
+    }
+}
+
+/// A text with compatibility forms made plain (fullwidth letters, ligatures and the like), then joined as `nfc` does (NFKC).
+pub fn nfkc(text: str) -> str {
+    if is_ascii(text) { return text.clone() }
+    let plain: str = ""
+    for c in text.chars() {
+        let u: u32 = c
+        if u >= 0xff01 && u <= 0xff5e {
+            let narrow = std.text.Char(u - 0xfee0)
+            plain.push_char(narrow)
+        } else if u >= 0xa0 && listed(u) && entry(rules.shell_fold.COMPAT, c) is .Some(other) {
+            plain.push(other)
+        } else {
+            plain.push_char(c)
+        }
+    }
+    rules.shell_fold.nfc(plain)
+}
+
+/// Whether a character lies in a range the compatibility table covers.
+priv fn listed(u: u32) -> bool {
+    for i in 0..rules.shell_fold.RANGES.len() / 2 {
+        if u >= rules.shell_fold.RANGES[i * 2] && u <= rules.shell_fold.RANGES[i * 2 + 1] { return true }
+    }
+    false
+}
+
+/// What a table's entries give for a character.
+priv fn entry(table: view str, c: std.text.Char) -> Option<str> {
+    let first = true
+    let found = false
+    let out: str = ""
+    for x in table.chars() {
+        let u: u32 = x
+        if u == 1 {
+            if found { return .Some(out) }
+            first = true
+        } else if first {
+            found = x == c
+            first = false
+        } else if found {
+            out.push_char(x)
+        }
+    }
+    if found { .Some(out) } else { .None }
+}
+
+/// A text as it is compared when searching: compatibility forms made plain, any case.
+pub fn fold(text: str) -> str { rules.classify.lower(rules.shell_fold.nfkc(text)) }

@@ -1,0 +1,325 @@
+/// Reading an export back in, held to the fixture that the other halves of Tilth share and to what the page's own rules say of many changed files.
+namespace rules.portable
+
+const SCHEMA: i64 = 6
+
+// The shared fixture.
+priv fn shared() -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.Value.parse(std.sys.Fs.read_text("../scripts/fixtures/p7-import.json")?)?
+}
+
+// The fixture's good export, as text.
+priv fn good() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } { shared()?.get("export")?.encode() }
+
+@derive(std.Json)
+priv struct Changed { table: str, column: str, row: u64, said: Vec<str> }
+@derive(std.Json)
+priv struct Older { text: str, said: str, rows: Vec<str>, newer: str }
+@derive(std.Json)
+priv struct Golden {
+    columns: Vec<str>
+    device: Vec<(str, str)>
+    values: str
+    changed: Vec<Changed>
+    settings: Vec<(str, str, str)>
+    older: Vec<Older>
+}
+priv fn golden() -> Golden needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Golden>(std.sys.Fs.read_text("pkg/rules/vectors/portable.json")?)?
+}
+
+// One step into a document: a key, or a place in a list.
+priv enum Step { Key(str), At(u64) }
+
+// A document's text with the value at a path set to `to`, or taken out.
+priv fn edited(v: std.json.Value, path: Vec<Step>, i: u64, to: Option<str>) -> str {
+    let last = i + 1 == path.len()
+    let parts: Vec<str> = []
+    match v {
+        .Object { keys, values } => {
+            let done = false
+            for k in 0..keys.len() {
+                let here = if i < path.len() && path[i] is .Key(want) { want == keys[k] } else { false }
+                let name: str = std.json.encode(keys[k])
+                if !here { parts.push("$name:${values[k].encode()}") } else if !last { parts.push("$name:${edited(values[k], path, i + 1, to)}") } else if to is .Some(t) { parts.push("$name:$t") }
+                done = done || here
+            }
+            if !done && last && path[i] is .Key(name) { if to is .Some(t) { parts.push("${std.json.encode(name)}:$t") } }
+            "{${std.text.join(parts, ",")}}"
+        },
+        .List { items } => {
+            for k in 0..items.len() {
+                let here = if i < path.len() && path[i] is .At(want) { want == k } else { false }
+                if !here { parts.push(items[k].encode()) } else if !last { parts.push(edited(items[k], path, i + 1, to)) } else if to is .Some(t) { parts.push(t.clone()) }
+            }
+            if last && path[i] is .At(want) && want == items.len() { if to is .Some(t) { parts.push(t.clone()) } }
+            "[${std.text.join(parts, ",")}]"
+        },
+        _ => v.encode(),
+    }
+}
+
+priv fn path_of(list: view std.json.Value) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(step) { if step.as_str() is .Some(k) { out.push(.Key(k)) } else { out.push(.At((step.as_i64() ?? 0).to_u64())) } }
+    }
+    out
+}
+
+// What is said of a file: what is in it, on one line, or why it is refused.
+priv fn said(text: str) -> str {
+    let file = try { read_import(text, SCHEMA)? } catch { rules.names.Refused { message } => return message.clone() }
+    let s = summary_of(file, base.zone.Zone.utc())
+    "${s.exported_on} ${s.subjects} ${s.sessions} ${s.focused_s}"
+}
+
+priv fn replaced(text: str, from: str, to: str) -> str {
+    let halves = try { std.text.split_once(text, from)? } catch { NotFound { .. } => return "nothing like $from" }
+    "${halves.before}$to${halves.after}"
+}
+
+// A session under way in a file of the first schema.
+priv fn open_session(id: str, at: i64, focused: i64) -> str {
+    "{\"id\":\"$id\",\"subject_id\":null,\"source\":\"manual\",\"started_at\":$at,\"ended_at\":null,\"focused_s\":$focused,\"idle_s\":0,\"distracted_s\":0,\"longest_run_s\":0,\"points\":0,\"status\":\"open\",\"updated_at\":0,\"deleted_at\":null,\"device_id\":\"d\"}"
+}
+
+// An export with one more table in front of its own, and with text in front of its first rule's label.
+priv fn with_table(export: str, table: str) -> str { replaced(export, "\"tables\":{", "\"tables\":{$table,") }
+priv fn with_label(export: str, text: str) -> str { replaced(export, "\"label\":\"", "\"label\":\"$text") }
+
+// A row with an id of its own.
+priv fn with_id(row: std.json.Value, id: str) -> std.json.Value {
+    let text = edited(row, [.Key("id")], 0, .Some("\"019b4a00-$id\""))
+    std.json.Value.parse(text) ?? .Null
+}
+
+test "the shared export is taken, and every change to it refused" {
+    let all = provide { std.sys.Host } { shared()? }
+    let export = all.get("export")?
+    let want = all.get("summary")?
+    assert said(export.encode()) == "${want.get("exportedOn")?.as_str() ?? ""} ${want.get("subjects")?.as_i64() ?? 0} ${want.get("sessions")?.as_i64() ?? 0} ${want.get("focusedS")?.as_i64() ?? 0}"
+    let list = all.get("refused")?
+    assert list.len() > 60
+    for i in 0..list.len() {
+        let case = list.at(i)?
+        let what: str = case.get("what")?.as_str() ?? ""
+        let to: Option<str> = .None
+        let path: Vec<Step> = []
+        if case.get_view("set") is .Some(p) {
+            path = path_of(p)
+            to = .Some(case.get("to")?.encode())
+        } else if case.get_view("drop") is .Some(p) { path = path_of(p) }
+        assert "$what: ${said(edited(export, path, 0, to))}" == "$what: ${case.get("error")?.as_str() ?? ""}"
+    }
+}
+
+// How many columns from `from` up to `to` are said of as the page says.
+priv fn check_changed(from: u64, to: u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let export = shared()?.get("export")?
+    let g = golden()?
+    let values = std.json.Value.parse(g.values)?
+    for i in from..std.num.min(to, g.changed.len()) {
+        let c = g.changed[i]
+        let path: Vec<Step> = [.Key("tables"), .Key(c.table.clone()), .At(c.row), .Key(c.column.clone())]
+        for k in 0..c.said.len() {
+            let to_text = values.at(k)?.encode()
+            let note = "${c.table}[${c.row}].${c.column} = $to_text"
+            let want: str = if c.said[k] == "" { bad_row(c.table) } else { c.said[k].clone() }
+            assert "$note: ${said(edited(export, path, 0, .Some(to_text)))}" == "$note: $want"
+        }
+    }
+}
+
+test "every column given each of 22 values is said of as the page says: the first tables" { provide { std.sys.Host } { check_changed(0, 60)? } }
+test "every column given each of 22 values is said of as the page says: the middle tables" { provide { std.sys.Host } { check_changed(60, 120)? } }
+test "every column given each of 22 values is said of as the page says: the last tables" { provide { std.sys.Host } { check_changed(120, 1000)? } }
+
+test "the schema is the migrations', and a device's own settings are known" {
+    let g = provide { std.sys.Host } { golden()? }
+    let got: Vec<str> = []
+    for t in tables() {
+        let list: Vec<str> = []
+        for c in t.columns { list.push("${c.name} ${if c.text { "text" } else { "int" }}${if c.null { " null" } else { "" }}${if c.key { " key" } else { "" }} ${c.since}") }
+        got.push("${t.name}@${t.since}: ${std.text.join(list, ", ")}")
+        // Every number has a range of its own, from 0.
+        for c in t.columns { if !c.text { assert "${t.name}.${c.name} ${range_of(c.name).0}" == "${t.name}.${c.name} 0" } }
+    }
+    assert std.text.join(got, "\n") == std.text.join(g.columns, "\n")
+    for (name, own) in g.device { assert "$name ${is_device_setting(name)}" == "$name $own" }
+}
+
+test "settings pass the checks they pass when they are set" {
+    let (g, export) = provide { std.sys.Host } { (golden()?, shared()?.get("export")?) }
+    let path: Vec<Step> = [.Key("tables"), .Key("settings")]
+    for (name, value, want) in g.settings {
+        let row = "[{\"key\":${std.json.encode(name)},\"value\":${std.json.encode(value)},\"updated_at\":0}]"
+        assert "$name=$value: ${said(edited(export, path, 0, .Some(row)))}" == "$name=$value: $want"
+    }
+    // A setting's edges, a key this Tilth does not know, and whatever one that is not taken holds.
+    path.push(.At(7))
+    for (name, value) in [
+        ("notify.quiet", ""), ("notify.quiet", "23:59-00:00"), ("close.tray", "0"), ("notify.goal", "1"), ("goal.7", "1440"), ("stats.term", ""),
+        ("stats.term", "2100-01-01"), ("later.key", "banana"), ("hotkey.open", "banana"), ("notify.streak.day", "banana"),
+    ] {
+        let row = "{\"key\":\"$name\",\"value\":\"$value\",\"updated_at\":0}"
+        let file = read_import(edited(export, path, 0, .Some(row)), SCHEMA)?
+        file.leave_behind()
+        let kept: Option<str> = .None
+        let t: u64 = file.place("settings") ?? 0
+        for r in 0..file.tables[t].rows.len() {
+            assert !is_device_setting(file.tables[t].text(r, "key") ?? "")
+            if (file.tables[t].text(r, "key") ?? "") == name { kept = file.tables[t].text(r, "value") }
+        }
+        assert "$name ${kept ?? "not taken"}" == "$name ${if is_device_setting(name) { "not taken" } else { value }}"
+    }
+}
+
+test "a setting's size" {
+    let long = std.text.repeat("\u{1F331}", 64)
+    assert setting_fits(long, std.text.repeat("\u{1F331}", 4096))
+    assert !setting_fits("${long}x", "")
+    assert !setting_fits("k", std.text.repeat("x", 4097))
+    assert !setting_fits("", "")
+}
+
+test "an export of every older schema is brought up" {
+    let g = provide { std.sys.Host } { golden()? }
+    assert g.older.len() == 6
+    let version: i64 = 0
+    for old in g.older {
+        version = version + 1
+        assert "$version ${said(old.text)}" == "$version ${old.said}"
+        let file = read_import(old.text, SCHEMA)?
+        assert file.schema == version && file.exported_at == 1766480400000
+        for i in 0..file.tables.len() {
+            let rows: Vec<str> = []
+            for row in file.tables[i].rows {
+                let cells: Vec<str> = []
+                for v in row { cells.push(match v { .Null => "null", .Int(n) => "$n", .Text(t) => std.json.encode(t) }) }
+                rows.push(std.text.join(cells, ","))
+            }
+            assert "$version ${file.tables[i].shape.name}: ${std.text.join(rows, " | ")}" == "$version ${old.rows[i]}"
+            assert file.count(file.tables[i].shape.name) == file.tables[i].rows.len()
+        }
+        // Said to be newer than it is.
+        assert said(replaced(old.text, "\"schema\":$version", "\"schema\":6")) == old.newer
+    }
+    assert g.older[1].newer == NOT_WHOLE
+}
+
+test "in a file from the first schema the earliest open session stays open" {
+    let g = provide { std.sys.Host } { golden()? }
+    let from: str = g.older[0].text.clone()
+    let three = "${open_session("b", 5000, 700)},${open_session("a", 5000, 30)},${open_session("c", 6000, 599)}"
+    let old = replaced(from, "\"sessions\":[", "\"sessions\":[$three,")
+    let file = read_import(old, SCHEMA)?
+    let t: u64 = file.place("sessions") ?? 0
+    let got: Vec<str> = []
+    for r in 0..3u64 { got.push("${file.tables[t].text(r, "id") ?? ""} ${file.tables[t].text(r, "status") ?? ""} ${file.tables[t].whole(r, "ended_at") ?? 0}") }
+    assert std.text.join(got, ", ") == "b planted 705000, a open 0, c discarded 605000"
+    // From the second schema on it is no garden.
+    assert said(replaced(old, "\"schema\":1", "\"schema\":2")) == bad_row("sessions")
+}
+
+test "what is no export at all is said to be none" {
+    let export = provide { std.sys.Host } { good()? }
+    for none in ["", "[]", "null", "tilth", "{", "{\"app\":\"tilth\"}", "$export x", "$export$export"] { assert said(none) == NOT_EXPORT }
+    let short = std.text.Builder.new()
+    short.push_str_range(export, 0, export.len() - 2)
+    assert said(short.finish()) == NOT_EXPORT
+    // A mark of UTF-8 in front is let pass, and one mark alone.
+    assert said("\u{FEFF}$export") == "2025-12-23 2 2 4800"
+    assert said("\u{FEFF}\u{FEFF}$export") == NOT_EXPORT
+    // Deep nesting ends in a refusal, not a crash.
+    let deep = std.text.repeat("[", 1000000)
+    assert said(deep) == NOT_EXPORT
+    assert said("{\"x\":$deep") == NOT_EXPORT
+    for word in ["6.0", "6e0", "-0", "null", "true", "99999999999999999999"] { assert "$word ${said(replaced(export, "\"schema\":6", "\"schema\":$word"))}" == "$word $NOT_EXPORT" }
+}
+
+test "the same thing twice is refused" {
+    let export = provide { std.sys.Host } { good()? }
+    assert said(replaced(export, "\"app\":\"tilth\"", "\"app\":\"tilth\",\"app\":\"tilth\"")) == NOT_EXPORT
+    assert said(replaced(export, "\"schema\":6", "\"schema\":6,\"schema\":6")) == NOT_EXPORT
+    assert said(replaced(export, "\"tables\":{", "\"tables\":{},\"tables\":{")) == NOT_EXPORT
+    assert said(replaced(export, "\"tables\":{", "\"tables\":{\"runs\":[],")) == NOT_WHOLE
+    assert said(replaced(export, "\"seed\":424242", "\"seed\":424242,\"seed\":7")) == bad_row("tree")
+    // In place of a column, so the count comes out right.
+    assert said(replaced(export, "\"seed\":424242,\"total_points\":92", "\"seed\":424242,\"seed\":92")) == bad_row("tree")
+    // A key of the file's own that says nothing may be there twice.
+    assert said(replaced(export, "\"app\":\"tilth\"", "\"x\":1,\"x\":[],\"app\":\"tilth\"")) == "2025-12-23 2 2 4800"
+}
+
+test "what stands where a table, a row or a value should" {
+    let export = provide { std.sys.Host } { good()? }
+    for (table, want) in [
+        ("\"later\":[]", NOT_WHOLE),
+        ("\"later\":[{\"x\":true}]", NOT_WHOLE),
+        ("\"later\":7", NOT_WHOLE),
+        ("\"runs\":7", bad_row("runs")),
+        ("\"runs\":[7]", bad_row("runs")),
+        ("\"runs\":[{\"x\":true}]", bad_row("runs")),
+        ("\"runs\":[{\"x\":1.5}]", bad_row("runs")),
+        ("\"runs\":[{\"x\":-0}]", bad_row("runs")),
+        ("\"runs\":[{\"x\":9223372036854775808}]", bad_row("runs")),
+    ] { assert "$table: ${said(with_table(export, table))}" == "$table: $want" }
+    // The first that cannot be read is the one that is named, and a table of a later schema is none of this one's.
+    assert said(with_table(export, "\"tree\":[7],\"runs\":[7]")) == bad_row("tree")
+    assert said(replaced(with_table(export, "\"session_days\":[7]"), "\"schema\":6", "\"schema\":2")) == NOT_WHOLE
+    for tables in ["null", "[]", "7", "{}"] { assert said("{\"app\":\"tilth\",\"schema\":6,\"exportedAt\":0,\"tables\":$tables}") == NOT_WHOLE }
+}
+
+test "half a character is no text, and a whole one is, however it is written" {
+    let export = provide { std.sys.Host } { good()? }
+    for torn in ["\\ud83c", "\\ud83cx", "\\uDF31", "\\ud83c\\ud83c", "\\ud83c\\n", "\\uDF31\\ud83c"] { assert "$torn ${said(with_label(export, torn))}" == "$torn ${bad_row("rules")}" }
+    for kept in ["\\ud83c\\udf31", "\\uD83C\\uDF31\\u0041", "\\u00e9", "\\\\ud83c", "\u{1F331}"] { assert "$kept ${said(with_label(export, kept))}" == "$kept 2025-12-23 2 2 4800" }
+}
+
+test "a file too big is refused" {
+    let export = provide { std.sys.Host } { good()? }
+    assert said("$export${std.text.repeat(" ", MAX_BYTES)}") == TOO_BIG
+    let row_list = "${std.text.repeat("{},", MAX_ROWS)}{}"
+    let many = "{\"app\":\"tilth\",\"schema\":6,\"exportedAt\":0,\"tables\":{\"runs\":[$row_list]}}"
+    assert many.len() < MAX_BYTES
+    assert said(many) == TOO_BIG
+    let cells: Vec<str> = []
+    for i in 0..MAX_CELLS + 1 { cells.push("\"c$i\":0") }
+    assert said("{\"app\":\"tilth\",\"schema\":6,\"exportedAt\":0,\"tables\":{\"runs\":[{${std.text.join(cells, ",")}}]}}") == bad_row("runs")
+}
+
+test "the date is the local one, and the seen mark stays behind" {
+    let export = provide { std.sys.Host } { good()? }
+    // Midnight in UTC, and an hour before it an hour to the west.
+    let at = replaced(export, "\"exportedAt\":1766480400000", "\"exportedAt\":1766534400000")
+    let file = read_import(at, SCHEMA)?
+    assert summary_of(file, base.zone.Zone.fixed(-3600)).exported_on == "2025-12-23"
+    assert summary_of(file, base.zone.Zone.utc()).exported_on == "2025-12-24"
+    let seen = replaced(export, "\"events\":[", "\"events\":[{\"id\":\"s\",\"at\":1,\"type\":\"seen\",\"payload\":null},{\"id\":\"o\",\"at\":1,\"type\":\"other\",\"payload\":null}${if replaced(export, "\"events\":[]", "") == "nothing like \"events\":[]" { "," } else { "" }}")
+    let garden = read_import(seen, SCHEMA)?
+    let before = garden.count("events")
+    garden.leave_behind()
+    assert garden.count("events") < before && garden.count("events") > 0
+    let t: u64 = garden.place("events") ?? 0
+    for r in 0..garden.tables[t].rows.len() { assert garden.tables[t].text(r, "type") != .Some("seen") }
+}
+
+test "speed: five busy years are read in good time" {
+    let all = provide { std.sys.Host } { shared()?.get("export")? }
+    let t = all.get("tables")?
+    let (session, run, day) = (t.get("sessions")?.at(3)?, t.get("runs")?.at(0)?, t.get("session_days")?.at(0)?)
+    let (sessions, runs, days) = ("", "", "")
+    for i in 0..8000u64 {
+        sessions.push("${with_id(session, "a$i").encode()},")
+        for r in 0..5u64 { runs.push("${edited(with_id(run, "b${i * 5 + r}"), [.Key("session_id")], 0, .Some("\"019b4a00-a$i\""))},") }
+        days.push("${edited(with_id(day, "c$i"), [.Key("session_id")], 0, .Some("\"019b4a00-a$i\""))},")
+    }
+    let text = replaced(replaced(replaced(all.encode(), "\"sessions\":[", "\"sessions\":[$sessions"), "\"runs\":[", "\"runs\":[$runs"), "\"session_days\":[", "\"session_days\":[$days")
+    provide { std.sys.Host } {
+        let clock = std.time.Timer.start()
+        let file = read_import(text, SCHEMA)?
+        let took = clock.elapsed_ms()
+        assert file.count("runs") > 40000
+        assert took < 10000
+    }
+}

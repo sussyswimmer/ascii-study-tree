@@ -1,0 +1,142 @@
+/// What is said and done differently on a Mac (spec 2.8 "How P8 puts Tilth on a Mac"): "menu bar" for "tray", Option for Alt, launch at login from a folder
+/// that stays, the window titles' permission (its onboarding step, its row in Rules, its one note a launch), and a pinch on the trackpad. Every choice takes
+/// `mac` or plain data, so it is checked on any system.
+namespace rules.mac
+
+// ---- words ----
+
+/// Where Tilth waits while its window is closed, as this system calls it.
+pub fn tray_word(mac: bool) -> str { if mac { "menu bar" } else { "tray" } }
+
+/// The key that moves a row with the arrows, by the name on this keyboard.
+pub fn alt_word(mac: bool) -> str { if mac { "Option" } else { "Alt" } }
+
+/// The Desktop section's last row.
+pub fn close_label(mac: bool) -> str { "Close to the ${tray_word(mac)}" }
+
+/// That row's note where there is no icon to close to.
+pub fn no_tray_note(mac: bool) -> str {
+    if mac { rules.settings_ui.NO_TRAY_NOTE.replace("tray icon", "menu bar icon") } else { rules.settings_ui.NO_TRAY_NOTE }
+}
+
+pub const AUTOSTART_MOVE: str = "Move Tilth to Applications first."
+
+/// Launch at login's note. Where the system cannot register it (`available` is false), why: with `move_first` (a Mac only), Tilth is not in a folder that
+/// stays (it runs from its disk image, or from where macOS puts a fresh download), so it is to be moved first; otherwise it is not installed.
+pub fn autostart_note(available: bool, move_first: bool, tray: bool, mac: bool) -> str {
+    if !available { return if move_first { AUTOSTART_MOVE } else { rules.settings_ui.AUTOSTART_UNAVAILABLE } }
+    if !tray { return rules.settings_ui.AUTOSTART_NOTE_NO_TRAY }
+    if mac { rules.settings_ui.AUTOSTART_NOTE.replace("tray", "menu bar") } else { rules.settings_ui.AUTOSTART_NOTE }
+}
+
+/// What onboarding's login step says Tilth does at login.
+pub fn login_lede(tray: bool, mac: bool) -> str {
+    if tray {
+        "Tilth can start with your computer and wait in the ${tray_word(mac)}, so study is noticed without opening it first."
+    } else {
+        "Tilth can start with your computer, so study is noticed without opening it first."
+    }
+}
+
+// ---- window titles (macOS's Accessibility permission) ----
+
+/// Whether onboarding asks for window titles: on a Mac where they cannot be read. Nowhere else is there anything to ask for.
+pub fn titles_step_wanted(mac: bool, titles: rules.Titles) -> bool { mac && titles != .On }
+
+/// Whether Rules has its "Window titles" row: on a Mac always (it says On there too), and wherever titles cannot be read, should the desktop not have been
+/// read (`mac` None). On Windows and Linux titles are always on and the row has nothing to say.
+pub fn titles_row_shown(mac: Option<bool>, titles: rules.Titles) -> bool { (mac ?? false) || titles != .On }
+
+pub const TITLES_TITLE: str = "Let Tilth read window titles"
+
+/// The list that holds the permission, by the name this macOS gives it.
+priv fn list_name(list: rules.TitlesList) -> str {
+    match list {
+        .Accessibility => "Accessibility",
+        .Control => "Device Control and Data Access",
+        .Override => "System & App Protection Override",
+    }
+}
+
+/// What it is for, and what macOS calls it and says of it: by its one name here, or by its names in turn while this macOS is not known.
+pub fn titles_lede(list: Option<rules.TitlesList>) -> str {
+    let called: str = match list {
+        .Some(l) => list_name(l),
+        .None => "${list_name(.Accessibility)}, or ${list_name(.Override)} from macOS 27.3,",
+    }
+    "Tilth tells study from the rest, and blocks sites in any browser, by the title of the window in front. On a Mac that takes a permission. macOS calls it $called and says that it lets an app control this computer."
+}
+
+/// What the permission does and does not let Tilth do, one line each.
+pub const TITLES_POINTS: [str; 3] = [
+    "Tilth reads only the title of the window in front.",
+    "No title is kept. Only which rule matched is saved.",
+    "It never types, clicks or reads pages.",
+]
+pub const TITLES_WITHOUT: str = "Without it, rules on app names still work and sessions you start still count. Rules on titles match nothing, so no site is blocked."
+
+/// Said once System Settings has been asked for: what to do there. macOS 27.3 has a second list called Accessibility, which takes no app by hand, and an
+/// app left at Ask First there never lets its title be read. The page notices the permission by itself.
+pub fn titles_asked(list: Option<rules.TitlesList>) -> str {
+    let pick = "There you can pick just your browsers: set each one to At Any Time."
+    let what: str = match list {
+        .Some(.Override) => "Add Tilth under ${list_name(.Override)} with the plus button. $pick",
+        .Some(l) => "Turn Tilth on under ${list_name(l)}, or add it there with the plus button.",
+        .None => "Turn Tilth on under ${list_name(.Accessibility)}, or add it there with the plus button.",
+    }
+    let names: str = match list {
+        .Some(_) => "",
+        .None => " macOS 27 calls that list ${list_name(.Control)}, and from 27.3 it is ${list_name(.Override)}. $pick",
+    }
+    "$what$names It shows here within seconds. If not, restart Tilth."
+}
+
+/// Said in its place once titles can be read.
+pub const TITLES_GIVEN: str = "Tilth can read window titles now."
+pub const TITLES_OPEN: str = "Open System Settings"
+pub const TITLES_RESTART: str = "Restart Tilth"
+pub const TITLES_LATER: str = "You can do this any time in Rules."
+
+/// Whether the user may have picked single apps for Tilth to read (macOS 27.3 and later), going by the list; so too while this macOS is not known.
+pub fn apps_picked(list: Option<rules.TitlesList>) -> bool {
+    match list {
+        .Some(.Override) => true,
+        .Some(_) => false,
+        .None => true,
+    }
+}
+
+/// The row's note in Rules.
+pub fn titles_note(titles: rules.Titles, list: Option<rules.TitlesList>) -> str {
+    if titles == .On {
+        let works: str = "Rules on titles work. Tilth reads the title of the window in front and keeps none."
+        return if apps_picked(list) { "$works If you picked apps for it in System Settings, it reads only theirs." } else { works }
+    }
+    if titles == .Lost { return "Off. macOS took this permission back, as it can after an update. Until it is on again, rules on titles match nothing." }
+    "Off. Rules on titles match nothing, so sites in a browser are not told apart. Rules on app names still work."
+}
+
+/// That line in the row, for the permission as it stands. After an update of a Tilth that macOS knows only by its exact build, System Settings still shows
+/// the old one as on and refuses the new one, so a lost permission also says how to clear the old entry.
+pub fn titles_row_asked(titles: rules.Titles, list: Option<rules.TitlesList>) -> str {
+    if titles == .Lost { return "${titles_asked(list)} If Tilth is on there already, take it out with the minus button and add it again." }
+    titles_asked(list)
+}
+
+/// What a restart costs while a session is open: it ends there, as it does when Tilth quits. "" with none open.
+pub fn restart_note(open: Option<rules.Source>) -> str {
+    let .Some(source) = open else { return "" }
+    if source == .Manual { "Your session ends when Tilth restarts." } else { "The tracked session ends when Tilth restarts." }
+}
+
+/// The one note a launch when the permission was there before and is not now.
+pub const TITLES_LOST_NOTE: str = "macOS no longer lets Tilth read window titles. Rules has the way back."
+
+/// Whether that note is due: the permission is lost, and this launch has not said so yet.
+pub fn lost_note_due(titles: rules.Titles, told: bool) -> bool { titles == .Lost && !told }
+
+// ---- the trackpad ----
+
+/// The camera's distance during a pinch: the distance it began at, over how far the fingers have spread (1 as the pinch begins). Fingers apart come
+/// closer. A scale that is not a number above 0 changes nothing.
+pub fn pinch_dist(began: f64, scale: f64) -> f64 { if scale.is_finite() && scale > 0.0 { began / scale } else { began } }

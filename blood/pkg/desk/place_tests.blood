@@ -1,0 +1,73 @@
+namespace desk.place
+
+priv fn r(x: f64, y: f64, w: f64, h: f64) -> desk.Rect { desk.Rect { x, y, w, h } }
+
+/// In points: a laptop's screen with a menu bar 38 high and a Dock 70, and a second screen above it and to the right.
+priv fn two() -> Vec<desk.Screen> {
+    [
+        desk.Screen { full: r(0.0, 0.0, 1512.0, 982.0), work: r(0.0, 38.0, 1512.0, 874.0), scale: 1.0 },
+        desk.Screen { full: r(1512.0, -400.0, 1920.0, 1080.0), work: r(1512.0, -375.0, 1920.0, 1055.0), scale: 1.0 },
+    ]
+}
+
+test "a Mac covers the screen the app is on" {
+    let screens = two()
+    let (laptop, second) = (screens[0], screens[1])
+    let rows: Vec<(desk.Rect, desk.Rect)> = [
+        (r(100.0, 60.0, 900.0, 700.0), laptop.work),
+        (r(1400.0, 0.0, 900.0, 600.0), second.work),
+        // Zoomed, it still leaves the menu bar; in full screen it does not.
+        (laptop.work, laptop.work),
+        (laptop.full, laptop.full),
+        (second.full, second.full),
+        // Below a notch, and one that only reaches under the Dock.
+        (r(0.0, 38.0, 1512.0, 944.0), r(0.0, 38.0, 1512.0, 944.0)),
+        (r(300.0, 60.0, 900.0, 960.0), laptop.work),
+        (r(9000.0, 0.0, 10.0, 10.0), laptop.work),
+    ]
+    for (front, want) in rows { std.test.assert_eq("$front", cover(.Some(front), .None, screens, true), .Some(want)) }
+    // No window seen yet: under the pointer, else the first screen, and none without screens.
+    assert cover(.None, .Some((2000.0, 10.0)), screens, true) == .Some(second.work)
+    assert cover(.None, .None, screens, true) == .Some(laptop.work)
+    assert cover(.None, .Some((2000.0, 10.0)), [], true) is .None
+}
+
+test "elsewhere it covers the work area, whatever the window does" {
+    let screens = two()
+    let (first, second) = (screens[0], screens[1])
+    assert cover(.Some(first.full), .None, screens, false) == .Some(first.work)
+    assert cover(.Some(second.full), .Some((5.0, 5.0)), screens, false) == .Some(second.work)
+    assert cover(.None, .Some((2000.0, 10.0)), screens, false) == .Some(second.work)
+}
+
+/// A screen with a taskbar 40 high at the bottom.
+priv fn screen(x: f64, y: f64, w: f64, h: f64, scale: f64) -> desk.Screen {
+    desk.Screen { full: r(x, y, w, h), work: r(x, y, w, h - 40.0 * scale), scale }
+}
+
+test "a new widget sits in the lower right corner" {
+    assert widget(.None, [screen(0.0, 0.0, 1920.0, 1080.0, 1.0)]) == .Some((1664, 824))
+    // At 150% it is half as big again, and so is its margin.
+    assert widget(.None, [screen(0.0, 0.0, 1920.0, 1080.0, 1.5)]) == .Some((1536, 696))
+    assert widget(.None, []) is .None
+    // A Mac's Retina screen in points.
+    assert widget(.None, [screen(0.0, 0.0, 1440.0, 900.0, 1.0), screen(1440.0, 0.0, 1920.0, 1080.0, 1.0)]) == .Some((1184, 644))
+}
+
+test "a kept place is used while it is on a screen" {
+    let main = screen(0.0, 0.0, 1920.0, 1080.0, 1.0)
+    let left = screen(-1280.0, 0.0, 1280.0, 1024.0, 1.0)
+    let corner = widget(.None, [main])
+    let on: Vec<(i32, i32)> = [(10, 10), (-100, 500), (1872, 1032), (0, 0)]
+    for at in on { std.test.assert_eq("$at", widget(.Some(at), [main]), .Some(at)) }
+    // Off the screen, or only a sliver of it on.
+    let off: Vec<(i32, i32)> = [(-1000, 300), (1873, 500), (500, 1033), (-200, 500), (1, -190)]
+    for at in off { std.test.assert_eq("$at", widget(.Some(at), [main]), corner) }
+    // The second screen is there, then unplugged.
+    assert widget(.Some((-1000, 300)), [main, left]) == .Some((-1000, 300))
+    assert widget(.Some((-1000, 300)), [main]) == corner
+    // At 150% three quarters as much has to be left on it.
+    let dense = screen(0.0, 0.0, 1920.0, 1080.0, 1.5)
+    assert widget(.Some((1848, 500)), [dense]) == .Some((1848, 500))
+    assert widget(.Some((1849, 500)), [dense]) == .Some((1536, 696))
+}

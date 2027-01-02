@@ -1,0 +1,851 @@
+namespace scene.tree
+
+const SEEDS: [u32; 6] = [0, 1, 12, 12345, 0xdeadbeef, 0xffffffff]
+/// The subjects of the tree the look was approved with.
+const DEMO: [f64; 4] = [900.0, 720.0, 420.0, 260.0]
+
+@derive(std.Json)
+priv struct Case {
+    seed: u32
+    total: f64
+    keys: Vec<str>
+    points: Vec<f64>
+    leaves: Vec<f64>
+    /// The first 16 hex digits of the SHA-256 of the whole shape, every number rounded to a millionth.
+    digest: str
+    whole: Vec<f64>
+    limbs: Vec<Vec<f64>>
+    anchors: Vec<Vec<f64>>
+    sprout: Vec<f64>
+}
+@derive(std.Json)
+priv struct Growth { seed: u32, before: Vec<f64>, after: Vec<f64>, ids: Vec<u32> }
+@derive(std.Json)
+priv struct WeekCase { minutes: Vec<f64>, leaf: f64 }
+@derive(std.Json)
+priv struct Golden { cases: Vec<Case>, grown: Vec<Growth>, curve: Vec<Vec<f64>>, places: Vec<Vec<f64>>, weeks: Vec<WeekCase> }
+
+priv fn golden() -> Golden needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Golden>(std.sys.Fs.read_text("pkg/scene/vectors/tree.json")?)?
+}
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
+priv fn all_near(a: [f64], b: [f64]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !near(a[i], b[i], 0.000000001 * b[i].abs().max(1.0)) { return false } }
+    true
+}
+priv fn dist(a: base.V3, b: base.V3) -> f64 { a.sub(b).len() }
+
+/// Subjects with these points and leaves, keyed by their place.
+priv fn subjects_of(points: [f64], leaf: f64 = 1.0) -> Vec<SubjectIn> {
+    let out: Vec<SubjectIn> = []
+    for i in 0..points.len() { out.push(SubjectIn { key: "s$i", points: points[i], leaf }) }
+    out
+}
+priv fn shape_of(seed: u32, points: [f64], leaf: f64 = 1.0) -> TreeShape { tree_shape(TreeIn { seed, subjects: subjects_of(points, leaf) }) }
+/// The demo tree with one subject's points changed.
+priv fn demo_with(seed: u32, subject: u64, points: f64) -> TreeShape {
+    let all: [f64; 4] = DEMO
+    all[subject] = points
+    shape_of(seed, all)
+}
+/// As many numbers as asked for, each `from` more than `by` times its place.
+priv fn ramp_of(count: u64, from: f64, by: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..count { out.push(from + by * i.to_f64()) }
+    out
+}
+priv fn lengths(s: TreeShape) -> Map<u32, f64> {
+    let out: Map<u32, f64> = Map.new()
+    for l in s.limbs { out.insert(l.id, l.len) }
+    out
+}
+priv fn places_of(s: TreeShape) -> Map<u32, u64> {
+    let out: Map<u32, u64> = Map.new()
+    for i in 0..s.limbs.len() { out.insert(s.limbs[i].id, i) }
+    out
+}
+priv fn distinct_ids(s: TreeShape) -> bool { lengths(s).len() == s.limbs.len() }
+
+// ---- the digest a shape is pinned by ----
+
+/// A number rounded to a millionth, as JSON writes it.
+priv fn micro(mut out: Vec<str>, v: f64) {
+    let n = (v * 1000000.0 + 0.5).floor().to_i64()
+    let size = n.abs()
+    let sign = if n < 0 { "-" } else { "" }
+    let whole = size / 1000000
+    let part = size % 1000000
+    if part == 0 {
+        out.push("$sign$whole")
+        return
+    }
+    let digits: u32 = 6
+    while part % 10 == 0 {
+        part = part / 10
+        digits -= 1
+    }
+    let pad = ""
+    let bar: i64 = 10
+    for _ in 1..digits {
+        if part < bar { pad = "${pad}0" }
+        bar *= 10
+    }
+    // `pad` has a nought for each power of ten the part falls short of.
+    out.push("$sign$whole.$pad$part")
+}
+priv fn micro_v3(mut out: Vec<str>, name: str, v: base.V3) {
+    out.push("\"$name\":[")
+    micro(mut out, v.x)
+    out.push(",")
+    micro(mut out, v.y)
+    out.push(",")
+    micro(mut out, v.z)
+    out.push("]")
+}
+priv fn micro_field(mut out: Vec<str>, name: str, v: f64) {
+    out.push("\"$name\":")
+    micro(mut out, v)
+}
+/// A field that follows another.
+priv fn micro_next(mut out: Vec<str>, name: str, v: f64) {
+    out.push(",")
+    micro_field(mut out, name, v)
+}
+priv fn micro_nodes(mut out: Vec<str>, name: str, nodes: [LimbNode]) {
+    out.push("\"$name\":[")
+    for i in 0..nodes.len() {
+        out.push(if i > 0 { ",{" } else { "{" })
+        micro_v3(mut out, "p", nodes[i].p)
+        out.push(",")
+        micro_v3(mut out, "t", nodes[i].t)
+        micro_next(mut out, "r", nodes[i].r)
+        micro_next(mut out, "s", nodes[i].s)
+        micro_next(mut out, "birth", nodes[i].birth)
+        out.push("}")
+    }
+    out.push("]")
+}
+priv fn micro_pad(mut out: Vec<str>, name: str, p: Pad) {
+    out.push("\"$name\":{")
+    micro_v3(mut out, "c", p.c)
+    micro_next(mut out, "r", p.r)
+    micro_next(mut out, "birth", p.birth)
+    micro_next(mut out, "density", p.density)
+    out.push("}")
+}
+
+/// The digest of a whole shape.
+priv fn shape_digest(s: TreeShape) -> str {
+    let out: Vec<str> = ["{"]
+    micro_field(mut out, "height", s.height)
+    micro_next(mut out, "girth", s.girth)
+    out.push(",")
+    micro_nodes(mut out, "trunk", s.trunk)
+    out.push(",\"limbs\":[")
+    for i in 0..s.limbs.len() {
+        out.push(if i > 0 { ",{" } else { "{" })
+        micro_field(mut out, "id", s.limbs[i].id.to_f64())
+        micro_next(mut out, "subject", s.limbs[i].subject.to_f64())
+        micro_next(mut out, "depth", s.limbs[i].depth.to_f64())
+        micro_next(mut out, "len", s.limbs[i].len)
+        out.push(",")
+        micro_nodes(mut out, "nodes", s.limbs[i].nodes)
+        out.push(",")
+        micro_pad(mut out, "pad", s.limbs[i].pad)
+        out.push("}")
+    }
+    out.push("]")
+    if s.sprout is .Some(p) {
+        out.push(",")
+        micro_pad(mut out, "sprout", p)
+    }
+    out.push(",\"anchors\":[")
+    for i in 0..s.anchors.len() {
+        out.push(if i > 0 { ",{" } else { "{" })
+        micro_field(mut out, "subject", s.anchors[i].subject.to_f64())
+        out.push(",")
+        micro_v3(mut out, "at", s.anchors[i].at)
+        micro_next(mut out, "birth", s.anchors[i].birth)
+        out.push("}")
+    }
+    out.push("]")
+    micro_next(mut out, "wood", s.wood)
+    micro_next(mut out, "top", s.top)
+    micro_next(mut out, "reach", s.reach)
+    out.push("}")
+    std.enc.hex_str(std.crypto.sha256(std.text.join(out, "")))[0..16].clone()
+}
+
+test "every garden grows the tree the original grows, number for number" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        assert g.cases.len() >= 90
+        for c in g.cases {
+            let subjects: Vec<SubjectIn> = []
+            for i in 0..c.keys.len() { subjects.push(SubjectIn { key: c.keys[i].clone(), points: c.points[i], leaf: c.leaves[i] }) }
+            let s = tree_shape(TreeIn { seed: c.seed, subjects, total: c.total })
+            assert all_near([s.height, s.girth, s.wood, s.top, s.reach, s.trunk.len().to_f64(), s.limbs.len().to_f64()], c.whole)
+            for i in 0..c.limbs.len() {
+                let l = s.limbs[i].clone()
+                let tip = l.nodes[l.nodes.len() - 1]
+                assert all_near([
+                    l.id.to_f64(), l.subject.to_f64(), l.depth.to_f64(), l.len, l.nodes.len().to_f64(), tip.p.x, tip.p.y, tip.p.z, tip.t.x, tip.t.y, tip.t.z, tip.r, tip.birth,
+                    l.pad.c.x, l.pad.c.y, l.pad.c.z, l.pad.r, l.pad.birth, l.pad.density,
+                ], c.limbs[i])
+            }
+            for i in 0..c.anchors.len() {
+                let a = s.anchors[i]
+                assert all_near([a.subject.to_f64(), a.at.x, a.at.y, a.at.z, a.birth], c.anchors[i])
+            }
+            if s.sprout is .Some(p) { assert all_near([p.c.x, p.c.y, p.c.z, p.r, p.birth, p.density], c.sprout) } else { assert c.sprout.len() == 0 }
+            assert shape_digest(s) == c.digest
+        }
+    }
+}
+
+test "the trees of three seeds are pinned" {
+    assert shape_digest(shape_of(12, DEMO, 0.9)) == "6822421eb0ecb3c6"
+    assert shape_digest(shape_of(12345, DEMO, 0.9)) == "c163e6fd5ae6a8a6"
+    assert shape_digest(shape_of(0xdeadbeef, DEMO, 0.9)) == "1d7a2a9f255c06c0"
+}
+
+test "the curves, the places on the trunk, the leaves and the newest growth are the original's" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        for c in g.curve { assert all_near([c[0], trunk_height(c[0]), trunk_girth(c[0]), bough_length(c[0])], c) }
+        for c in g.places {
+            let d = bough_direction(c[0].to_u32(), c[1].to_u32())
+            assert all_near([c[0], c[1], attach_share(c[0].to_u32(), c[1].to_u32()), d.x, d.y, d.z], c)
+        }
+        for c in g.weeks { assert near(leaf_density(c.minutes), c.leaf, 0.000000000001) }
+        for c in g.grown {
+            let newest = newest_growth(.Some(shape_of(c.seed, c.before)), shape_of(c.seed, c.after))
+            assert newest.len() == c.ids.len()
+            for id in c.ids { assert newest.contains(id) }
+        }
+    }
+}
+
+/// The gardens the structure rules look at: a new one, a young one, the demo, an uneven one and a big one.
+priv fn gardens() -> Vec<Vec<f64>> { [[], [30.0, 0.0, 5.0], DEMO.to_vec(), [60000.0, 6000.0, 600.0, 60.0, 6.0, 1.0], ramp_of(24, 6000.0, 0.0)] }
+
+test "the same seed and points always give the same tree" {
+    let all = gardens()
+    all.push([0.0])
+    all.push([5000.0, 0.0, 12.0, 300.0, 300.0, 77777.0])
+    all.push(ramp_of(24, 0.0, 100.0))
+    for seed in SEEDS { for points in all { assert shape_of(seed, points) == shape_of(seed, points) } }
+}
+
+test "the growth curve keeps the square roots, its caps and its pace" {
+    assert near(trunk_height(0.0), SPROUT, 0.000000000001)
+    for total in [600.0f64, 2300.0, 3000.0, 10000.0, 1000000.0] {
+        let plain = H_MAX.min(TRUNK_RATE * total.sqrt())
+        assert near(trunk_height(total), plain, 0.01 * plain)
+    }
+    assert trunk_height(1000000000.0) == H_MAX
+    for p in [0.0f64, 1.0, 10.0, 100.0, 900.0] { assert near(bough_length(p), BOUGH_RATE * p.sqrt(), 0.000000000001) }
+    assert BOUGH_RATE * 900.0f64.sqrt() < BOUGH_KNEE
+    assert bough_length(10000000000.0) <= BOUGH_MAX && bough_length(10000000000.0) > BOUGH_MAX - 0.01
+    // No step is longer than the square root allows, and growth only ever slows, so a pop anywhere shows as a point that gains more than the one before.
+    let hair = 0.000000000001f64
+    let prev: f64 = 0.0
+    let h = trunk_height(0.0)
+    let g = trunk_girth(0.0)
+    let b = bough_length(0.0)
+    let pace_h = std.f64.INFINITY
+    let pace_g = std.f64.INFINITY
+    let pace_b = std.f64.INFINITY
+    let p: f64 = 1.0
+    while p <= 200000.0 {
+        let dh = trunk_height(p) - h
+        let dg = trunk_girth(p) - g
+        let db = bough_length(p) - b
+        let root = p.sqrt() - prev.sqrt()
+        assert db > 0.0 && (dh > 0.0 || h == H_MAX) && (dg > 0.0 || g == GIRTH_MAX)
+        assert db <= BOUGH_RATE * root + hair && dh <= TRUNK_RATE * root + hair && dg <= GIRTH_RATE * TRUNK_RATE * root + hair
+        let over = p - prev
+        assert dh / over <= pace_h + hair && dg / over <= pace_g + hair && db / over <= pace_b + hair
+        pace_h = dh / over
+        pace_g = dg / over
+        pace_b = db / over
+        h = trunk_height(p)
+        g = trunk_girth(p)
+        b = bough_length(p)
+        assert h <= H_MAX && g <= GIRTH_MAX && b < BOUGH_MAX
+        prev = p
+        p += if p < 2000.0 { 1.0 } else { 97.0 }
+    }
+    assert trunk_girth(1000000.0) > GIRTH_RATE * H_MAX
+    assert trunk_girth(1000000000.0) == GIRTH_MAX
+}
+
+/// The trunk's radius and its moment in the opening at a height, read off the line between the two nodes around it.
+priv fn trunk_at(s: TreeShape, y: f64) -> (f64, f64) {
+    for k in 1..s.trunk.len() {
+        let a = s.trunk[k - 1]
+        let b = s.trunk[k]
+        if y <= b.p.y {
+            let f = (y - a.p.y) / (b.p.y - a.p.y)
+            return (a.r + (b.r - a.r) * f, a.birth + (b.birth - a.birth) * f)
+        }
+    }
+    (std.f64.NAN, std.f64.NAN)
+}
+
+/// Where a point lies on a limb: the nearest place on its line as arc length, the limb's direction and moment there, and how far off the line it is.
+@derive(Copy)
+priv struct Spot { s: f64, t: base.V3, birth: f64, off: f64 }
+priv fn place_on(l: Limb, p: base.V3) -> Spot {
+    let best = Spot { s: 0.0, t: l.nodes[0].t, birth: l.nodes[0].birth, off: std.f64.INFINITY }
+    for k in 1..l.nodes.len() {
+        let a = l.nodes[k - 1]
+        let b = l.nodes[k]
+        let span = b.s - a.s
+        let f = base.clamp01(p.sub(a.p).dot(a.t) / span)
+        let off = dist(p, a.p.add_by(a.t, span * f))
+        if off < best.off { best = Spot { s: a.s + span * f, t: a.t, birth: a.birth + (b.birth - a.birth) * f, off } }
+    }
+    best
+}
+
+priv fn finite3(v: base.V3) -> bool { v.x.is_finite() && v.y.is_finite() && v.z.is_finite() }
+priv fn finite_node(n: LimbNode) -> bool { finite3(n.p) && finite3(n.t) && n.r.is_finite() && n.s.is_finite() && n.birth.is_finite() }
+priv fn finite_pad(p: Pad) -> bool { finite3(p.c) && p.r.is_finite() && p.birth.is_finite() && p.density.is_finite() }
+priv fn finite_shape(s: TreeShape) -> bool {
+    for n in s.trunk { if !finite_node(n) { return false } }
+    for l in s.limbs {
+        if !l.len.is_finite() || !finite_pad(l.pad) { return false }
+        for n in l.nodes { if !finite_node(n) { return false } }
+    }
+    for a in s.anchors { if !finite3(a.at) || !a.birth.is_finite() { return false } }
+    if s.sprout is .Some(p) && !finite_pad(p) { return false }
+    s.height.is_finite() && s.girth.is_finite() && s.wood.is_finite() && s.top.is_finite() && s.reach.is_finite()
+}
+
+test "a shape is sound from its trunk to its twigs" {
+    let most_limbs = 1 + 2 * ((BOUGH_MAX - 1.0) / (FORK_EVERY - 0.01)).ceil().to_u64()
+    assert most_limbs == 13
+    let caps: [f64; 3] = [BOUGH_MAX, BRANCH_MAX, TWIG_MAX]
+    let hair = 0.000000001f64
+    let forks: u32 = 0
+    let tufts: u32 = 0
+    for seed in SEEDS {
+        for points in gardens() {
+            let s = shape_of(seed, points)
+            if s.sprout is .Some(_) { tufts += 1 }
+            assert finite_shape(s) && s.trunk.len() >= 2 && distinct_ids(s)
+            for n in s.trunk { assert near(n.t.len(), 1.0, hair) && n.r > 0.0 && n.birth >= 0.0 && n.birth < 1.2 }
+            // The trunk thins all the way up and grows in from the ground up. Its nodes under the ground are as thick as each other and there from the start.
+            for k in 1..s.trunk.len() {
+                let under = s.trunk[k - 1]
+                let n = s.trunk[k]
+                if n.p.y > 0.0 { assert n.r < under.r && n.birth > under.birth } else { assert n.r <= under.r && n.birth >= under.birth }
+            }
+            let per: Map<u32, u64> = Map.new()
+            let wood = s.height
+            let crown = s.trunk[s.trunk.len() - 1].p.y
+            let reach = s.girth
+            if s.sprout is .Some(p) {
+                crown = crown.max(p.c.y + p.r)
+                reach = reach.max(p.c.x.hypot(p.c.z) + p.r)
+            }
+            for l in s.limbs {
+                per.insert(l.subject, (per.lookup(l.subject) ?? 0) + 1)
+                let end = l.nodes.len() - 1
+                assert l.depth <= MAX_DEPTH && l.len <= caps[l.depth] + hair && end >= 1 && near(l.nodes[end].s, l.len, hair)
+                let foot = l.nodes[0]
+                for k in 0..end + 1 { assert near(l.nodes[k].t.len(), 1.0, hair) && l.nodes[k].r > 0.0 && l.nodes[k].birth >= 0.0 && l.nodes[k].birth < 1.2 }
+                for k in 1..end + 1 {
+                    let a = l.nodes[k - 1]
+                    let b = l.nodes[k]
+                    let gap = dist(b.p, a.p)
+                    if k < end { assert near(gap, STEP, hair) } else { assert gap <= STEP + hair && gap > 0.0 }
+                    // It thins on a straight line to a fifth of its foot at the tip, its 0.025 of bark aside, and grows in LIMB_SPAN to a unit of its length.
+                    assert b.r < a.r && near(b.r - 0.025, (foot.r - 0.025) * (1.0 - 0.8 * b.s / l.len), hair)
+                    assert near(b.birth - a.birth, LIMB_SPAN * (b.s - a.s), hair)
+                }
+                let tip = l.nodes[end]
+                let rise = l.pad.c.y - tip.p.y
+                assert l.pad.r > 0.0 && l.pad.r <= 1.0 && l.pad.density >= 0.0 && l.pad.density <= 1.0 && near(l.pad.birth, tip.birth, 0.000001)
+                assert near(l.pad.c.x, tip.p.x, hair) && near(l.pad.c.z, tip.p.z, hair) && rise >= 0.024 - hair && rise <= 0.12 + hair
+                if l.depth == 0 {
+                    let trunk = trunk_at(s, foot.p.y)
+                    assert foot.r <= 0.8 * trunk.0 + 0.026 && near(foot.birth, trunk.1, hair)
+                } else {
+                    // A fork stands on a limb of its own subject, one fork nearer the trunk, and grows in when that limb has reached it.
+                    let parent = Spot { s: 0.0, t: foot.t, birth: 0.0, off: std.f64.INFINITY }
+                    for q in s.limbs {
+                        if q.subject == l.subject && q.depth + 1 == l.depth {
+                            let on = place_on(q, foot.p)
+                            if on.off < parent.off { parent = on }
+                        }
+                    }
+                    assert parent.off < 0.000001 && near(foot.birth, parent.birth, hair)
+                    forks += 1
+                }
+                wood += l.len
+                crown = crown.max(l.pad.c.y + l.pad.r)
+                reach = reach.max(l.pad.c.x.hypot(l.pad.c.z) + l.pad.r)
+            }
+            per.for_each(|_, count| { assert count <= most_limbs })
+            assert near(s.wood, wood, hair) && near(s.top, crown, 0.000000000001) && near(s.reach, reach, 0.000000000001) && s.top >= s.height
+        }
+    }
+    assert forks >= 1000 && tufts >= 12
+}
+
+test "forks go round their bough and never stack on one side" {
+    let turns: u32 = 0
+    for seed in SEEDS {
+        for points in gardens() {
+            let s = shape_of(seed, points)
+            for bough in s.limbs {
+                if bough.depth != 0 { continue }
+                // The branches come in the order they stand along the bough.
+                let last: Option<(f64, base.V3)> = .None
+                for l in s.limbs {
+                    if l.subject != bough.subject || l.depth != 1 { continue }
+                    let on = place_on(bough, l.nodes[0].p)
+                    let out = l.nodes[0].t.add_by(on.t, -l.nodes[0].t.dot(on.t))
+                    if last is .Some(was) {
+                        assert on.s > was.0
+                        let turn = (out.dot(was.1) / (out.len() * was.1.len())).max(-1.0).min(1.0).acos() * 180.0 / std.f64.PI
+                        assert turn >= 60.0
+                        turns += 1
+                    }
+                    last = .Some((on.s, out))
+                }
+            }
+        }
+    }
+    assert turns >= 500
+}
+
+test "each label rides just above its own subject's crown" {
+    let clear: u32 = 0
+    for seed in SEEDS {
+        for points in gardens() {
+            let s = shape_of(seed, points)
+            let next: u64 = 0
+            for l in s.limbs {
+                if l.depth == 0 {
+                    assert s.anchors[next].subject == l.subject
+                    next += 1
+                }
+            }
+            assert next == s.anchors.len()
+            for a in s.anchors {
+                let least = Pad { c: base.v3(std.f64.INFINITY, 0.0, std.f64.INFINITY), r: 0.0, birth: std.f64.INFINITY, density: 0.0 }
+                let most = Pad { c: base.v3(std.f64.NEG_INFINITY, 0.0, std.f64.NEG_INFINITY), r: 0.0, birth: std.f64.NEG_INFINITY, density: 0.0 }
+                let first = std.f64.NEG_INFINITY
+                let second = std.f64.NEG_INFINITY
+                let top = base.v3(0.0, 0.0, 0.0)
+                let pads: u32 = 0
+                for l in s.limbs {
+                    if l.subject != a.subject { continue }
+                    let q = l.pad
+                    pads += 1
+                    least.c.x = least.c.x.min(q.c.x)
+                    least.c.z = least.c.z.min(q.c.z)
+                    least.birth = least.birth.min(q.birth)
+                    most.c.x = most.c.x.max(q.c.x)
+                    most.c.z = most.c.z.max(q.c.z)
+                    most.birth = most.birth.max(q.birth)
+                    let high = q.c.y + q.r
+                    if high > first {
+                        second = first
+                        first = high
+                        top = q.c
+                    } else { second = second.max(high) }
+                }
+                let hair = 0.000000001f64
+                assert a.at.x >= least.c.x - hair && a.at.x <= most.c.x + hair && a.at.z >= least.c.z - hair && a.at.z <= most.c.z + hair
+                assert a.birth >= least.birth - hair && a.birth <= most.birth + hair
+                let above = a.at.y - first
+                assert above > 0.1 && above < 0.7
+                // Where one pad stands clear above the rest of its crown, the label is over that pad.
+                if pads > 1 && first - second >= 2.5 * ANCHOR_BAND {
+                    clear += 1
+                    assert (a.at.x - top.x).hypot(a.at.z - top.z) < 0.5
+                }
+            }
+        }
+    }
+    assert clear >= 30
+}
+
+/// What a walk of single points has met.
+@derive(Copy)
+priv struct Seen { births: u32, late: u32, on_node: u32 }
+
+/// One point of study in one subject, from `before` at p - 1 points to `after` at p. `rest` is the other subjects' points.
+priv fn check_point(before: TreeShape, after: TreeShape, studied: u32, p: f64, rest: f64, mut seen: Seen) {
+    let hair = 0.000000001f64
+    let dh = after.height - before.height
+    let dg = after.girth - before.girth
+    let d_reach = BOUGH_RATE * (p.sqrt() - (p - 1.0).sqrt())
+    // A fork grows with the square root of what its parent has gained, so its own step is bounded by this and not by d_reach.
+    let bud = d_reach.sqrt()
+    let ride = 1.1 * dh
+    assert near(after.height, trunk_height(rest + p), 0.000000000001) && near(after.girth, trunk_girth(rest + p), 0.000000000001)
+    for k in 0..before.trunk.len() - 1 {
+        assert dist(before.trunk[k].p, after.trunk[k].p) < 0.000000000001
+        assert near(after.trunk[k].r, before.trunk[k].r, 2.0 * dg + 0.1 * dh + 0.000000000001)
+    }
+    assert near(after.top, before.top, 0.4 * bud + ride) && near(after.reach, before.reach, 0.4 * bud + ride)
+    let was = places_of(before)
+    for l in after.limbs {
+        let end = l.nodes.len() - 1
+        if l.subject == studied {
+            let steps = l.len / STEP
+            if near(steps, (steps + 0.5).floor(), hair) { seen.on_node += 1 }
+            assert dist(l.nodes[end].p, l.nodes[end - 1].p) > 0.000001
+        }
+        let at = was.lookup(l.id)
+        if at is .Some(i) {
+            let old = before.limbs[i].clone()
+            let gain = l.len - old.len
+            assert gain >= -0.000000000001 && l.pad.density == old.pad.density
+            if l.subject != studied { assert gain <= 0.000000000001 } else if l.depth == 0 { assert gain <= d_reach + 0.000000000001 } else { assert gain <= 1.5 * bud }
+            // A limb rides up with the trunk and otherwise holds its line.
+            for k in 0..old.nodes.len() - 1 {
+                let a = old.nodes[k]
+                let b = l.nodes[k]
+                assert dist(a.p, b.p) <= ride + hair && dist(a.t, b.t) < hair && near(a.birth, b.birth, hair) && near(a.r, b.r, 0.15 * bud + hair)
+                if l.subject != studied { assert b.r >= a.r - 0.000000000001 }
+            }
+            assert dist(old.nodes[old.nodes.len() - 1].p, l.nodes[end].p) <= gain + ride + hair
+            assert dist(old.pad.c, l.pad.c) <= 1.25 * gain + ride + hair && near(l.pad.r, old.pad.r, gain + hair) && near(l.pad.birth, old.pad.birth, LIMB_SPAN * gain + hair)
+        } else {
+            seen.births += 1
+            if bough_length(p) > BOUGH_KNEE { seen.late += 1 }
+            assert l.subject == studied && l.len <= 1.5 * bud + 0.02 && l.pad.r < 0.3
+        }
+    }
+    // A label glides with its crown and never leaps across it, least of all when a limb is born.
+    let born = after.limbs.len() > before.limbs.len()
+    for a in after.anchors {
+        for o in before.anchors {
+            if o.subject != a.subject { continue }
+            let mine = a.subject == studied
+            let give = if !mine { 0.0 } else if born { 0.35 * bud } else { 0.5 * bud }
+            assert dist(o.at, a.at) <= give + ride + hair && near(a.birth, o.birth, (if mine { 0.05 * bud } else { 0.0 }) + hair)
+        }
+    }
+    assert after.limbs.len() >= before.limbs.len() && after.anchors.len() >= before.anchors.len() && after.wood > before.wood
+}
+
+/// Walks one subject of a garden from some points to more, a point at a time.
+priv fn walk(seed: u32, garden: [f64], studied: u32, from: u32, to: u32, mut seen: Seen) {
+    let points = garden.to_vec()
+    let rest: f64 = -garden[studied]
+    for p in garden { rest += p }
+    points[studied] = from.to_f64()
+    let before = shape_of(seed, points)
+    for p in from + 1..to + 1 {
+        points[studied] = p.to_f64()
+        let after = shape_of(seed, points)
+        check_point(before, after, studied, p.to_f64(), rest, mut seen)
+        before = after
+    }
+}
+
+test "one more point only lengthens what is there" {
+    let seen = Seen { births: 0, late: 0, on_node: 0 }
+    let six: [f64; 6] = [150.0, 150.0, 150.0, 150.0, 150.0, 150.0]
+    // Every fork and twig a bough will ever have is born by 9000 points; the last walk is deep in the eased range.
+    walk(12, DEMO, 0, 0, 9000, mut seen)
+    walk(0xdeadbeef, DEMO, 1, 0, 9000, mut seen)
+    walk(12345, six, 5, 0, 9000, mut seen)
+    walk(12, DEMO, 0, 59990, 60010, mut seen)
+    walk(0xdeadbeef, DEMO, 1, 59990, 60010, mut seen)
+    walk(12345, six, 5, 59990, 60010, mut seen)
+    assert seen.births >= 36 && seen.late >= 10 && seen.on_node >= 4
+}
+
+/// Whether two trees have the same limbs, with the same lengths, in whatever order.
+priv fn same_lengths(a: TreeShape, b: TreeShape) -> bool {
+    let of_b = lengths(b)
+    for l in a.limbs { if (of_b.lookup(l.id) ?? -1.0) != l.len { return false } }
+    a.limbs.len() == b.limbs.len()
+}
+
+test "subjects are independent, and a limb keeps its identity" {
+    for seed in SEEDS {
+        let plain = shape_of(seed, DEMO)
+        let grew = lengths(demo_with(seed, 1, 1020.0))
+        for l in plain.limbs { if l.subject != 1 { assert near(grew.lookup(l.id) ?? -1.0, l.len, 0.000000000001) } }
+        // Once the trunk is full grown, study in one subject leaves every other bough exactly as it was.
+        let old = shape_of(seed, [100.0, 5000.0, 100.0, 100.0])
+        let older = shape_of(seed, [100.0, 9000.0, 100.0, 100.0])
+        assert older.trunk == old.trunk
+        let was = places_of(old)
+        let others: u32 = 0
+        for l in older.limbs {
+            if l.subject == 1 { continue }
+            let i = was.lookup(l.id)
+            assert i is .Some(_)
+            assert l == old.limbs[i ?? 0]
+            others += 1
+        }
+        for l in old.limbs { if l.subject != 1 { others -= 1 } }
+        assert others == 0 && old.anchors.len() == 4 && older.anchors.len() == 4
+        for i in 0..4 { assert i == 1 || older.anchors[i] == old.anchors[i] }
+        // A new order moves boughs to new places on the trunk and keeps every limb's id and length.
+        let turned: Vec<SubjectIn> = []
+        for i in [2u64, 0, 3, 1] { turned.push(SubjectIn { key: "s$i", points: DEMO[i], leaf: 1.0 }) }
+        assert same_lengths(tree_shape(TreeIn { seed, subjects: turned }), plain)
+        // Another seed is another tree.
+        let other = shape_of(seed ^ 0x5555, DEMO)
+        assert !same_lengths(other, plain) && other.trunk != plain.trunk
+        // Two subjects that share a key still get limbs of their own.
+        let twins: Vec<SubjectIn> = []
+        for _ in 0..2 { twins.push(SubjectIn { key: "x", points: 500.0, leaf: 1.0 }) }
+        assert distinct_ids(tree_shape(TreeIn { seed, subjects: twins }))
+    }
+}
+
+/// The compass way a direction points, in degrees, as the original measures how far apart two boughs set out.
+priv fn azimuth(d: base.V3) -> f64 { d.x.atan2(d.z) * 180.0 / std.f64.PI }
+
+test "boughs alternate left and right and climb the trunk in order" {
+    let hair = 0.000000000001f64
+    assert near(attach_share(0, 1), 0.95, hair) && near(attach_share(0, 30), 0.3, hair)
+    for n in 1u32..31 {
+        if n > 1 {
+            let low = attach_share(0, n)
+            assert near(attach_share(n - 1, n), 0.95, hair)
+            if n <= 4 { assert near(low, 0.5, hair) } else { assert low < attach_share(0, n - 1) - hair || near(low, 0.3, hair) }
+        }
+        let s = shape_of(SEEDS[n % 6], ramp_of(n.to_u64(), 300.0, 40.0))
+        let boughs: Vec<Limb> = []
+        for l in s.limbs { if l.depth == 0 { boughs.push(l.clone()) } }
+        assert boughs.len() == n.to_u64()
+        let last: f64 = 0.0
+        for i in 0u32..n {
+            let share = attach_share(i, n)
+            assert share >= 0.3 - hair && share <= 0.95 + hair && (i == 0 || share > last)
+            if i > 1 { assert near(share - last, last - attach_share(i - 2, n), hair) }
+            last = share
+            let d = bough_direction(i, n)
+            assert near(d.len(), 1.0, hair) && d.y > 0.2 && (d.x > 0.0) == (i % 2 == 1)
+            if i > 0 { assert d.y > bough_direction(i - 1, n).y }
+            if i + 2 < n { assert (azimuth(d) - azimuth(bough_direction(i + 2, n))).abs() >= 20.0 }
+            // Each subject's own bough leaves the trunk at its place's height and sets out its place's way.
+            let foot = boughs[i].nodes[0]
+            assert boughs[i].subject == i && near(foot.p.y, s.height * share, 0.000000001) && dist(foot.t, d) < 0.000000001
+        }
+    }
+    // The first 24 boughs each have a way of their own.
+    for i in 0u32..24 {
+        let j = i + 2
+        while j < 24 {
+            assert (azimuth(bough_direction(i, 24)) - azimuth(bough_direction(j, 24))).abs() >= 4.0
+            j += 2
+        }
+    }
+}
+
+test "nothing to draw, wild numbers and many subjects" {
+    for seed in SEEDS {
+        let empty = shape_of(seed, [])
+        let tip = empty.trunk[empty.trunk.len() - 1]
+        assert empty.limbs.len() == 0 && empty.anchors.len() == 0 && near(empty.height, SPROUT, 0.000000000001)
+        if empty.sprout is .Some(p) { assert p.density == 1.0 && near(p.birth, tip.birth, 0.000000001) && dist(p.c, tip.p) < 0.1 } else { assert false }
+        let idle = shape_of(seed, [0.0, 0.0, 0.0])
+        assert idle.sprout is .Some(_) && idle.limbs.len() == 0
+        let first = shape_of(seed, [0.0, 10.0, 0.0])
+        assert first.anchors.len() == 1 && first.limbs[0].subject == 1 && first.limbs[0].depth == 0
+        let wild: Vec<SubjectIn> = []
+        let points: [f64; 5] = [std.f64.NAN, -5.0, std.f64.INFINITY, 1.0e300, 12.0]
+        for i in 0..5 { wild.push(SubjectIn { key: "w$i", points: points[i], leaf: if i % 2 == 1 { std.f64.NAN } else { 7.0 } }) }
+        let w = tree_shape(TreeIn { seed, subjects: wild })
+        assert finite_shape(w) && w.height == H_MAX
+        // A leaf density outside 0 to 1 is brought inside it, and one that is not a number is bare.
+        let odd: Vec<SubjectIn> = []
+        let leaves: [f64; 5] = [7.0, -0.5, std.f64.NAN, std.f64.INFINITY, 0.3]
+        let kept: [f64; 5] = [1.0, 0.0, 0.0, 1.0, 0.3]
+        for i in 0..5 { odd.push(SubjectIn { key: "l$i", points: 400.0, leaf: leaves[i] }) }
+        for l in tree_shape(TreeIn { seed, subjects: odd }).limbs { assert l.pad.density == kept[l.subject] }
+        assert shape_of(seed, ramp_of(48, 50.0, 40.0)).anchors.len() == 48
+        // A deleted subject's study still stands in the trunk, and lengthens no bough.
+        let more = tree_shape(TreeIn { seed, subjects: subjects_of([60.0]), total: 3000.0 })
+        assert near(more.height, trunk_height(3000.0), 0.000000000001) && near(more.girth, trunk_girth(3000.0), 0.000000000001)
+        assert near(more.limbs[0].len, bough_length(60.0), 0.000000000001)
+        for total in [10.0f64, std.f64.NAN, -1.0] { assert tree_shape(TreeIn { seed, subjects: subjects_of([60.0]), total }).height == trunk_height(60.0) }
+    }
+}
+
+test "leaves follow the last 7 days and change no wood" {
+    assert leaf_density([]) == 0.0 && leaf_density([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]) == 0.0
+    assert leaf_density([60.0, 60.0, 0.0, 0.0, 0.0, 0.0, 0.0]) == 1.0
+    assert leaf_density([0.0, 0.0, 0.0, 240.0, 240.0, 240.0, 240.0]) <= 0.1
+    assert leaf_density([0.0, 0.0, 0.0, 240.0, 0.0, 0.0, 0.0]) > 0.0
+    assert leaf_density([10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]) >= 0.4
+    assert leaf_density([120.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]) == 1.0
+    assert leaf_density([0.0, 120.0, 0.0, 0.0, 0.0, 0.0, 0.0]) == 0.75
+    assert leaf_density([0.0, 0.0, 120.0, 0.0, 0.0, 0.0, 0.0]) == 0.45
+    assert leaf_density([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 240.0, 240.0]) == 0.0
+    assert leaf_density([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 240.0]) > 0.0
+    let light = leaf_density([30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert leaf_density([30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 600.0]) == light && light < leaf_density([30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 600.0])
+    // More study on any day, on top of any week, never thins.
+    let weeks: Vec<Vec<f64>> = [
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 45.0, 0.0, 0.0, 30.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 60.0, 0.0],
+        [20.0, 0.0, 0.0, 90.0, 0.0, 0.0, 0.0], [0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 10.0], [200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0],
+    ]
+    for week in weeks {
+        for day in 0..7 {
+            for more in [1.0f64, 30.0, 120.0, 900.0] {
+                let fuller = week.clone()
+                fuller[day] += more
+                assert leaf_density(fuller) >= leaf_density(week)
+            }
+        }
+    }
+    let m: f64 = 0.0
+    while m < 400.0 {
+        assert leaf_density([m + 7.0]) >= leaf_density([m])
+        let d = leaf_density([m, m / 2.0, 0.0, m, std.f64.NAN, -3.0, 1000000000.0, 999.0])
+        assert d >= 0.0 && d <= 1.0
+        m += 7.0
+    }
+    let bare = shape_of(12, DEMO, 0.0)
+    let full = shape_of(12, DEMO, 1.0)
+    assert bare.limbs.len() == full.limbs.len()
+    for i in 0..bare.limbs.len() { assert bare.limbs[i].nodes == full.limbs[i].nodes && bare.limbs[i].pad.density == 0.0 && full.limbs[i].pad.density == 1.0 }
+    let leaves: [f64; 4] = [0.0, 0.25, 0.5, 1.0]
+    let mixed: Vec<SubjectIn> = []
+    for i in 0..4 { mixed.push(SubjectIn { key: "s$i", points: DEMO[i], leaf: leaves[i] }) }
+    for l in tree_shape(TreeIn { seed: 12, subjects: mixed }).limbs { assert l.pad.density == leaves[l.subject] }
+}
+
+/// Checks that the newest growth is every new limb and, for each subject, the limb that was there before and gained the most. Gives that limb's place
+/// among those that grew: whether it is the first, and whether it is the last.
+priv fn check_newest(before: TreeShape, after: TreeShape) -> (bool, bool) {
+    let newest = newest_growth(.Some(before.clone()), after)
+    let was = lengths(before)
+    let lead: Map<u32, f64> = Map.new()
+    let fresh: u64 = 0
+    let first: Option<u32> = .None
+    let last: u32 = 0
+    for l in after.limbs {
+        if was.lookup(l.id) is .Some(old) {
+            let gain = l.len - old
+            if gain > 0.000000001 {
+                lead.insert(l.subject, (lead.lookup(l.subject) ?? 0.0).max(gain))
+                if first is .None { first = .Some(l.id) }
+                last = l.id
+            }
+        } else {
+            fresh += 1
+            assert newest.contains(l.id)
+        }
+    }
+    let leads: u64 = 0
+    let named: u32 = 0
+    for l in after.limbs {
+        if was.lookup(l.id) is .Some(old) && newest.contains(l.id) {
+            assert l.len - old == (lead.lookup(l.subject) ?? -1.0)
+            leads += 1
+            named = l.id
+        }
+    }
+    assert leads == lead.len() && newest.len() == fresh + leads
+    (first is .Some(id) && id == named, last == named)
+}
+
+test "the newest growth is the limb that gained the most, and every new one" {
+    let not_first: u32 = 0
+    let not_last: u32 = 0
+    for seed in SEEDS {
+        let before = shape_of(seed, DEMO)
+        assert newest_growth(.Some(before.clone()), before).len() == 0
+        let after = demo_with(seed, 2, 450.0)
+        let place = check_newest(before, after)
+        if !place.0 { not_first += 1 }
+        if !place.1 { not_last += 1 }
+        let newest = newest_growth(.Some(before.clone()), after)
+        assert newest.len() >= 1
+        for l in after.limbs { assert !newest.contains(l.id) || l.subject == 2 }
+        // Two subjects studied between glints: each has a leading limb of its own.
+        let both = shape_of(seed, [930.0, 720.0, 450.0, 260.0])
+        let _ = check_newest(before, both)
+        let named = newest_growth(.Some(before.clone()), both)
+        let was = lengths(before)
+        let subjects: Vec<u32> = []
+        for l in both.limbs { if named.contains(l.id) && was.lookup(l.id) is .Some(_) { subjects.push(l.subject) } }
+        assert subjects == [0, 2]
+        let long = demo_with(seed, 2, 1920.0)
+        let _ = check_newest(before, long)
+        assert long.limbs.len() > before.limbs.len()
+        assert newest_growth(.None, after).len() == after.limbs.len()
+    }
+    assert not_first >= 2 && not_last >= 2
+    // A single point is growth too, however old the subject.
+    for p in [60.0f64, 300.0, 900.0, 5000.0, 20000.0, 60000.0] {
+        let before = demo_with(12, 2, p)
+        let after = demo_with(12, 2, p + 1.0)
+        let _ = check_newest(before, after)
+        assert newest_growth(.Some(before), after).len() >= 1
+    }
+}
+
+priv fn tuft_of(s: TreeShape) -> f64 { if s.sprout is .Some(p) { p.r } else { 0.0 } }
+
+/// A subject's first 200 points, one of `count` with nothing in the others: the plant never gets smaller, and the tuft shrinks until it is gone.
+priv fn check_sprout(seed: u32, count: u64, studied: u64) {
+    let hair = 0.001f64
+    let sag = 0.01f64
+    let points = ramp_of(count, 0.0, 0.0)
+    let before = shape_of(seed, points)
+    let highest = before.top
+    let widest = before.reach
+    let last: f64 = 0.0
+    assert tuft_of(before) > 0.0
+    for k in 1..201 {
+        let p = k.to_f64()
+        points[studied] = p
+        let after = shape_of(seed, points)
+        let was = tuft_of(before)
+        let now = tuft_of(after)
+        assert after.top >= before.top - hair && after.reach >= before.reach - hair && after.top >= highest - hair && after.reach >= widest - sag
+        highest = highest.max(after.top)
+        widest = widest.max(after.reach)
+        assert (now < was || was == 0.0) && was - now < 0.08
+        if k == 1 { assert now > 0.999 * was }
+        let long = bough_length(p)
+        if long < 1.3 { assert now > 0.0 }
+        if long >= SPROUT_GONE { assert now == 0.0 }
+        if now > 0.0 { last = long }
+        before = after
+    }
+    assert tuft_of(before) == 0.0 && last >= 1.3
+}
+
+test "the sprout's tuft gives way without the plant getting smaller" {
+    // Seeds 88 and 94 are the worst found: each gives back a hair.
+    let full: [u32; 5] = [12, 12345, 0xdeadbeef, 88, 94]
+    for seed in full { for count in [1u64, 2, 4, 12, 30] { for studied in 0..count { check_sprout(seed, count, studied) } } }
+    for seed in 0u32..21 {
+        if seed == 12 { continue }
+        for count in [1u64, 4] { for studied in 0..count { check_sprout(seed, count, studied) } }
+    }
+    let crowd = ramp_of(12, 5.0, 0.0)
+    crowd[0] = 30.0
+    for seed in full {
+        let whole = tuft_of(shape_of(seed, []))
+        let alone = shape_of(seed, [30.0])
+        assert whole == SPROUT_TUFT && tuft_of(alone) > 0.0 && tuft_of(alone) < 0.75 * whole
+        for s in [alone.clone(), shape_of(seed, [10.0, 30.0, 5.0]), shape_of(seed, crowd)] {
+            assert near(tuft_of(s), tuft_of(alone), 0.000000000001)
+            assert s.sprout is .Some(p) && p.density == 1.0
+        }
+    }
+    let gone: f64 = 0.0
+    while tuft_of(shape_of(12, [gone])) > 0.0 { gone += 1.0 }
+    assert gone >= 45.0 && gone <= 55.0
+}

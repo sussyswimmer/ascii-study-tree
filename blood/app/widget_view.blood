@@ -1,0 +1,45 @@
+/// The widget's picture in the running app: it takes the garden after each read, is drawn when a frame of it is due, and its pixels go to the widget's window.
+namespace app
+
+pub struct WidgetView {
+    priv pic: app.widget_picture.Picture
+    priv scale: f32 = 0.0
+    /// When it last heard the time, in ns.
+    priv at: Option<u64> = .None
+}
+
+pub fn WidgetView.new() -> WidgetView { WidgetView { pic: app.widget_picture.Picture.new() } }
+
+pub fn WidgetView.set_font(mut v: WidgetView, move font: scene.font.Font) { v.pic.set_font(move font) }
+
+pub fn WidgetView.pixels(v: WidgetView) -> [u8] { v.pic.pixels() }
+pub fn WidgetView.width(v: WidgetView) -> u64 { v.pic.width().to_u64() }
+pub fn WidgetView.height(v: WidgetView) -> u64 { v.pic.height().to_u64() }
+
+/// Brings the picture up to date and says whether there is a new one to hand to the window. With no window nothing is drawn, and the next one starts afresh.
+pub fn WidgetView.turn(mut v: WidgetView, mut s: State, open: bool) -> bool {
+    if !open {
+        v.at = .None
+        s.widget.stale = true
+        s.widget.moves = false
+        app.widget.picture(mut s, ui.ImageId.none())
+        return false
+    }
+    if v.scale != s.widget.scale {
+        v.scale = s.widget.scale
+        v.pic.resize(WIDGET_W, app.widget.PICTURE_H, v.scale)
+    }
+    v.pic.time(s.hour())
+    v.pic.still(s.held_still())
+    if s.widget.stale {
+        s.widget.stale = false
+        if s.read is .Some(g) { v.pic.show(g, rules.widget.watched(g)) } else { v.pic.clear() }
+    }
+    let moving = if s.read is .Some(g) { rules.widget.swaying(g, s.held_still()) } else { false }
+    let gone: f64 = if v.at is .Some(was) && s.now_ns > was { (s.now_ns - was).to_f64() / 1000000000.0 } else { 0.0 }
+    v.at = .Some(s.now_ns)
+    let due = v.pic.tick(gone, moving) || s.widget.image.is_none()
+    if due { v.pic.paint() }
+    s.widget.moves = v.pic.owes()
+    due
+}

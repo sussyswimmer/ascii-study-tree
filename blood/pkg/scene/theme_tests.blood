@@ -1,0 +1,23 @@
+namespace scene.theme
+
+@derive(std.Json)
+priv struct Vectors {
+    font: str, cell: Vec<u32>, glow: f64, sky: Vec<str>, glowDay: Vec<f64>, glowNight: Vec<f64>,
+    pigments: Vec<str>, names: Vec<str>, subjects: Vec<str>,
+}
+
+test "the theme matches the original" {
+    provide { std.sys.Host } {
+        let v = std.json.decode<Vectors>(std.sys.Fs.read_text("pkg/scene/vectors/theme.json")?)?
+        assert v.font == FONT_FAMILY
+        assert v.cell[0] == CELL_W && v.cell[1] == CELL_H
+        assert v.glow == GLOW
+        let sky: Vec<str> = [SKY_SUN_RIM, SKY_SUN_MIDDLE, SKY_MOON_RIM, SKY_MOON_MIDDLE, SKY_STAR]
+        assert "$sky" == "${v.sky}"
+        assert v.glowDay[0] == SKY_GLOW_DAY.r.to_f64() && v.glowDay[1] == SKY_GLOW_DAY.g.to_f64() && v.glowDay[2] == SKY_GLOW_DAY.b.to_f64() && v.glowDay[3] == SKY_GLOW_DAY.a
+        assert v.glowNight[0] == SKY_GLOW_NIGHT.r.to_f64() && v.glowNight[1] == SKY_GLOW_NIGHT.g.to_f64() && v.glowNight[2] == SKY_GLOW_NIGHT.b.to_f64() && v.glowNight[3] == SKY_GLOW_NIGHT.a
+        assert v.pigments.len() == 8 && v.names.len() == 8
+        for i in 0u64..8 { assert v.pigments[i] == PIGMENTS[i] && v.names[i] == PIGMENT_NAMES[i] }
+        for i in 0..v.subjects.len() { assert v.subjects[i] == subject_color(i) }
+    }
+}

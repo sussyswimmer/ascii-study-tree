@@ -1,0 +1,221 @@
+/// The kit's gallery: every part of the kit in one card, as a screen of its own. Shown with --gallery. It is also the pattern a screen
+/// follows: what it keeps (State), what can happen in it (Msg), how it is drawn (draw) and what each message does (on).
+namespace app.gallery
+
+pub struct State {
+    pub sound: bool = true
+    pub count: i64 = 3
+    pub range: u64 = 1
+    pub name: str = ""
+    pub words: Vec<str> = []
+    pub menu: app.kit.MenuState = app.kit.MenuState {}
+    pub chosen: str = ""
+    pub row: u64 = 0
+    pub pinned: bool = false
+    pub pressed: u64 = 0
+}
+
+pub fn State.new() -> State { State { words: ["macro", "micro", "supply"] } }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Sound
+    Step(i64)
+    Range(u64)
+    Name(str)
+    Add
+    Remove(u64)
+    OpenMenu
+    Menu(app.kit.MenuMsg)
+    Row(u64)
+    Pin
+    Press
+    Close
+}
+
+pub const COUNT_MAX: i64 = 5
+pub const RANGES: [str; 4] = ["Today", "7 days", "30 days", "All"]
+/// Sample colours for the badges: the eight pigments a new subject may take.
+pub const PIGMENTS: [str; 8] = ["#A63A2B", "#2F4A8A", "#1F6B52", "#855510", "#7A3B73", "#1E6478", "#56682A", "#A83660"]
+
+pub fn menu_items() -> Vec<app.kit.MenuItem> {
+    [
+        app.kit.MenuItem { label: "Rename" },
+        app.kit.MenuItem { label: "Colour", checked: true },
+        app.kit.MenuItem { label: "Merge into another", disabled: true },
+        app.kit.MenuItem { label: "Archive" },
+        app.kit.MenuItem { label: "Delete", strong: true },
+    ]
+}
+
+priv fn heading(mut v: ui.View<Msg>, key: str, words: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.spacer("air", .Fill, .Fixed(14.0))
+        app.kit.text(mut v, "words", words, app.theme.text(app.theme.mono(12.0), app.theme.ink3()))
+        v.describe_heading()
+        v.spacer("under", .Fill, .Fixed(6.0))
+    }
+}
+
+priv fn add_word(move t: str) -> Msg { Msg.Name(move t) }
+priv fn pick_range(i: u64) -> Msg { Msg.Range(i) }
+priv fn in_menu(m: app.kit.MenuMsg) -> Msg { Msg.Menu(m) }
+
+/// The gallery's card. It stands where a panel stands, at the top right of the garden's window.
+pub fn draw(s: app.State, mut v: ui.View<Msg>) {
+    let g = s.gallery
+    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: "Kit", count: "${g.pressed} pressed", wide: true, top: s.card_top(), foot: s.card_foot() }, Msg.Close) { mut v =>
+        let st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } })
+        v.col("parts", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+            heading(mut v, "h-buttons", "Buttons")
+            v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                app.kit.button(mut v, "primary", "Start", app.kit.Btn { kind: .Primary }, Msg.Press)
+                app.kit.button(mut v, "plain", "Plant", app.kit.Btn {}, Msg.Press)
+                app.kit.button(mut v, "strong", "Discard", app.kit.Btn { kind: .Strong }, Msg.Press)
+                app.kit.button(mut v, "quiet", "Not now", app.kit.Btn { kind: .Quiet }, Msg.Press)
+            }
+            v.spacer("gap-1", .Fill, .Fixed(8.0))
+            v.row("subjects", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                app.kit.button(mut v, "one", "Start", app.kit.Btn { kind: .Primary, small: true, tint: .Some(app.theme.tint(PIGMENTS[0])) }, Msg.Press)
+                app.kit.button(mut v, "two", "Start", app.kit.Btn { kind: .Primary, small: true, tint: .Some(app.theme.tint(PIGMENTS[1])) }, Msg.Press)
+                app.kit.button(mut v, "three", "Start", app.kit.Btn { kind: .Primary, small: true, tint: .Some(app.theme.tint(PIGMENTS[2])) }, Msg.Press)
+                app.kit.button(mut v, "small", "Reassign", app.kit.Btn { small: true }, Msg.Press)
+                app.kit.button(mut v, "off", "Split", app.kit.Btn { small: true, disabled: true }, Msg.Press)
+            }
+
+            heading(mut v, "h-icons", "Icons")
+            v.row("icons", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+                let all: [app.kit.Icon; 14] = [.Garden, .Inbox, .Stats, .Collection, .Rules, .Settings, .Pin, .Close, .Plus, .More, .Chev, .Link, .Side, .Grip]
+                for i in 0u64..14 {
+                    v.row_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => app.kit.icon(mut v, "icon", all[i], app.theme.ink2()) }
+                }
+            }
+            v.row("icon-buttons", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                app.kit.icon_button(mut v, "pin", if g.pinned { "Unpin the sidebar" } else { "Pin the sidebar" }, .Pin, g.pinned, Msg.Pin)
+                app.kit.icon_button(mut v, "more", "More", .More, false, Msg.OpenMenu)
+                app.kit.icon_button(mut v, "plus", "Add subject", .Plus, false, Msg.Press)
+                if g.chosen != "" { app.kit.text(mut v, "chosen", "Chose ${g.chosen}", app.theme.note()) }
+            }
+
+            heading(mut v, "h-badges", "Dots and badges")
+            v.row("badges", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                app.kit.dot(mut v, "dot", PIGMENTS[0])
+                app.kit.dot(mut v, "grey", "")
+                app.kit.ring(mut v, "ring")
+                let names: [str; 6] = ["RE", "WR", "NU", "AB", "\u{6570}", "A"]
+                for i in 0u64..6 {
+                    v.row_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => app.kit.disc(mut v, "disc", names[i], PIGMENTS[i + 1], i == g.row) }
+                }
+            }
+
+            heading(mut v, "h-meter", "Meter and steps")
+            v.row("meters", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+                app.kit.meter(mut v, "five", g.count.to_f64(), 5)
+                app.kit.meter(mut v, "eight", 2.6, 8)
+                app.kit.steps(mut v, "steps", 1, 2)
+            }
+
+            heading(mut v, "h-rows", "Settings rows")
+            app.kit.set_row(mut v, "sound", "Pause motion", "The garden holds still. Leaves, animals and the rain stop.") { mut v =>
+                app.kit.switch(mut v, "switch", "Pause motion", g.sound, false, Msg.Sound)
+            }
+            app.kit.rule(mut v, "r1")
+            app.kit.set_row(mut v, "login", "Launch at login", "Move Tilth to Applications first.") { mut v =>
+                app.kit.switch(mut v, "switch", "Launch at login", false, true, Msg.Sound)
+            }
+            app.kit.rule(mut v, "r2")
+            app.kit.set_row(mut v, "animals", "Animals on screen", "At most this many roam at once, up to 5. 0 shows none.") { mut v =>
+                app.kit.stepper(mut v, "stepper", app.kit.Stepper {
+                    value: "${g.count}"
+                    value_label: "Animals on screen: ${g.count}"
+                    less_label: "One animal fewer"
+                    more_label: "One animal more"
+                    can_less: g.count > 0
+                    can_more: g.count < COUNT_MAX
+                }, Msg.Step(-1), Msg.Step(1))
+            }
+            app.kit.rule(mut v, "r3")
+            app.kit.set_row(mut v, "minimum", "Minimum session", "") { mut v => app.kit.set_value(mut v, "value", "10 minutes") }
+
+            heading(mut v, "h-segments", "Segments")
+            app.kit.segments(mut v, "range", "Range", RANGES, g.range, pick_range, pick_range)
+
+            heading(mut v, "h-field", "Field and chips")
+            v.row("add", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                app.kit.field_keys(mut v, "name", "A word to look for", g.name, "Type a word", .Fill, add_word, .Some(Msg.Add), .None)
+                app.kit.button(mut v, "add", "Add", app.kit.Btn {}, Msg.Add)
+            }
+            v.spacer("gap-2", .Fill, .Fixed(8.0))
+            v.row("chips", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                for i in 0..g.words.len() {
+                    v.row_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => app.kit.chip_x(mut v, "chip", g.words[i], "Remove ${g.words[i]}", Msg.Remove(i)) }
+                }
+            }
+            v.spacer("gap-3", .Fill, .Fixed(8.0))
+            v.row("tags", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                app.kit.chip(mut v, "key", "Ctrl+Alt+G")
+                app.kit.tag(mut v, "tag", "Title")
+                app.kit.count(mut v, "count", "9+")
+            }
+
+            heading(mut v, "h-slips", "Slips")
+            app.kit.problem(mut v, "problem", "Another app is using it.")
+            v.spacer("gap-4", .Fill, .Fixed(8.0))
+            app.kit.note(mut v, "note", "Planted a clover.")
+            v.spacer("gap-5", .Fill, .Fixed(8.0))
+            app.kit.banner(mut v, "banner", "Sites cannot be blocked yet.") { mut v =>
+                app.kit.button(mut v, "fix", "Fix in Rules", app.kit.Btn { small: true }, Msg.Press)
+            }
+
+            heading(mut v, "h-list", "List rows")
+            let rows: [str; 3] = ["Reading", "Writing", "Numbers"]
+            for i in 0u64..3 {
+                v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    app.kit.list_row(mut v, "row", rows[i], app.kit.Row { current: i == g.row }, Msg.Row(i)) { mut v =>
+                        app.kit.dot(mut v, "dot", PIGMENTS[i])
+                        app.kit.row_name(mut v, "name", rows[i], i == g.row)
+                        app.kit.text(mut v, "week", "${(i + 1) * 45}m", app.theme.text(app.theme.mono(12.0), app.theme.ink3()))
+                    }
+                }
+            }
+
+            app.kit.block(mut v, "facts", "Facts") { mut v =>
+                app.kit.fact(mut v, "hours", "Hours", "12h 40m")
+                app.kit.fact(mut v, "branch", "Branch length", "4.2")
+            }
+        }
+    }
+}
+
+/// The gallery's menu, drawn over everything. Its place in the window's stack is last.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
+    app.kit.menu(mut v, "menu", "Subject", "Reading", s.gallery.menu, menu_items(), in_menu)
+}
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = cmds.len()
+    match move m {
+        .Sound => { s.gallery.sound = !s.gallery.sound }
+        .Step(d) => {
+            let n = s.gallery.count + d
+            if n >= 0 && n <= COUNT_MAX { s.gallery.count = n }
+        }
+        .Range(i) => { if i < RANGES.len() { s.gallery.range = i } }
+        .Name(t) => { s.gallery.name = move t }
+        .Add => {
+            let word = s.gallery.name.trim()
+            if word != "" { s.gallery.words.push(word.clone()) }
+            s.gallery.name = ""
+        }
+        .Remove(i) => { if i < s.gallery.words.len() { let _ = s.gallery.words.remove(i) ?? "" } }
+        .OpenMenu => { s.gallery.menu = app.kit.MenuState.open_at(s.room.w - 240.0, 180.0, menu_items()) }
+        .Menu(mm) => {
+            let items = menu_items()
+            if s.gallery.menu.on(mm, items) is .Some(i) { s.gallery.chosen = items[i].label.clone() }
+        }
+        .Row(i) => { s.gallery.row = i }
+        .Pin => { s.gallery.pinned = !s.gallery.pinned }
+        .Press => { s.gallery.pressed += 1 }
+        .Close => { s.gallery_on = false }
+    }
+}

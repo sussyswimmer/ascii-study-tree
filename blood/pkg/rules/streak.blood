@@ -1,0 +1,236 @@
+/// Goals, streak days, the streak and freezes (spec 2.5). Nothing here reads a clock or a disk: every function is told the dates it works on. A date is local,
+/// "YYYY-MM-DD", and a value that is no date never reaches these.
+///
+/// - Goals are the settings `goal.1` (Monday) to `goal.7` (Sunday), whole minutes 0 to 1440. A missing or unreadable one is 120 Monday to Friday and 60 at the
+///   weekend. A goal of 0 makes a rest day.
+/// - A streak day is a day whose counted seconds reach its goal, the goal being above 0.
+/// - The streak walks the days from the first one that ever had counted time. Today adds 1 once it is a streak day and until then neither adds nor breaks. An
+///   earlier day adds 1 when it is a streak day; a rest day is passed over; any other day is missed: kept without adding when a freeze covers it, else the run
+///   starts again from 0.
+/// - Freezes: one a week (Monday to Sunday). A missed day with no freeze is covered by one when the run before it has at least 1 streak day and no day of its
+///   week has a freeze yet.
+/// - The best streak is the highest the streak has stood on any day.
+/// - Past days from the first counted day get a row as soon as they are seen (`unrowed`), with the goal their weekday has then, so changing a goal never
+///   rewrites the past.
+namespace rules.streak
+
+/// The longest goal, in minutes (a whole day).
+pub const GOAL_MAX_MIN: i64 = 1440
+/// The error for a goal setting that is not a whole number of minutes from 0 to 1440.
+pub const BAD_GOAL: str = "A goal is 0 to 1440 minutes."
+
+/// The goals in minutes when none is set, Monday first.
+pub fn default_goals() -> Vec<i64> { [120, 120, 120, 120, 120, 60, 60] }
+
+/// The settings key of a weekday's goal, 0 being Monday: "goal.1" to "goal.7".
+pub fn goal_key(weekday: i64) -> str { "goal.${weekday + 1}" }
+
+/// The weekday (0 is Monday) whose goal this settings key holds, if it is one.
+pub fn goal_weekday(key: str) -> Option<i64> {
+    match key {
+        "goal.1" => .Some(0),
+        "goal.2" => .Some(1),
+        "goal.3" => .Some(2),
+        "goal.4" => .Some(3),
+        "goal.5" => .Some(4),
+        "goal.6" => .Some(5),
+        "goal.7" => .Some(6),
+        _ => .None,
+    }
+}
+
+/// A goal setting read as minutes: one or more ASCII digits (no sign, no spaces) whose value is 0 to 1440. Leading zeros are allowed ("060" is 60).
+pub fn parse_goal(value: str) -> Option<i64> {
+    let bytes: [u8] = value
+    if bytes.len() == 0 { return .None }
+    let n: i64 = 0
+    for b in bytes {
+        if b < 48u8 || b > 57u8 { return .None }
+        // Held just past the limit, so any run of digits stays a small number.
+        n = std.num.min(GOAL_MAX_MIN + 1, n * 10 + (b - 48u8).to_i64())
+    }
+    if n <= GOAL_MAX_MIN { .Some(n) } else { .None }
+}
+
+/// The seven goals in minutes, Monday first, from the settings.
+pub fn goals_from(settings: Map<str, str>) -> Vec<i64> {
+    let goals = default_goals()
+    for i in 0..7u64 {
+        if settings.get_view_str(goal_key(i.to_i64())) is .Some(v) {
+            if parse_goal(v) is .Some(minutes) { goals[i] = minutes }
+        }
+    }
+    goals
+}
+
+/// A date's place in its week: 0 Monday to 6 Sunday.
+pub fn weekday(date: str) -> i64 { base.zone.weekday_of(date) - 1 }
+
+/// A date's goal in seconds by the goals set now (minutes, Monday first).
+pub fn goal_seconds_on(date: str, goals: [i64]) -> i64 { goals[weekday(date).to_u64()] * 60 }
+
+/// Whether `focused_s` reaches a goal above 0.
+pub fn is_streak_day(focused_s: i64, goal_s: i64) -> bool { goal_s > 0 && focused_s >= goal_s }
+
+/// A row of the daily table.
+@derive(Eq, Show)
+pub struct Day {
+    date: str
+    focused_s: i64
+    goal_s: i64
+    streak_day: bool
+    freeze_used: bool
+}
+
+/// What adding a tick's seconds to a day's row gives.
+@derive(Eq, Show)
+pub struct Added {
+    row: rules.streak.Day
+    /// The tick turned the day into a streak day: the one moment the goal is told of.
+    reached: bool
+}
+
+/// A day's row once a tick adds `add_s` counted seconds to it. A new row takes `goal_s` (the goal set now for its weekday); a kept row keeps its own. A day that
+/// is a streak day keeps no freeze: one spent on it while it still looked missed (an inbox session planted later) goes back to its week.
+pub fn add_to_day(move row: Option<rules.streak.Day>, date: str, add_s: i64, goal_s: i64) -> rules.streak.Added {
+    let base = match move row {
+        .Some(r) => r,
+        .None => rules.streak.Day { date: date.clone(), focused_s: 0, goal_s, streak_day: false, freeze_used: false },
+    }
+    let focused_s = base.focused_s + std.num.max(0, add_s)
+    let streak_day = is_streak_day(focused_s, base.goal_s)
+    let was = base.streak_day
+    let freeze_used = !streak_day && base.freeze_used
+    base.focused_s = focused_s
+    base.streak_day = streak_day
+    base.freeze_used = freeze_used
+    rules.streak.Added { row: base, reached: streak_day && !was }
+}
+
+/// Today's row when the goal of its weekday changes to `goal_s`: it takes the new goal, and is a streak day or not by it. Past rows never change.
+pub fn regoal(move row: rules.streak.Day, goal_s: i64) -> rules.streak.Day {
+    row.goal_s = goal_s
+    row.streak_day = is_streak_day(row.focused_s, goal_s)
+    row
+}
+
+/// What a walk found.
+@derive(Eq, Show)
+pub struct Walk {
+    /// The past days a freeze covers from now on, oldest first: the caller marks each one's row, making a row with no time and the goal of its weekday when it has
+    /// none.
+    freezes: Vec<str>
+    /// The streak once they have it.
+    streak: rules.Streak
+}
+
+// The rows by their day numbers, and the day number of the first that ever had counted time, up to `end`.
+priv struct Index { at: Map<i64, u64>, first: Option<i64> }
+
+priv fn index_of(days: [rules.streak.Day], end: i64) -> Index {
+    let at: Map<i64, u64> = Map.new()
+    let first: Option<i64> = .None
+    for i in 0..days.len() {
+        let n = base.zone.day_number(days[i].date)
+        at.insert(n, i)
+        if days[i].focused_s > 0 && n <= end && n < (first ?? std.i64.MAX) { first = .Some(n) }
+    }
+    Index { at, first }
+}
+
+// The Monday of a day's week, as a day number: two days are in one week when theirs are the same. 1970-01-01 was a Thursday.
+priv fn week_of_number(n: i64) -> i64 { n - std.i64.rem_floor(n + 3, 7) }
+
+/// Walks the history up to `today`. `days` are the daily rows, in any order; `goals` are the goals set now in minutes, Monday first, used for the days that have
+/// no row. Rows after today are left out of the walk, but a freeze in today's week counts against `freeze_left` wherever it falls.
+pub fn walk(days: [rules.streak.Day], goals: [i64], today: str) -> rules.streak.Walk {
+    let end = base.zone.day_number(today)
+    let frozen: Set<i64> = Set.new()
+    for d in days {
+        if d.freeze_used { frozen.insert(week_of_number(base.zone.day_number(d.date))) }
+    }
+    let idx = index_of(days, end)
+    let freezes: Vec<str> = []
+    let run: i64 = 0
+    let best: i64 = 0
+    if idx.first is .Some(first) {
+        for n in first..end {
+            let row = idx.at.get_cloned(n)
+            let streak_day = match row { .Some(i) => days[i].streak_day, .None => false }
+            let covered = match row { .Some(i) => days[i].freeze_used, .None => false }
+            let goal_s = match row {
+                .Some(i) => days[i].goal_s,
+                .None => goals[std.i64.rem_floor(n + 3, 7).to_u64()] * 60,
+            }
+            if streak_day {
+                run = run + 1
+            } else if goal_s <= 0 || covered {
+                // A rest day, or a missed day a freeze already covers: kept, not added.
+            } else if run >= 1 && !frozen.contains(week_of_number(n)) {
+                frozen.insert(week_of_number(n))
+                freezes.push(base.zone.date_of_number(n))
+            } else {
+                run = 0
+            }
+            best = std.num.max(best, run)
+        }
+        if idx.at.get_cloned(end) is .Some(i) {
+            if days[i].streak_day { run = run + 1 }
+        }
+        best = std.num.max(best, run)
+    }
+    let freeze_left: i64 = if frozen.contains(week_of_number(end)) { 0 } else { 1 }
+    rules.streak.Walk { freezes, streak: rules.Streak { current: run, best, freeze_left } }
+}
+
+/// The past days (before `today`) from the first day that ever had counted time that have no row yet, oldest first. Each gets a row with the goal its weekday has
+/// now, so a later change of goal never rewrites a day that has passed.
+pub fn unrowed(days: [rules.streak.Day], today: str) -> Vec<str> {
+    let end = base.zone.day_number(today)
+    let idx = index_of(days, end)
+    let out: Vec<str> = []
+    if idx.first is .Some(first) {
+        for n in first..end {
+            if !idx.at.contains(n) { out.push(base.zone.date_of_number(n)) }
+        }
+    }
+    out
+}
+
+/// What a span holds of one local day.
+@derive(Eq, Show)
+pub struct Piece { date: str, ms: i64 }
+
+/// The span from `from` up to `to` (Unix ms) cut at local midnights: each local day it touches with the ms it holds there, in order, adding up to `to - from`.
+pub fn split_by_day(from: i64, to: i64, zone: base.zone.Zone) -> Vec<rules.streak.Piece> {
+    let pieces: Vec<rules.streak.Piece> = []
+    let start = from
+    while start < to {
+        let day = zone.day_number(start)
+        let end = to
+        if zone.day_number(to - 1) != day {
+            // `lo` is still on the day and `hi` is not.
+            let lo = start
+            let hi = to - 1
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2
+                if zone.day_number(mid) == day { lo = mid } else { hi = mid }
+            }
+            end = hi
+        }
+        pieces.push(rules.streak.Piece { date: base.zone.date_of_number(day), ms: end - start })
+        start = end
+    }
+    pieces
+}
+
+/// A subject's week from its ms on each day: whole minutes on each of the last 7 local days, today first.
+pub fn week_of(ms_per_day: Map<str, i64>, today: str) -> Vec<i64> {
+    let end = base.zone.day_number(today)
+    let out: Vec<i64> = []
+    for i in 0..7i64 {
+        let ms = ms_per_day.get_cloned(base.zone.date_of_number(end - i)) ?? 0
+        out.push(ms / 60000)
+    }
+    out
+}

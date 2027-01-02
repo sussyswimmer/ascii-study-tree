@@ -1,0 +1,17 @@
+namespace app.card_focus
+
+test "a button was set off by the pointer when the pointer held it, or when the keyboard was somewhere no key could have done it from" {
+    let a = ui.key("a")
+    let b = ui.key("b")
+    let c = ui.key("c")
+    let none = ui.Id.none()
+    // Held down when the window was last looked at: a press, whatever has the keyboard.
+    assert pressed(a, a, a, [])
+    assert pressed(b, b, a, [b])
+    // Nothing held and the keyboard on it, or on a control whose key does the same: a key.
+    assert !pressed(none, a, a, [])
+    assert !pressed(none, b, a, [b])
+    // A quick click, never seen held: the keyboard was elsewhere.
+    assert pressed(none, c, a, [b])
+    assert pressed(none, none, a, [])
+}

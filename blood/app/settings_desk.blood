@@ -1,0 +1,219 @@
+/// The Desktop and Notifications sections of Settings (spec 2.8): launch at login, the widget, closing to the tray, which notifications
+/// are sent, and the quiet hours, a switch and two typed times. On a Mac the words say "menu bar" where Windows says "tray".
+namespace app.settings_desk
+
+/// The two times of the quiet hours while they are edited.
+pub struct Quiet {
+    /// What is typed in each field and not yet saved.
+    pub from: Option<str> = .None
+    pub to: Option<str> = .None
+    /// Why what is typed cannot be saved, and the field it is said of.
+    pub wrong: str = ""
+    pub wrong_to: bool = false
+    /// The setting the fields were last typed against: a saved change clears what is typed.
+    pub against: str = ""
+    /// The number of the last change sent.
+    pub sent: u64 = 0
+    /// The times last seen since Tilth opened, "HH:MM-HH:MM": turning the switch back on brings them back.
+    pub last: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub enum QuietMsg {
+    /// Typed in the first field or the second.
+    Type(bool, str)
+    /// Enter, or a field was left.
+    Commit
+    /// Escape.
+    Drop
+}
+
+priv const TIME_MAX: u64 = 8
+
+pub fn switch_id(block: ui.Id, w: app.settings.Sw) -> ui.Id { block.child(w.word()).child("ctl").child("switch").child("action") }
+/// The room the word between the two times has.
+priv const TO_W: f32 = 12.0
+/// The quiet hours' fields: the start, or the end.
+pub fn time_id(to: bool) -> ui.Id { app.settings.block_id(4).child("times").child(if to { "to" } else { "from" }) }
+
+priv fn bit(on: bool) -> i64 { if on { 1 } else { 0 } }
+
+/// What the store has for a switch, and whether it can be changed here.
+priv fn real(d: rules.Desktop, w: app.settings.Sw) -> (bool, bool) {
+    match w {
+        .Login => (d.autostart.available && d.autostart.on, d.autostart.available)
+        .Widget => (d.widget_on, true)
+        .Tray => (d.tray && d.close_to_tray, d.tray)
+        .Plant => (d.notify.plant, true)
+        .Goal => (d.notify.goal, true)
+        .Streak => (d.notify.streak, true)
+        .Quiet => (!(rules.settings_ui.quiet_parts(d.notify.quiet) is .None), true)
+    }
+}
+
+/// One switch with its name and note, and under it what the store said when it refused a change.
+priv fn sw_row(s: app.State, mut v: ui.View<app.settings.Msg>, d: rules.Desktop, w: app.settings.Sw, label: str, note: str) {
+    let held = s.settings.sw[w.ix()]
+    let (on, can) = real(d, w)
+    app.settings.row(mut v, w.word(), label, note, held.error) { mut v =>
+        app.kit.switch(mut v, "switch", label, held.shown(bit(on)) == 1, !can, app.settings.Msg.Flip(w))
+    }
+}
+
+pub fn desktop(s: app.State, mut v: ui.View<app.settings.Msg>) {
+    let .Some(d) = s.desktop.desktop else {
+        app.settings.waiting(s, mut v, false)
+        return
+    }
+    sw_row(s, mut v, d, .Login, "Launch at login", rules.mac.autostart_note(d.autostart.available, d.autostart.move_first, d.tray, d.mac))
+    sw_row(s, mut v, d, .Widget, "Widget", rules.settings_ui.WIDGET_NOTE)
+    sw_row(s, mut v, d, .Tray, rules.mac.close_label(d.mac), if d.tray { rules.settings_ui.close_note(d.close_to_tray) } else { rules.mac.no_tray_note(d.mac) })
+}
+
+pub fn notify(s: app.State, mut v: ui.View<app.settings.Msg>) {
+    let .Some(d) = s.desktop.desktop else {
+        app.settings.waiting(s, mut v, false)
+        return
+    }
+    sw_row(s, mut v, d, .Plant, "A plant is planted", "Or a lucky visitor comes. Sent when Tilth is not in front of you.")
+    sw_row(s, mut v, d, .Goal, "Today's goal is met", "Sent when Tilth is not in front of you.")
+    sw_row(s, mut v, d, .Streak, "Streak at risk", rules.settings_ui.STREAK_NOTE)
+    sw_row(s, mut v, d, .Quiet, "Quiet hours", rules.settings_ui.QUIET_NOTE)
+    let .Some(parts) = rules.settings_ui.quiet_parts(d.notify.quiet) else { return }
+    let q = s.settings.quiet
+    let edited = !(q.from is .None) || !(q.to is .None)
+    v.row("times", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        v.describe_label("Quiet hours, from and to")
+        app.kit.text(mut v, "label", "Quiet from", app.theme.text(app.theme.medium(app.theme.T_BODY), app.theme.ink2()))
+        v.spacer("gap", .Fill, .Fixed(0.0))
+        time(mut v, "from", "Quiet hours start", q.from.clone() ?? parts.from.clone(), q.wrong != "" && !q.wrong_to, edited, false)
+        // The word is not a whole number of points wide. It stands in a box that is, so the field before it has a sharp edge.
+        v.spacer("before", .Fixed(8.0), .Fixed(0.0))
+        v.row("between", ui.Box { w: .Fixed(TO_W), h: .Hug }) { mut v =>
+            app.kit.text(mut v, "word", "to", app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink3()))
+        }
+        v.spacer("after", .Fixed(7.0), .Fixed(0.0))
+        time(mut v, "to", "Quiet hours end", q.to.clone() ?? parts.to.clone(), q.wrong != "" && q.wrong_to, edited, true)
+    }
+    v.spacer("times-air", .Fill, .Fixed(4.0))
+    if q.wrong != "" {
+        // An error about the times typed takes the place of the line about the saved ones, or the two would contradict each other.
+        app.settings.refused(mut v, "times-error", q.wrong)
+    } else {
+        let aside = v.style(app.theme.text(app.theme.righted(app.settings.small_lines()), app.theme.ink3()))
+        v.text_box("aside", rules.settings_ui.quiet_aside(parts.from, parts.to), .Fill, .Hug, aside)
+    }
+    v.spacer("times-under", .Fill, .Fixed(8.0))
+}
+
+/// One of the two times: typed as 22, 8:30 or 10pm, saved on Enter or when the field is left.
+priv fn time(mut v: ui.View<app.settings.Msg>, key: str, label: str, value: str, wrong: bool, edited: bool, to: bool) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(6.0, 0.0)
+        font: app.theme.centered(app.theme.mono(13.0))
+        border: .Some(if wrong { app.theme.warn() } else { app.theme.edge_line() })
+        ..app.theme.field()
+    })
+    v.field(key, "", value, ui.FieldSpec { w: .Fixed(66.0), h: .Fixed(32.0), style: st }) { move t => app.settings.Msg.Quiet(.Type(to, move t)) }
+    v.describe_label(label)
+    v.on_key(.Enter, ui.Mods {}, app.settings.Msg.Quiet(.Commit))
+    if edited || wrong { v.on_key(.Escape, ui.Mods {}, app.settings.Msg.Quiet(.Drop)) }
+    v.on_input_masked(ui.InputMask.of(.Blur)) { move ev =>
+        if ev.kind is .Blur && edited { .Send(app.settings.Msg.Quiet(.Commit)) } else { .Pass }
+    }
+}
+
+/// A switch was pressed: it shows at once and the change goes to the store.
+pub fn flip(mut s: app.State, w: app.settings.Sw, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = cmds.len()
+    let .Some(d) = s.desktop.desktop.clone() else { return }
+    let (on, can) = real(d, w)
+    if !can { return }
+    let next = s.settings.sw[w.ix()].shown(bit(on)) != 1
+    let n = s.settings.next()
+    s.settings.sw[w.ix()].send(bit(next), n)
+    let tag = "sw:${w.word()}:${n}"
+    let flag = if next { "1" } else { "0" }
+    match w {
+        .Login => s.ask(.Settings, tag, .SetAutostart { on: next })
+        .Widget => {
+            s.settings.widget_asked = if next { .Some(s.wall_ms) } else { .None }
+            s.ask(.Settings, tag, .SetWidget { on: next })
+        }
+        .Tray => s.ask(.Settings, tag, .Set { key: rules.desktop.CLOSE_KEY, value: flag })
+        .Plant => s.ask(.Settings, tag, .Set { key: "notify.plant", value: flag })
+        .Goal => s.ask(.Settings, tag, .Set { key: "notify.goal", value: flag })
+        .Streak => s.ask(.Settings, tag, .Set { key: "notify.streak", value: flag })
+        .Quiet => {
+            // Back on, the hours are the ones last seen since Tilth opened.
+            let back = s.settings.quiet.last.clone() ?? rules.desktop.QUIET_DEFAULT
+            s.ask(.Settings, tag, .Set { key: rules.desktop.QUIET_KEY, value: if next { back } else { "" } })
+        }
+    }
+}
+
+pub fn on_quiet(mut s: app.State, move m: QuietMsg, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = cmds.len()
+    let .Some(d) = s.desktop.desktop.clone() else { return }
+    let .Some(parts) = rules.settings_ui.quiet_parts(d.notify.quiet) else { return }
+    match move m {
+        .Type(to, text) => {
+            if std.text.char_count(text) > TIME_MAX { return }
+            if to { s.settings.quiet.to = .Some(text) } else { s.settings.quiet.from = .Some(text) }
+        }
+        .Commit => {
+            let q = s.settings.quiet
+            if q.from is .None && q.to is .None { return }
+            let edited: rules.settings_ui.TimeField = if q.to is .None { .From } else { .To }
+            match rules.settings_ui.quiet_value(q.from.clone() ?? parts.from.clone(), q.to.clone() ?? parts.to.clone(), edited) {
+                .Bad(why, field) => {
+                    s.settings.quiet.wrong = why
+                    s.settings.quiet.wrong_to = field == .To
+                }
+                .Value(value) => {
+                    s.settings.quiet.wrong = ""
+                    if value == d.notify.quiet {
+                        s.settings.quiet.from = .None
+                        s.settings.quiet.to = .None
+                        return
+                    }
+                    let n = s.settings.next()
+                    s.settings.quiet.sent = n
+                    s.ask(.Settings, "quiet:${n}", .Set { key: rules.desktop.QUIET_KEY, value })
+                }
+            }
+        }
+        .Drop => {
+            s.settings.quiet.from = .None
+            s.settings.quiet.to = .None
+            s.settings.quiet.wrong = ""
+        }
+    }
+}
+
+/// The store's answer to the times typed: a refusal is said under them.
+pub fn quiet_answer(mut s: app.State, n: u64, bad: Option<str>) {
+    if n != s.settings.quiet.sent { return }
+    if bad is .Some(why) {
+        s.settings.quiet.wrong = why.clone()
+        s.settings.quiet.wrong_to = !(s.settings.quiet.to is .None)
+    }
+}
+
+/// The desktop was read again. What is typed against quiet hours that have since been saved is dropped, the hours are remembered,
+/// and a widget that was turned on and is off again so soon is said to have failed.
+pub fn read(mut s: app.State) {
+    let .Some(d) = s.desktop.desktop.clone() else { return }
+    if d.notify.quiet != s.settings.quiet.against {
+        s.settings.quiet.against = d.notify.quiet.clone()
+        s.settings.quiet.from = .None
+        s.settings.quiet.to = .None
+        s.settings.quiet.wrong = ""
+    }
+    if !(rules.settings_ui.quiet_parts(d.notify.quiet) is .None) { s.settings.quiet.last = .Some(d.notify.quiet.clone()) }
+    if rules.settings_ui.widget_failed(s.settings.widget_asked, s.wall_ms, d.widget_on) {
+        s.settings.widget_asked = .None
+        s.settings.sw[app.settings.Sw.Widget.ix()].value = .None
+        s.settings.sw[app.settings.Sw.Widget.ix()].error = rules.settings_ui.WIDGET_FAILED
+    }
+}

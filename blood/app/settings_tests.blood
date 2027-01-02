@@ -1,0 +1,514 @@
+namespace app.settings
+
+/// The app and the sample world behind it, so a press in the window is answered within the same turn, as the loop does it.
+pub struct Both { s: app.State, w: app.sample.World, hold: bool = false }
+
+pub fn both_draw(b: Both, mut v: ui.View<app.Msg>) { app.draw(.Garden, b.s, mut v) }
+
+pub fn carry(mut b: Both, mut cmds: ui.Cmds<app.Msg>) {
+    let news: Vec<app.News> = []
+    for _ in 0..16 {
+        for a in move b.s.take_asks() {
+            let answer = b.w.carry(mut b.s, a.ask.clone(), mut news)
+            if !(a.who is .Shell) { app.on(mut b.s, .Answered { who: a.who, tag: a.tag, answer: move answer }, mut cmds) }
+        }
+        for n in move std.mem.take(mut news) { app.on(mut b.s, .News(move n), mut cmds) }
+        if b.s.out.is_empty() { return }
+    }
+}
+
+pub fn both_drive(mut b: Both, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.on(mut b.s, move m, mut cmds)
+    if !b.hold { carry(mut b, mut cmds) }
+    move cmds
+}
+
+pub struct Desk { w: ui.Scene<app.Msg>, sh: ui.FakeShell, t: u64 = 0 }
+
+/// Settings open over the sample garden in a window of this size, with motion paused so a jump lands at once.
+pub fn open_at(width: f32, height: f32) -> (Desk, Both) {
+    let (s, world) = app.sample.stage(.Settings)
+    s.still = true
+    s.room = app.Room { w: width, h: height, focused: true }
+    s.garden.resize(width, height, 1.0, app.theme.COMPOSER_PX)
+    let b = Both { s, w: world }
+    let w = ui.Scene.open<app.Msg>(8192, width, height)
+    w.prefer(.Instant)
+    let d = Desk { w, sh: ui.FakeShell {} }
+    d.show(mut b)
+    (d, b)
+}
+
+pub fn open() -> (Desk, Both) { open_at(app.WINDOW_W, app.WINDOW_H) }
+
+/// A frame, then what the loop does after a turn, until the card is at rest.
+pub fn Desk.show(mut d: Desk, mut b: Both) {
+    for _ in 0..12 {
+        d.w.invalidate()
+        let _ = d.w.step_with(b, mut d.sh, ui.OutlineText {}, both_draw)
+        d.t += 33000000
+        let a = b.s.follow_focus(mut d.w, d.t)
+        let c = app.settings.watch(mut b.s, mut d.w, d.t)
+        // A jump on its way is at no rest yet.
+        if !a && !c && b.s.settings.glide is .None { return }
+    }
+}
+
+pub fn Desk.click(mut d: Desk, mut b: Both, x: f32, y: f32) {
+    d.w.input_with(mut b, .Down { x, y }, both_draw, both_drive)
+    d.show(mut b)
+    d.w.input_with(mut b, .Up { x, y }, both_draw, both_drive)
+    d.show(mut b)
+}
+
+pub fn Desk.press(mut d: Desk, mut b: Both, id: ui.Id) {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return }
+    d.click(mut b, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+pub fn Desk.key(mut d: Desk, mut b: Both, key: ui.KeyIn) { d.chord(mut b, key, ui.Mods {}) }
+
+pub fn Desk.chord(mut d: Desk, mut b: Both, key: ui.KeyIn, mods: ui.Mods) {
+    d.w.input_with(mut b, .Key { key, mods }, both_draw, both_drive)
+    d.show(mut b)
+}
+
+pub fn Desk.focus(mut d: Desk, mut b: Both, id: ui.Id) {
+    d.w.input_with(mut b, .Focus { id }, both_draw, both_drive)
+    d.show(mut b)
+}
+
+pub fn Desk.type(mut d: Desk, mut b: Both, text: str) {
+    d.w.input_with(mut b, .Commit { text: text.clone() }, both_draw, both_drive)
+    d.show(mut b)
+}
+
+/// Carries out what the app asked of the window, as the loop does: messages to itself, and where the keyboard goes.
+pub fn Desk.run(mut d: Desk, mut b: Both, move cmds: ui.Cmds<app.Msg>) {
+    let todo = move cmds
+    let to: Option<ui.Id> = .None
+    for _ in 0..8 {
+        if todo.is_empty() { break }
+        let next = ui.Cmds.new<app.Msg>()
+        let got: Vec<ui.Effect<app.Msg>> = []
+        for _ in 0..todo.len() { if todo.pop() is .Some(e) { got.push(e) } }
+        got.reverse()
+        for e in move got {
+            match move e {
+                .Send { msg } => next = both_drive(mut b, move msg, move next)
+                .Focus { key } => to = .Some(key)
+                _ => ()
+            }
+        }
+        todo = move next
+    }
+    d.show(mut b)
+    if to is .Some(id) { d.focus(mut b, id) }
+}
+
+/// Sends a message of the card's own, as a press would.
+pub fn Desk.send(mut d: Desk, mut b: Both, move m: Msg) {
+    let cmds = ui.Cmds.new<app.Msg>()
+    let after = both_drive(mut b, .Settings(move m), move cmds)
+    d.run(mut b, move after)
+}
+
+/// A message to the app, as the store's news or another screen sends it.
+pub fn Desk.tell(mut d: Desk, mut b: Both, move m: app.Msg) {
+    let cmds = ui.Cmds.new<app.Msg>()
+    let after = both_drive(mut b, move m, move cmds)
+    d.run(mut b, move after)
+}
+
+/// Answers by hand what was asked while `hold` is set: the tag that was asked, and what the store says to it.
+pub fn Desk.refuse(mut d: Desk, mut b: Both, words: str) -> Vec<app.Asked> {
+    let asked = b.s.take_asks()
+    let cmds = ui.Cmds.new<app.Msg>()
+    for a in asked { app.on(mut b.s, .Answered { who: a.who, tag: a.tag.clone(), answer: .Bad(words.clone()) }, mut cmds) }
+    d.run(mut b, move cmds)
+    asked
+}
+
+pub fn rect(d: Desk, id: ui.Id) -> str {
+    let .Some(r) = d.w.rect_of(id) else { return "none" }
+    "${r.x} ${r.y} ${r.w} ${r.h}"
+}
+pub fn said(d: Desk, id: ui.Id) -> str { d.w.a11y.speak(id) }
+pub fn there(d: Desk, id: ui.Id) -> bool { !(d.w.rect_of(id) is .None) }
+
+
+/// Carries out what was asked while `hold` was set, as the sample world answers it.
+pub fn Desk.good(mut d: Desk, mut b: Both, asked: Vec<app.Asked>) {
+    let cmds = ui.Cmds.new<app.Msg>()
+    let news: Vec<app.News> = []
+    for a in asked {
+        let answer = b.w.carry(mut b.s, a.ask.clone(), mut news)
+        app.on(mut b.s, .Answered { who: a.who, tag: a.tag.clone(), answer: move answer }, mut cmds)
+    }
+    for n in move std.mem.take(mut news) { app.on(mut b.s, .News(move n), mut cmds) }
+    carry(mut b, mut cmds)
+    d.run(mut b, move cmds)
+}
+
+/// Brings a section to the top, as a press on its index word does.
+pub fn Desk.go(mut d: Desk, mut b: Both, i: u64) { d.send(mut b, .Jump(i)) }
+
+pub fn words(d: Desk, id: ui.Id) -> str { said(d, id) }
+pub fn reads(d: Desk, id: ui.Id, text: str) -> bool { said(d, id) == "${text}, text" }
+pub fn day(i: u64, part: str) -> ui.Id { block_id(0).child("days").index(i).child("row").child(part).child("action") }
+pub fn goal_field(i: u64) -> ui.Id { app.settings_goals.field_id(block_id(0), i) }
+pub fn goal_wrong(i: u64) -> ui.Id { block_id(0).child("days").index(i).child("wrong").child("words") }
+pub fn animals(part: str) -> ui.Id { block_id(1).child("animals").child("ctl").child("n").child(part) }
+pub fn slip_of(block: u64, key: str) -> ui.Id { block_id(block).child(key).child("slip").child("body").child("words") }
+/// What the store said to a change, under the control of the row it was made in.
+pub fn row_error(block: u64, row: str) -> ui.Id { block_id(block).child(row).child("ctl").child("error").child("body").child("words") }
+pub fn sw(block: u64, w: Sw) -> ui.Id { app.settings_desk.switch_id(block_id(block), w) }
+pub fn note_of(block: u64, row: str) -> ui.Id { block_id(block).child(row).child("text").child("note") }
+pub fn rec(a: rules.HotkeyAction) -> ui.Id { app.settings_hotkeys.recorder_id(block_id(2), a) }
+pub fn small(a: rules.HotkeyAction) -> ui.Id { app.settings_hotkeys.small_id(block_id(2), a) }
+pub fn hot_part(a: rules.HotkeyAction, part: str) -> ui.Id {
+    let row = block_id(2).child("rows").child(app.settings_hotkeys.word(a))
+    if part == "error" { row.child("wrong").child("error") } else { row.child(part) }
+}
+pub fn set(key: str, value: str) -> app.Ask { .Set { key: key.clone(), value: value.clone() } }
+
+test "settings opens on its first section with the index under its head" {
+    let (d, b) = open()
+    assert said(d, card_id()) == "Settings, dialog"
+    assert said(d, close_id()) == "Close Settings, button"
+    // One word a section, named in full, the one in sight marked.
+    assert said(d, jump_id(0, 0)) == "Daily goal, button, selected"
+    assert said(d, jump_id(0, 3)) == "Desktop, button"
+    assert said(d, jump_id(1, 4)) == "Notifications, button"
+    assert said(d, jump_id(1, 5)) == "Your data, button"
+    assert said(d, jump_id(1, 7)) == "Recently removed, button"
+    let secs = rules.settings_ui.sections()
+    for i in 0..8 { assert said(d, block_id(i).child("heading")) == "${secs[i].title}, heading" }
+    assert b.s.settings.at == 0
+    // The index lies right under the head, and the body under the index.
+    let .Some(card) = d.w.rect_of(card_id()) else { assert false; return }
+    let .Some(first) = d.w.rect_of(jump_id(0, 0)) else { assert false; return }
+    let .Some(body) = d.w.rect_of(body_id()) else { assert false; return }
+    assert first.y == card.y + 1.0 + app.kit.PANEL_HEAD_H
+    assert body.y == first.y + 26.0 + 2.0 + 26.0 + 8.0 + 1.0
+    // Never over the composer.
+    assert card.y + card.h <= app.WINDOW_H - 88.0 + 2.0
+}
+
+test "settings garden section steps the animals and pauses motion" {
+    let (d, b) = open()
+    d.go(mut b, 1)
+    assert said(d, animals("value")) == "Animals on screen: 3, text"
+    assert said(d, animals("less").child("action")) == "One animal fewer, button"
+    d.press(mut b, animals("more").child("action"))
+    d.press(mut b, animals("more").child("action"))
+    assert said(d, animals("value")) == "Animals on screen: 5, text"
+    assert b.w.garden.animals_max == 5
+    // At the limit the button keeps its place and does nothing.
+    assert said(d, animals("more").child("action")) == "One animal more, button, dimmed"
+    d.press(mut b, animals("more").child("action"))
+    assert b.w.garden.animals_max == 5
+    b.hold = true
+    d.press(mut b, animals("less").child("action"))
+    assert said(d, animals("value")) == "Animals on screen: 4, text"
+    let asked = d.refuse(mut b, "Tilth could not save that.")
+    assert asked[0].ask == set("animals.max", "4")
+    assert said(d, animals("value")) == "Animals on screen: 5, text"
+    assert reads(d, row_error(1, "animals"), "Tilth could not save that.")
+    b.hold = false
+    // Motion is paused here, so there is nothing to replay.
+    let motion = block_id(1).child("motion").child("ctl").child("switch").child("action")
+    let replay = block_id(1).child("replay").child("ctl").child("go").child("action")
+    assert said(d, motion) == "Pause motion, switch, checked"
+    assert reads(d, note_of(1, "motion"), "Leaves, animals and the camera hold still.")
+    assert !there(d, replay)
+    d.press(mut b, motion)
+    assert !b.s.still
+    assert said(d, motion) == "Pause motion, switch"
+    assert said(d, replay) == "Replay, button"
+    d.press(mut b, replay)
+    assert b.s.panel is .Settings
+    // The system asks for reduced motion: the switch is on, cannot be changed, and the note says why.
+    b.s.calm = true
+    b.s.garden.still(b.s.held_still())
+    d.show(mut b)
+    assert said(d, motion) == "Pause motion, switch, checked, dimmed"
+    assert reads(d, note_of(1, "motion"), "Motion is paused because your system asks for reduced motion.")
+    assert !there(d, replay)
+    d.press(mut b, motion)
+    assert !b.s.still
+}
+
+test "settings index jumps to a section, follows the scroll and is walked by keys" {
+    let (d, b) = open()
+    // A press brings the section to the top and marks it.
+    d.press(mut b, jump_id(0, 2))
+    assert b.s.settings.at == 2
+    assert said(d, jump_id(0, 2)) == "Hotkeys, button, selected"
+    assert said(d, jump_id(0, 0)) == "Daily goal, button"
+    let .Some(body) = d.w.rect_of(body_id()) else { assert false; return }
+    let .Some(block) = d.w.rect_of(block_id(2)) else { assert false; return }
+    assert block.y + lead(2) == body.y - 1.0
+    // Tab goes from the index into the section it marks.
+    d.key(mut b, .Tab)
+    assert d.w.focused() == rec(.Toggle)
+    // The last sections are too short to reach the top: a jump still marks them.
+    d.press(mut b, jump_id(1, 7))
+    assert b.s.settings.at == 7
+    // Scrolled by hand, the mark follows the scroll again.
+    d.w.input_with(mut b, .Wheel { x: body.x + 40.0, y: body.y + 80.0, dy: -4000.0, dx: 0.0 }, both_draw, both_drive)
+    d.show(mut b)
+    assert d.w.scroll_of(body_id()) == 0.0
+    assert b.s.settings.at == 0
+    // Left, Right, Home and End move along the index, and go round.
+    d.focus(mut b, jump_id(0, 0))
+    d.key(mut b, .Right)
+    assert d.w.focused() == jump_id(0, 1)
+    d.key(mut b, .End)
+    assert d.w.focused() == jump_id(1, 7)
+    d.key(mut b, .Right)
+    assert d.w.focused() == jump_id(0, 0)
+    d.key(mut b, .Left)
+    assert d.w.focused() == jump_id(1, 7)
+    d.key(mut b, .Home)
+    assert d.w.focused() == jump_id(0, 0)
+    // Enter jumps, as a press does. Shift and Tab go back to Close.
+    d.key(mut b, .Right)
+    d.key(mut b, .Enter)
+    assert b.s.settings.at == 1
+    d.chord(mut b, .Tab, ui.Mods { shift: true })
+    assert d.w.focused() == close_id()
+    // So does a press on a bare spot of the card give the mark back to the section in view. The press of the index itself does not.
+    d.press(mut b, jump_id(1, 6))
+    assert b.s.settings.at == 6
+    d.click(mut b, body.x + 4.0, body.y + body.h - 4.0)
+    assert b.s.settings.at == 7
+    // Focus in a section marks it.
+    d.go(mut b, 3)
+    d.focus(mut b, sw(4, .Plant))
+    assert d.w.focused() == sw(4, .Plant)
+    assert b.s.settings.at == 4
+}
+
+test "settings takes the arrow keys while the keyboard is in it" {
+    let (d, b) = open()
+    d.focus(mut b, day(0, "more"))
+    assert b.s.card_focus.inside
+    let view = b.s.garden.view()
+    d.key(mut b, .Down)
+    d.key(mut b, .Down)
+    assert b.s.garden.view() == view
+    assert d.w.scroll_of(body_id()) == 80.0
+    d.key(mut b, .Up)
+    assert d.w.scroll_of(body_id()) == 40.0
+    // Left and Right scroll nothing, and the garden does not turn to them either. Nor does it to an arrow with Shift.
+    d.key(mut b, .Left)
+    d.key(mut b, .Right)
+    d.chord(mut b, .Left, ui.Mods { shift: true })
+    assert b.s.garden.view() == view && d.w.scroll_of(body_id()) == 40.0
+    d.key(mut b, .End)
+    let end = d.w.scroll_of(body_id())
+    assert end > 400.0
+    assert b.s.settings.at == 7
+    d.key(mut b, .PageUp)
+    assert d.w.scroll_of(body_id()) < end
+    d.key(mut b, .Home)
+    assert d.w.scroll_of(body_id()) == 0.0
+    // Escape closes the card, and the garden has its arrows again.
+    d.key(mut b, .Escape)
+    assert b.s.panel is .None
+    assert !b.s.settings.live
+}
+
+test "settings asks for the tour again and goes" {
+    let (d, b) = open()
+    d.go(mut b, 6)
+    let show = block_id(6).child("tour").child("ctl").child("show").child("action")
+    assert said(d, show) == "Show, button"
+    assert reads(d, note_of(6, "tour"), "Four short steps around the garden.")
+    d.press(mut b, show)
+    assert b.s.settings.tour_asked == 1
+    assert b.s.panel is .None
+}
+
+test "settings waits for the desktop and says why it could not be read" {
+    let (s, world) = app.sample.stage(.Settings)
+    s.still = true
+    s.desktop = rules.host.DesktopSeen.new(false)
+    let b = Both { s, w: world, hold: true }
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut b.s, .Open(.None), mut cmds)
+    app.on(mut b.s, .Open(.Settings), mut cmds)
+    let asked = b.s.take_asks()
+    let wants = false
+    for a in asked { if a.ask == app.Ask.Desktop { wants = true } }
+    assert wants
+    let w = ui.Scene.open<app.Msg>(8192, app.WINDOW_W, app.WINDOW_H)
+    w.prefer(.Instant)
+    let d = Desk { w, sh: ui.FakeShell {} }
+    d.show(mut b)
+    // Until it is read the three sections are empty, and the index leaves them out of the keyboard's way.
+    assert !there(d, rec(.Toggle))
+    assert !there(d, sw(3, .Login))
+    assert there(d, block_id(2).child("heading"))
+    app.on(mut b.s, .Answered { who: .Settings, tag: "desktop", answer: .Bad("Tilth could not read the desktop.") }, mut cmds)
+    d.show(mut b)
+    assert reads(d, block_id(2).child("failed").child("body").child("words"), "Tilth could not read the desktop.")
+    assert reads(d, block_id(3).child("failed").child("body").child("words"), "Tilth could not read the desktop.")
+    app.on(mut b.s, .Answered { who: .Settings, tag: "desktop", answer: .Good(.Desktop(app.sample.a_desktop(false))) }, mut cmds)
+    d.show(mut b)
+    assert there(d, rec(.Toggle))
+}
+
+test "settings fits a small window and a tiny one without a trap" {
+    for size in [(760.0f32, 520.0f32), (480.0f32, 360.0f32), (320.0f32, 240.0f32), (1600.0f32, 1000.0f32)] {
+        let (w, h) = size
+        let (d, b) = open_at(w, h)
+        let .Some(card) = d.w.rect_of(card_id()) else { assert false; return }
+        assert card.x >= app.theme.RAIL
+        assert card.x + card.w <= w
+        assert card.y + card.h <= h
+        // Every section can be jumped to, whatever room there is.
+        for i in 0..8 {
+            d.go(mut b, i)
+            assert b.s.settings.at == i.to_i64()
+        }
+        d.go(mut b, 7)
+        assert there(d, app.settings_trash.restore_id(block_id(7), "sub-9"))
+        d.send(mut b, .Escape)
+        assert b.s.panel is .None
+    }
+}
+
+test "settings shows what the store said to something with no row of its own" {
+    let (d, b) = open()
+    d.tell(mut b, .Answered { who: .Settings, tag: "other", answer: .Bad("The garden is not open.") })
+    assert reads(d, in_id().child("problem").child("body").child("words"), "The garden is not open.")
+    assert b.s.panel is .Settings
+}
+
+test "settings opens at its top again, however far down it was left" {
+    let (d, b) = open()
+    d.go(mut b, 7)
+    assert d.w.scroll_of(body_id()) > 0.0
+    d.tell(mut b, .Open(.Inbox))
+    d.tell(mut b, .Open(.Settings))
+    assert b.s.panel is .Settings
+    assert d.w.scroll_of(body_id()) == 0.0
+    d.go(mut b, 7)
+    d.tell(mut b, .Open(.None))
+    d.tell(mut b, .Open(.Settings))
+    assert d.w.scroll_of(body_id()) == 0.0
+    // And its sections can be jumped to as before.
+    d.go(mut b, 5)
+    assert d.w.scroll_of(body_id()) > 100.0
+}
+
+/// Tab or Shift+Tab, and the moment the keyboard needs to come to what was scrolled out of sight.
+fn Desk.tab(mut d: Desk, mut b: Both, back: bool) {
+    d.chord(mut b, .Tab, ui.Mods { shift: back })
+    if b.s.sidebar.wish.is_none() { return }
+    ui.dispatch_with(mut d.w, mut b, app.Msg.Sidebar(.Wish { n: b.s.sidebar.wish_n, tries: 1 }), both_draw, both_drive)
+    d.show(mut b)
+}
+
+/// How many controls of a Settings card in a window this high Tab comes to from Close on, and Shift+Tab from the last of them back.
+/// A Tilth that is not installed cannot start at login, and that switch is no stop then.
+priv fn tab_stops(height: f32, installed: bool) -> (u64, u64) {
+    let (d, b) = open_at(app.WINDOW_MIN_W, height)
+    let .Some(seen) = b.s.desktop.desktop else { assert false; return (0, 0) }
+    b.s.desktop.desktop = .Some(rules.Desktop { autostart: rules.Autostart { on: installed, available: installed }, ..seen.clone() })
+    d.show(mut b)
+    let card = app.card_at("settings").child("card")
+    d.focus(mut b, card.child("head").child("close").child("action"))
+    let counts = (0u64, 0u64)
+    for _ in 0..120 {
+        let was = d.w.focused()
+        d.tab(mut b, false)
+        if !app.kit.inside(d.w, d.w.focused(), card) {
+            // Straight back in from outside is the last control again, not the last one in sight.
+            d.tab(mut b, true)
+            assert d.w.focused() == was
+            break
+        }
+        counts.0 += 1
+    }
+    for _ in 0..120 {
+        d.tab(mut b, true)
+        if !app.kit.inside(d.w, d.w.focused(), card) { break }
+        counts.1 += 1
+    }
+    counts
+}
+
+test "settings gives the keyboard every one of its controls, however low the window is" {
+    let all = tab_stops(4000.0, true)
+    assert all.0 > 40 && all.1 == all.0
+    assert tab_stops(app.WINDOW_H, true) == all
+    assert tab_stops(app.WINDOW_MIN_H, true) == all
+    let fewer = (all.0 - 1, all.1 - 1)
+    assert tab_stops(4000.0, false) == fewer
+    assert tab_stops(app.WINDOW_MIN_H, false) == fewer
+}
+
+test "settings left by Tab and scrolled away is come back to at its last control" {
+    let (d, b) = open_at(app.WINDOW_MIN_W, app.WINDOW_MIN_H)
+    d.go(mut b, 0)
+    // The composer comes before the card, so what comes after it is the window's first control again.
+    d.focus(mut b, app.sidebar.opener_id())
+    d.tab(mut b, true)
+    assert d.w.focused() == app.settings_trash.restore_id(block_id(7), "sub-9")
+}
+
+test "settings keeps still when a field near the edge of the card is pressed" {
+    let (d, b) = open()
+    d.go(mut b, 4)
+    let to = app.settings_desk.time_id(true)
+    for _ in 0..40 {
+        let .Some(r) = d.w.rect_of(to) else { assert false; return }
+        let .Some(body) = d.w.rect_of(body_id()) else { assert false; return }
+        if r.y < body.y + 60.0 { break }
+        d.w.input_with(mut b, .Wheel { x: r.x, y: body.y + 100.0, dy: 20.0, dx: 0.0 }, both_draw, both_drive)
+        d.show(mut b)
+    }
+    let low = d.w.scroll_of(body_id())
+    assert low > 0.0
+    d.press(mut b, to)
+    assert d.w.focused() == to
+    assert d.w.scroll_of(body_id()) == low
+}
+
+test "settings opens at its top, however far down it was left" {
+    let (d, b) = open_at(app.WINDOW_MIN_W, app.WINDOW_MIN_H)
+    let _ = d.w.set_host_scroll(body_id(), 300.0, .Settled, 0)
+    d.show(mut b)
+    assert d.w.scroll_of(body_id()) == 300.0
+    d.tell(mut b, .Close)
+    d.show(mut b)
+    d.tell(mut b, .Open(.Settings))
+    d.show(mut b)
+    assert b.s.panel is .Settings
+    assert d.w.scroll_of(body_id()) == 0.0
+}
+
+test "settings rules off its first section under the index, and sets every control on whole points" {
+    let (d, b) = open_at(app.WINDOW_W, 2400.0)
+    let _ = b.s.settings.at
+    // The first section's own rule lies right under the index's, in from the card's sides.
+    let .Some(body) = d.w.rect_of(body_id()) else { assert false; return }
+    let .Some(rule) = d.w.rect_of(block_id(0).child("rule")) else { assert false; return }
+    let .Some(heading) = d.w.rect_of(block_id(0).child("heading")) else { assert false; return }
+    assert rule.y == body.y && rule.h == 1.0 && rule.x == body.x + 16.0
+    assert heading.y == rule.y + 1.0 + 13.0 && heading.h == LINE_HEADING
+    // A row with a note of two lines is 72 tall and one with a note of one line 54, and what stands in them is not drawn between two rows of the screen.
+    let whole = [animals("less").child("action"), animals("more").child("action"), sw(3, .Login), sw(3, .Widget), sw(4, .Plant), sw(4, .Quiet),
+        app.settings_hotkeys.recorder_id(block_id(2), .Toggle), app.settings_data.export_id(block_id(5)), app.settings_data.choose_id(block_id(5))]
+    for id in whole {
+        let .Some(r) = d.w.rect_of(id) else { assert false; return }
+        assert r.y == r.y.floor() && r.h == r.h.floor()
+    }
+    let .Some(row) = d.w.rect_of(block_id(1).child("animals")) else { assert false; return }
+    let .Some(less) = d.w.rect_of(animals("less").child("action")) else { assert false; return }
+    assert row.h == 36.0 + 18.0 * ((row.h - 36.0) / 18.0).floor()
+    assert less.y - row.y == row.y + row.h - (less.y + less.h)
+}

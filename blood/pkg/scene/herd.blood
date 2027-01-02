@@ -1,0 +1,1030 @@
+/// Where the animals of the garden are. Each walks a chain of legs: turn, move, rest. A leg is planned from the garden's seed, the animal's own id and the
+/// leg's number, so the same garden and the same time give the same places however often frames are drawn.
+///
+/// On the ground they keep inside the island, off the trunk, every plant and every decoration. They rest clear of boxes on the screen (labels, the newest
+/// growth, the composer). A bird and an owl perch only where they can be seen. A lucky visitor comes in from the island's edge and never stands behind the
+/// trunk. With motion paused nobody moves.
+namespace scene.herd
+
+const TAU: f64 = std.f64.TAU
+const PI: f64 = std.f64.PI
+
+// ---- the land they roam ----
+
+/// A place a bird or owl may perch: on the outer end of a limb. `limb` is the limb's id, kept for life.
+@derive(Copy, Eq, Show)
+pub struct Perch { limb: u32, x: f64, y: f64, z: f64 }
+
+/// A decoration as a circle on the ground: where it is, its radius, and how high it stands.
+@derive(Copy, Eq, Show)
+pub struct Obstacle { x: f64, z: f64, r: f64, tall: f64 }
+
+/// A spot on the ground.
+@derive(Copy, Eq, Show)
+pub struct Spot { x: f64, z: f64 }
+
+/// What the animals know of the garden. Its ground is the island's.
+pub struct Land {
+    /// How far from the trunk's middle the ground reaches for them: the island, inside its rim.
+    radius: f64 = 4.8
+    /// Radius about the trunk's middle kept clear: its foot with the root flare.
+    trunk: f64 = 0.1
+    trunk_top: f64 = 0.45
+    /// Centres of the base plants. Each keeps PLANT_REACH clear.
+    plants: Vec<scene.herd.Spot> = []
+    /// Decorations. Animals walk and fly round them.
+    obstacles: Vec<scene.herd.Obstacle> = []
+    perches: Vec<scene.herd.Perch> = []
+}
+
+/// A box of cells on screen an animal must not come to rest over: a branch label's plate, the newest growth, the composer. Both ends are in it.
+@derive(Copy, Eq, Show)
+pub struct Box { c0: f64, r0: f64, c1: f64, r1: f64 }
+
+/// Whether two boxes share a cell.
+pub fn Box.meets(a: scene.herd.Box, b: scene.herd.Box) -> bool { a.c0 <= b.c1 && b.c0 <= a.c1 && a.r0 <= b.r1 && b.r0 <= a.r1 }
+
+/// The camera a frame is drawn with, and a cell's height in device pixels: what an animal's boost goes by.
+@derive(Copy)
+pub struct Sight { cam: scene.Camera, view: scene.View, row_px: f64 }
+
+/// Where a place is drawn: its column and row in cells, and its depth from the eye.
+@derive(Copy, Show)
+pub struct Seen { col: f64, row: f64, depth: f64 }
+
+/// The screen as the animals see it. The garden's is its raster. `Unseen` is for when there is none.
+pub trait Screen {
+    /// Where a place in the world is drawn. `by` is the camera of the frame to come. Nothing behind the eye.
+    fn place(s: Self, by: Option<scene.herd.Sight>, x: f64, y: f64, z: f64) -> Option<scene.herd.Seen>
+    /// Whether it can tell what the last frame drew.
+    fn depths(s: Self) -> bool
+    /// The depth drawn in a cell by the last frame, 0 where nothing is.
+    fn depth(s: Self, col: i32, row: i32) -> f64
+}
+
+/// No screen: nothing on it is avoided, and every perch is taken to be in sight.
+@derive(Copy)
+pub struct Unseen {}
+impl scene.herd.Screen for scene.herd.Unseen {
+    fn place(_s: Self, _by: Option<scene.herd.Sight>, _x: f64, _y: f64, _z: f64) -> Option<scene.herd.Seen> { .None }
+    fn depths(_s: Self) -> bool { false }
+    fn depth(_s: Self, _col: i32, _row: i32) -> f64 { 0.0 }
+}
+
+impl scene.herd.Screen for scene.raster.Raster {
+    fn place(s: Self, by: Option<scene.herd.Sight>, x: f64, y: f64, z: f64) -> Option<scene.herd.Seen> {
+        let at = if by is .Some(e) { s.cell_from(e.cam, e.view, x, y, z) } else { s.cell_of(x, y, z) }
+        let .Some((col, row, depth)) = at else { return .None }
+        .Some(.{ col, row, depth })
+    }
+    fn depths(_s: Self) -> bool { true }
+    fn depth(s: Self, col: i32, row: i32) -> f64 { s.depth_at(col, row) }
+}
+
+/// At most this many times its size an animal seen from afar is drawn. A boost brings it up to its look's rows across, never past them, so a near animal is
+/// drawn its own size.
+pub const MAX_BOOST: f64 = 3.0
+
+/// Rows of `row_px` device pixels that `size` world units at a place span on screen, at the camera's depth to that place. 0 behind the eye.
+pub fn rows_across(cam: scene.Camera, view: scene.View, at: base.V3, size: f64, row_px: f64) -> f64 {
+    let depth = cam.dist - ((at.x - cam.target.x) * view.bx + (at.y - cam.target.y) * view.by + (at.z - cam.target.z) * view.bz)
+    if !(depth > 0.05) || !(size > 0.0) || !(row_px > 0.0) { return 0.0 }
+    size * cam.focal / depth / row_px
+}
+
+/// The boost for an animal that spans `rows` rows at its own size: up to `least` across, from 1 to MAX_BOOST, and 1 when it cannot be told.
+pub fn boost_of_rows(rows: f64, least: f64 = scene.animals.MIN_ROWS) -> f64 {
+    if rows > 0.0 { (least / rows).max(1.0).min(scene.herd.MAX_BOOST) } else { 1.0 }
+}
+
+/// How much larger an animal `size` across, at a place, is drawn, so that it spans `least` rows: by the camera's own depth to it, not to the target.
+pub fn boost_for(cam: scene.Camera, view: scene.View, at: base.V3, size: f64, row_px: f64, least: f64 = scene.animals.MIN_ROWS) -> f64 {
+    scene.herd.boost_of_rows(scene.herd.rows_across(cam, view, at, size, row_px), least)
+}
+
+/// How many times as tall as it is wide a cell is.
+priv fn cell_shape() -> f64 { scene.theme.CELL_H.to_f64() / scene.theme.CELL_W.to_f64() }
+
+/// The screen box an animal standing at a place covers, `tall` high and `size` across (both as drawn), a cell bigger all round. Nothing behind the eye.
+/// Its rows go by the larger of the two. Its columns are as wide as that is tall and a quarter more, so wings and tails are inside it.
+pub fn footprint_of<S: scene.herd.Screen>(screen: S, by: Option<scene.herd.Sight>, at: base.V3, tall: f64, size: f64) -> Option<scene.herd.Box> {
+    let .Some(mid) = screen.place(by, at.x, at.y + tall / 2.0, at.z) else { return .None }
+    let .Some(top) = screen.place(by, at.x, at.y + tall, at.z) else { return .None }
+    let rise = (mid.row - top.row).abs()
+    let unit = if tall > 0.0 { rise / (tall / 2.0) } else { 0.0 }
+    let hh = (unit * size.max(tall) / 2.0).max(rise).max(0.5)
+    let hw = (1.25 * cell_shape() * hh).max(1.0)
+    .Some(.{ c0: mid.col - hw - 1.0, r0: mid.row - hh - 1.0, c1: mid.col + hw + 1.0, r1: mid.row + hh + 1.0 })
+}
+
+/// Limbs shorter than this carry no perch.
+const PERCH_MIN_LEN: f64 = 0.6
+/// A perch sits on the bare wood just short of the limb's pad of leaves: this share of the pad's radius back from the tip, at most PERCH_BACK of the limb.
+/// Inside the pad a bird could not be seen from any side.
+pub const PERCH_IN: f64 = 1.2
+pub const PERCH_BACK: f64 = 0.45
+/// A limb steeper than this (its run's upward share) is no perch: nothing sits on a pole.
+const PERCH_STEEP: f64 = 0.85
+
+/// The perches of a tree: one on the outer end of each limb long enough, on its top, just short of its pad of leaves. Each lies on its limb's line.
+pub fn perches_of(shape: scene.tree.TreeShape) -> Vec<scene.herd.Perch> {
+    let out: Vec<scene.herd.Perch> = []
+    for l in shape.limbs {
+        if l.len < PERCH_MIN_LEN || l.nodes.len() < 2 { continue }
+        let s = l.len - (scene.herd.PERCH_BACK * l.len).min(scene.herd.PERCH_IN * l.pad.r * l.pad.density.max(0.3))
+        let k: u64 = 1
+        while k < l.nodes.len() - 1 && l.nodes[k].s < s { k += 1 }
+        let a = l.nodes[k - 1]
+        let b = l.nodes[k]
+        let f = if b.s > a.s { base.clamp01((s - a.s) / (b.s - a.s)) } else { 0.0 }
+        let t = if f < 0.5 { a.t } else { b.t }
+        if t.y.abs() > PERCH_STEEP { continue }
+        let r = a.r + (b.r - a.r) * f
+        out.push(.{ limb: l.id, x: a.p.x + (b.p.x - a.p.x) * f, y: a.p.y + (b.p.y - a.p.y) * f + r, z: a.p.z + (b.p.z - a.p.z) * f })
+    }
+    out
+}
+
+/// Above this height over the ground an animal is in the air: the ground's rules (plants, the island's edge) do not hold for it there.
+pub const AIR: f64 = 0.12
+/// In the air an animal keeps off the trunk below this much over its top, and within this much past the ground's reach.
+const AIR_OVER: f64 = 0.3
+const AIR_OUT: f64 = 1.2
+
+// ---- legs: turn, move, rest ----
+
+/// An end of a leg. `alt` is the height over the ground.
+@derive(Copy)
+priv struct End { x: f64, z: f64, alt: f64 = 0.0, perch: Option<u32> = .None }
+
+@derive(Copy)
+priv struct Leg {
+    /// Starts to turn, starts to move, arrives, leaves.
+    t0: f64
+    tm: f64
+    t1: f64
+    t2: f64
+    from: End
+    to: End
+    /// Heading before, while moving, and at rest, in radians: 0 faces +z.
+    h0: f64
+    h1: f64
+    h2: f64
+    /// Rise of a flight's arc over the straight line, hop height and count, a butterfly's bob.
+    arc: f64
+    hop: f64
+    hops: f64
+    bob: f64
+    /// Flying, hovering at rest, sitting at rest.
+    fly: bool
+    hover: bool
+    sit: bool
+    /// Strides over its length, for the legs' swing.
+    strides: f64
+}
+
+/// What an animal is doing at a moment.
+@derive(Copy, Eq, Show)
+pub struct Pose {
+    /// Which creature it is: its place in the zoo's `all`.
+    creature: u64
+    x: f64
+    y: f64
+    z: f64
+    /// Height over the ground.
+    alt: f64
+    heading: f64
+    resting: bool
+    /// The limb it is perched on, when it is at rest on a perch.
+    perch: Option<u32>
+    /// Ground radius it keeps clear, and its standing height and size across as drawn.
+    foot: f64
+    tall: f64
+    size: f64
+}
+
+/// One part to draw this frame: the mesh is `zoo.all[creature].parts[part].mesh`.
+@derive(Copy)
+pub struct Drawn { creature: u64, part: u64, how: scene.Showing }
+
+/// Each kind's habits: how far it goes, how long it rests, how often it sits under the tree. Seconds and world units.
+@derive(Copy)
+priv struct Habit { step: (f64, f64), rest: (f64, f64), sit: f64, under: f64, under_rest: (f64, f64), stride: f64 }
+
+priv fn habit(gait: scene.animals.Gait) -> Habit {
+    match gait {
+        .Crawl => .{ step: (0.15, 0.45), rest: (3.0, 10.0), sit: 0.4, under: 0.18, under_rest: (10.0, 25.0), stride: 0.08 }
+        .Flutter => .{ step: (0.5, 1.6), rest: (0.3, 1.5), sit: 0.0, under: 0.0, under_rest: (3.0, 8.0), stride: 0.6 }
+        .Hop => .{ step: (0.4, 1.4), rest: (1.5, 6.0), sit: 0.6, under: 0.2, under_rest: (8.0, 20.0), stride: 0.22 }
+        .Fly => .{ step: (0.15, 0.5), rest: (0.8, 3.0), sit: 0.0, under: 0.15, under_rest: (6.0, 12.0), stride: 0.12 }
+        .Walk => .{ step: (0.5, 2.0), rest: (2.0, 8.0), sit: 0.4, under: 0.2, under_rest: (10.0, 25.0), stride: 0.25 }
+        .Perch => .{ step: (0.2, 0.5), rest: (10.0, 25.0), sit: 0.0, under: 0.4, under_rest: (10.0, 25.0), stride: 0.12 }
+    }
+}
+
+/// Flying speed of fliers, against their walking speed.
+const FLIGHT: f64 = 3.0
+/// A celebration runs this many times as fast.
+const DASH: f64 = 3.0
+const TRIES: u64 = 14
+/// How far an animal's own body reaches toward the eye from its middle, as a share of its height: what is drawn nearer than that is in front of it.
+const OWN_FRONT: f64 = 0.5
+/// A perch is open when nothing is drawn nearer than this in front of where the animal would sit. Its limb and twigs are about this near.
+const PERCH_OPEN: f64 = 0.12
+/// An animal that came out before the first frame may be placed again, with sight, within this many updates while paused.
+const BLIND_FRAMES: u32 = 30
+/// A leg is planned this much clear of every rule's edge, so the path between the points it was checked at keeps the rules too.
+const SAFE: f64 = 0.03
+/// A visitor that comes in stands at the island's edge this long, growing in, then makes for the middle this many times its pace.
+const ARRIVE_WAIT: f64 = 0.55
+const ARRIVE_PACE: f64 = 1.8
+/// It glints for this long from its coming, starting this much brighter. Seconds of motion.
+pub const ARRIVE_GLINT_S: f64 = 2.6
+pub const ARRIVE_LIGHT: f64 = 0.9
+/// An animal on the ground that sees it come waits up to this long, turns to it with a hop, and watches for a few seconds.
+const GREET_WAIT: f64 = 0.4
+/// Seconds a rest takes to settle into its own pose, and out of it again.
+const REST_EASE: f64 = 0.6
+/// The growth at which a creature's first parts come up.
+const BIRTH: f64 = 0.8
+
+@derive(Copy)
+priv struct Agent {
+    /// Its place in the zoo.
+    creature: u64
+    kind: scene.animals.Kind
+    gait: scene.animals.Gait
+    scale: f64
+    speed: f64
+    /// The radius it keeps clear at the size it is drawn.
+    foot: f64
+    side: f64
+    seed: u32
+    tall: f64
+    /// Its longest extent, which its boost goes by.
+    size: f64
+    /// The rows it spans at least from afar, and its own light: a lucky visitor's, 0 for the animals that live here.
+    rows: f64
+    glow: f64
+    halo: u8
+    /// The number of the next leg, which is also its stream of random numbers.
+    legs: u32 = 0
+    leg: Leg = NO_LEG
+    /// Whether `leg` has been set.
+    placed: bool = false
+    /// Where to come back to after running off.
+    home: Option<End> = .None
+    /// Updates since it came out before a frame had been drawn, when nothing could say which perches show. 0 once it has been placed with sight.
+    blind: u32 = 0
+    /// When a visitor came in from the island's edge, in seconds of motion: it grows in and glints from then. None when it was simply there.
+    came: Option<f64> = .None
+    /// Whether that coming is its first sight here, so it grows in. One that comes again while it is here only glints.
+    fresh: bool = false
+    /// A visitor to turn to once it has risen from the pose it rests in: where that one is going.
+    greet: Option<End> = .None
+}
+
+const NOWHERE: End = End { x: 0.0, z: 0.0, alt: 0.0, perch: .None }
+const NO_LEG: Leg = Leg { t0: 0.0, tm: 0.0, t1: 0.0, t2: 0.0, from: NOWHERE, to: NOWHERE, h0: 0.0, h1: 0.0, h2: 0.0, arc: 0.0, hop: 0.0, hops: 0.0, bob: 0.0, fly: false, hover: false, sit: false, strides: 0.0 }
+
+priv fn agent_of(zoo: scene.animals.Zoo, creature: u64, seed: u32) -> Agent {
+    let c = zoo.all[creature]
+    .{
+        creature, kind: c.kind, gait: c.look.gait, scale: c.look.scale, speed: c.look.speed, foot: c.look.foot * c.look.scale, side: c.look.side ?? 0.0,
+        seed: base.hash32(seed, base.key_of(c.id)), tall: c.tall, size: c.size, rows: c.look.rows, glow: c.look.glow, halo: c.halo,
+    }
+}
+
+priv fn smooth(u: f64) -> f64 { if u <= 0.0 { 0.0 } else if u >= 1.0 { 1.0 } else { u * u * (3.0 - 2.0 * u) } }
+priv fn wrap_angle(a: f64) -> f64 { a.sin().atan2(a.cos()) }
+priv fn turn_to(a: f64, b: f64, k: f64) -> f64 { a + wrap_angle(b - a) * smooth(k) }
+priv fn stream(seed: u32, n: u32) -> base.Rng { base.Rng.new(base.hash32(seed, n)) }
+priv fn span(mut r: base.Rng, of: (f64, f64)) -> f64 { of.0 + (of.1 - of.0) * r.next() }
+priv fn ground(x: f64, z: f64) -> f64 { scene.mesh.ground_at(x.hypot(z)) }
+/// A whole cell number. A place far off the screen is as good as any other.
+priv fn cell(x: f64) -> i32 { x.floor().max(-1e9).min(1e9).to_i32() }
+/// The way out to either side of the first choice, wider and wider: 0, 1, -1, 2, -2.
+priv fn fan(i: u64) -> f64 { (if i % 2 == 1 { 1.0 } else { -1.0 }) * ((i + 1) / 2).to_f64() }
+
+/// A leg's place at a moment: where, how high over the ground, and the share of its move done.
+@derive(Copy)
+priv struct Along { x: f64, z: f64, alt: f64, s: f64 }
+
+priv fn Leg.at(leg: Leg, t: f64) -> Along {
+    let s = if t <= leg.tm { 0.0 } else if t >= leg.t1 { 1.0 } else { smooth((t - leg.tm) / (leg.t1 - leg.tm)) }
+    let alt = leg.from.alt + (leg.to.alt - leg.from.alt) * s + leg.arc * 4.0 * s * (1.0 - s)
+    if leg.hops > 0.0 { alt += leg.hop * (PI * s * leg.hops).sin().abs() }
+    if leg.bob > 0.0 { alt += leg.bob * (s * leg.strides * TAU).sin() * 4.0 * s * (1.0 - s) }
+    if t > leg.t1 && leg.hover { alt += 0.03 * (t * 2.1).sin() }
+    .{ x: leg.from.x + (leg.to.x - leg.from.x) * s, z: leg.from.z + (leg.to.z - leg.from.z) * s, alt, s }
+}
+
+priv fn Leg.heading(leg: Leg, t: f64) -> f64 {
+    if t < leg.tm { return turn_to(leg.h0, leg.h1, (t - leg.t0) / (leg.tm - leg.t0).max(1e-6)) }
+    if t < leg.t1 { return leg.h1 }
+    turn_to(leg.h1, leg.h2, (t - leg.t1) / 0.8)
+}
+
+/// Where a leg has brought its animal at a moment, as the end of a leg.
+priv fn Leg.end(leg: Leg, t: f64) -> End {
+    if t >= leg.t1 && leg.to.perch is .Some(_) { return leg.to }
+    let p = leg.at(t)
+    .{ x: p.x, z: p.z, alt: p.alt }
+}
+
+// ---- what a place is checked against ----
+
+/// The ground as it is asked about many times a frame. The decorations are in two lots: those that reach onto the ground the animals walk, and those past it
+/// that one in the air could still meet (half a unit is more than the widest animal's foot). The rest are further out than any animal flies.
+priv struct Field {
+    land: scene.herd.Land
+    near: Vec<scene.herd.Obstacle>
+    outer: Vec<scene.herd.Obstacle>
+    /// How near the trunk the nearest of the outer ones comes.
+    outer_from: f64
+}
+
+priv fn field_of(move land: scene.herd.Land) -> Field {
+    let near: Vec<scene.herd.Obstacle> = []
+    let outer: Vec<scene.herd.Obstacle> = []
+    let outer_from = std.f64.INFINITY
+    for o in land.obstacles {
+        let inner = o.x.hypot(o.z) - o.r
+        if inner < land.radius { near.push(o) } else if inner < land.radius + AIR_OUT + 0.5 {
+            outer.push(o)
+            outer_from = outer_from.min(inner)
+        }
+    }
+    .{ land, near, outer, outer_from }
+}
+
+/// What an update was told of the screen.
+priv struct Ask {
+    avoid: Vec<scene.herd.Box>
+    sight: Option<scene.herd.Sight>
+    /// Whether a visitor keeps out from behind the trunk: always, but for the way in when there is no other.
+    in_open: bool
+    /// Whether a frame has been drawn that depths can be read from. Before the first one, no perch can be told to be in sight.
+    drawn: bool
+}
+
+/// Whether an animal may be at a place. On the ground: on the island, off the trunk, the plants and the decorations. In the air: off the trunk, not far out,
+/// and not in or just over a decoration.
+priv fn Field.clear(f: Field, a: Agent, x: f64, z: f64, alt: f64, margin: f64 = 0.0) -> bool {
+    let r = x.hypot(z)
+    let foot = a.foot + margin
+    if alt < scene.herd.AIR + margin {
+        if r > f.land.radius - margin || r < f.land.trunk + foot { return false }
+        let keep = scene.plants.PLANT_REACH + a.foot * 0.5 + margin
+        for p in f.land.plants {
+            if (p.x - x).abs() < keep && (p.z - z).abs() < keep && (p.x - x).hypot(p.z - z) < keep { return false }
+        }
+        for o in f.near { if (o.x - x).hypot(o.z - z) < o.r + a.foot * 0.5 + margin { return false } }
+        return true
+    }
+    if r > f.land.radius + AIR_OUT - margin { return false }
+    for o in f.near { if alt < o.tall + AIR_OVER + margin && (o.x - x).hypot(o.z - z) < o.r + foot { return false } }
+    if r + foot > f.outer_from {
+        for o in f.outer { if alt < o.tall + AIR_OVER + margin && (o.x - x).hypot(o.z - z) < o.r + foot { return false } }
+    }
+    !(ground(x, z) + alt < f.land.trunk_top + AIR_OVER + margin && r < f.land.trunk + foot)
+}
+
+/// How much larger an animal at a place is drawn: by the frame's camera when the update was given it, else by the rows its size spans upright there, else 1.
+priv fn drawn_boost<S: scene.herd.Screen>(screen: S, ask: Ask, a: Agent, x: f64, y: f64, z: f64) -> f64 {
+    if ask.sight is .Some(s) { return scene.herd.boost_for(s.cam, s.view, base.v3(x, y, z), a.size, s.row_px, a.rows) }
+    let .Some(foot) = screen.place(.None, x, y, z) else { return 1.0 }
+    let .Some(top) = screen.place(.None, x, y + a.size, z) else { return 1.0 }
+    scene.herd.boost_of_rows((foot.row - top.row).abs(), a.rows)
+}
+
+/// Whether the trunk stands before a lucky visitor at a place, over any part of it: someone studied two hours to see it, and with motion paused it never
+/// moves off. The animals that live here go where they like.
+priv fn behind_trunk<S: scene.herd.Screen>(f: Field, screen: S, ask: Ask, a: Agent, x: f64, y: f64, z: f64) -> bool {
+    if a.glow <= 0.0 { return false }
+    let g = ground(0.0, 0.0)
+    let .Some(at) = screen.place(ask.sight, x, y, z) else { return false }
+    let .Some(foot) = screen.place(ask.sight, 0.0, g, 0.0) else { return false }
+    let .Some(top) = screen.place(ask.sight, 0.0, g + 1.0, 0.0) else { return false }
+    if at.depth <= foot.depth { return false }
+    let half = a.size * drawn_boost(screen, ask, a, x, y, z) / 2.0 + f.land.trunk
+    (at.col - foot.col).abs() < half * (foot.row - top.row).abs() * cell_shape()
+}
+
+/// Whether an animal must not rest at a place for what is on screen there: under an avoided box or, for a lucky visitor, behind the trunk.
+priv fn covered<S: scene.herd.Screen>(f: Field, screen: S, ask: Ask, a: Agent, x: f64, y: f64, z: f64) -> bool {
+    if ask.in_open && behind_trunk(f, screen, ask, a, x, y, z) { return true }
+    if ask.avoid.len() == 0 { return false }
+    let b = drawn_boost(screen, ask, a, x, y, z)
+    let .Some(box) = scene.herd.footprint_of(screen, ask.sight, base.v3(x, y, z), a.tall * b, a.size * b) else { return false }
+    for other in ask.avoid { if box.meets(other) { return true } }
+    false
+}
+
+/// Whether the last frame left depths to read: something was drawn where the camera looks, at the trunk's foot or half way up the trunk. Before the first
+/// frame nothing is, and an open perch cannot be told from a hidden one.
+priv fn frame_drawn<S: scene.herd.Screen>(f: Field, screen: S, ask: Ask) -> bool {
+    if !screen.depths() { return false }
+    let g = ground(0.0, 0.0)
+    let probes: Vec<base.V3> = [base.v3(0.0, g + 0.05, 0.0), base.v3(0.0, g + f.land.trunk_top / 2.0, 0.0)]
+    if ask.sight is .Some(s) { probes.push(s.cam.target) }
+    for q in probes {
+        if screen.place(ask.sight, q.x, q.y, q.z) is .Some(at) { if screen.depth(cell(at.col), cell(at.row)) != 0.0 { return true } }
+    }
+    false
+}
+
+/// Whether an animal on a perch would be seen from where the camera is, at the size it is drawn there. True when there is no screen to tell by, false while
+/// there is one but no frame has been drawn yet.
+///
+/// A perch it is not on yet is in sight when the air it would fill is open: at five places over its body (three up its middle, one to each side) the last
+/// frame drew nothing nearer than the perch itself, at four or more. A perch it is sitting on (`there`) is read more loosely, since its own body is what the
+/// frame drew there: of the three places up its middle, at two or more nothing is nearer than its own front.
+priv fn in_sight<S: scene.herd.Screen>(screen: S, ask: Ask, a: Agent, p: scene.herd.Perch, there: bool) -> bool {
+    if !screen.depths() { return true }
+    if !ask.drawn { return false }
+    let tall = a.tall * drawn_boost(screen, ask, a, p.x, p.y, p.z)
+    let front = if there { (tall * OWN_FRONT).max(0.15) } else { PERCH_OPEN }
+    let open: u32 = 0
+    let mid = scene.herd.Seen { col: 0.0, row: 0.0, depth: 0.0 }
+    for share in [0.25f64, 0.5, 0.8] {
+        let .Some(at) = screen.place(ask.sight, p.x, p.y + tall * share, p.z) else { return false }
+        if share == 0.5 { mid = at }
+        let d = screen.depth(cell(at.col), cell(at.row))
+        if d == 0.0 || d >= at.depth - front { open += 1 }
+    }
+    if there { return open >= 2 }
+    // To each side, a third of its height out, in cells.
+    let out = 1.0f64
+    if screen.place(ask.sight, p.x, p.y, p.z) is .Some(foot) { out = base.round_up((foot.row - mid.row).abs() * cell_shape() * 0.66).max(1.0) }
+    for side in [-out, out] {
+        let d = screen.depth(cell(mid.col.floor() + side), cell(mid.row))
+        if d == 0.0 || d >= mid.depth - front { open += 1 }
+    }
+    open >= 4
+}
+
+// ---- planning ----
+
+/// The way an animal faces once at rest, from the way it came. One whose look has `side` turns that share of its rests side-on or three-quarters to the
+/// first camera (on +z), to the side it already leans, so its outline shows. The others stay as they came.
+priv fn settled(a: Agent, h: f64, fly: bool) -> f64 {
+    if fly || a.side <= 0.0 { return h }
+    let r = stream(a.seed, 0x51deu32 + a.legs)
+    if r.next() >= a.side { return h }
+    (if h.sin() >= 0.0 { 1.0 } else { -1.0 }) * (0.96 + 0.7 * r.next())
+}
+
+priv fn rest_leg(a: Agent, t: f64, at: End, rest: f64) -> Leg {
+    let h = if a.placed { a.leg.heading(t) } else { settled(a, base.unit32(base.hash32(a.seed, 7)) * TAU, at.alt >= scene.herd.AIR) }
+    .{ t0: t, tm: t, t1: t, t2: t + rest, from: at, to: at, h0: h, h1: h, h2: h, hover: at.alt >= scene.herd.AIR && at.perch is .None, ..NO_LEG }
+}
+
+priv fn Agent.take(mut a: Agent, leg: Leg) {
+    a.leg = leg
+    a.placed = true
+}
+
+/// How a leg is to be gone.
+@derive(Copy)
+priv struct Go {
+    speed: f64
+    fly: bool
+    hover: bool = false
+    sit: bool = false
+    rest: f64
+    /// The path may start somewhere it should not be (an animal stepping off a new plant): it must only get clear and stay clear.
+    relaxed: bool = false
+    turn: Option<f64> = .None
+    /// The heading at rest, when it is not the way it came.
+    face: Option<f64> = .None
+}
+
+/// A leg from `from` to `to` starting at t, if its whole path keeps the rules and it does not end over an avoided box.
+priv fn try_leg<S: scene.herd.Screen>(f: Field, screen: S, ask: Ask, a: Agent, t: f64, from: End, to: End, o: Go) -> Option<Leg> {
+    if !f.clear(a, to.x, to.z, to.alt, SAFE) { return .None }
+    let dx = to.x - from.x
+    let dz = to.z - from.z
+    let flat = dx.hypot(dz)
+    let len = flat.hypot(to.alt - from.alt)
+    let h0 = a.leg.heading(t)
+    let h1 = if flat > 0.02 { dx.atan2(dz) } else { h0 }
+    let turn = o.turn ?? (wrap_angle(h1 - h0).abs() / 3.5).min(0.7)
+    let tm = t + turn
+    let t1 = tm + (len / o.speed).max(0.3)
+    let stride = habit(a.gait).stride
+    let hopping = !o.fly && (a.gait == .Hop || a.gait == .Fly)
+    let free = from.perch is .None && to.perch is .None
+    let leg = Leg {
+        t0: t, tm, t1, t2: t1 + o.rest, from, to, h0, h1,
+        h2: o.face ?? settled(a, h1, o.fly),
+        arc: if !o.fly { 0.0 } else if free { 0.15 + 0.2 * flat } else { 0.12 * flat },
+        hop: if !hopping { 0.0 } else if a.gait == .Hop { 0.09 } else { 0.03 },
+        hops: if hopping { base.round_up(flat / stride).max(1.0) } else { 0.0 },
+        bob: if a.gait == .Flutter && o.fly { 0.06 } else { 0.0 },
+        fly: o.fly, hover: o.hover, sit: o.sit,
+        strides: (flat / stride).max(1.0),
+    }
+    // Walk the path: every point keeps the rules. Until it is well clear it may run along the edge of what is allowed, because it starts there, but not past
+    // it, unless relaxed.
+    let n = (len / 0.03).ceil().max(12.0).to_u64()
+    let clear_yet = false
+    for i in 0..n + 1 {
+        let p = leg.at(tm + (t1 - tm) * i.to_f64() / n.to_f64())
+        if f.clear(a, p.x, p.z, p.alt, SAFE) { clear_yet = true } else if clear_yet || (!o.relaxed && !f.clear(a, p.x, p.z, p.alt)) { return .None }
+    }
+    if covered(f, screen, ask, a, to.x, ground(to.x, to.z) + to.alt, to.z) { return .None }
+    .Some(leg)
+}
+
+priv fn perch_end(p: scene.herd.Perch) -> End { .{ x: p.x, z: p.z, alt: p.y - ground(p.x, p.z), perch: .Some(p.limb) } }
+
+/// The perches to pick from, but for `but`: those it can reach and be seen on. When the frame can tell and none is in sight, there are none. A bird hidden
+/// in a crown is no animal to anyone, so it keeps to the ground until a perch shows.
+priv fn perches_for<S: scene.herd.Screen>(f: Field, screen: S, ask: Ask, a: Agent, but: Option<u32>) -> Vec<scene.herd.Perch> {
+    let out: Vec<scene.herd.Perch> = []
+    for p in f.land.perches {
+        if but is .Some(limb) { if limb == p.limb { continue } }
+        if f.clear(a, p.x, p.z, p.y - ground(p.x, p.z)) && in_sight(screen, ask, a, p, false) { out.push(p) }
+    }
+    out
+}
+
+priv fn pick(mut r: base.Rng, perches: Vec<scene.herd.Perch>) -> scene.herd.Perch { perches[(r.next() * perches.len().to_f64()).floor().to_u64()] }
+
+/// Whether an animal resting now may stay. A perch that has gone, moved, or come to be hidden behind leaves (the crown grew, the view turned) is left.
+priv fn rest_ok<S: scene.herd.Screen>(f: Field, screen: S, ask: Ask, a: Agent, t: f64) -> bool {
+    let e = a.leg.to
+    if e.perch is .Some(limb) {
+        let found: Option<scene.herd.Perch> = .None
+        for p in f.land.perches { if p.limb == limb { found = .Some(p) } }
+        let .Some(p) = found else { return false }
+        if (p.x - e.x).hypot(p.z - e.z) > 0.05 || !in_sight(screen, ask, a, p, true) { return false }
+    } else if !f.clear(a, e.x, e.z, e.alt) { return false }
+    let at = a.leg.at(t)
+    !covered(f, screen, ask, a, at.x, ground(at.x, at.z) + at.alt, at.z)
+}
+
+/// A first place for an animal coming out: a perch for a percher, or somewhere clear on the ground, drawn from its own stream.
+priv fn spawn<S: scene.herd.Screen>(f: Field, screen: S, ask: Ask, mut a: Agent, t: f64) {
+    let r = stream(a.seed, 0x5eed)
+    let perches = perches_for(f, screen, ask, a, .None)
+    if (a.gait == .Perch || a.gait == .Fly) && perches.len() > 0 && r.next() < 0.6 {
+        let p = pick(mut r, perches)
+        a.take(rest_leg(a, t, perch_end(p), 1.0 + 2.0 * r.next()))
+        return
+    }
+    let alt = if a.gait == .Flutter { 0.4 } else { 0.0 }
+    // A clear place it would not rest over an avoided box at, else the first clear place, which it moves off at once.
+    let fallback: Option<End> = .None
+    for _ in 0u32..200 {
+        let ang = r.next() * TAU
+        let d = f.land.trunk + a.foot + 0.1 + (f.land.radius - f.land.trunk - a.foot - 0.2) * r.next().sqrt()
+        let x = ang.sin() * d
+        let z = ang.cos() * d
+        if !f.clear(a, x, z, 0.0) { continue }
+        if fallback is .None { fallback = .Some(.{ x, z, alt }) }
+        if covered(f, screen, ask, a, x, ground(x, z) + alt, z) { continue }
+        a.take(rest_leg(a, t, .{ x, z, alt }, 0.5 + 2.0 * r.next()))
+        return
+    }
+    if fallback is .Some(at) {
+        a.take(rest_leg(a, t, at, 0.5 + 2.0 * r.next()))
+        return
+    }
+    a.take(rest_leg(a, t, .{ x: 0.0, z: f.land.trunk + 0.5, alt }, 1.0))
+}
+
+/// A visitor comes in: it stands a moment at the island's edge, facing in, then makes for a clear place a short way toward the middle and rests there. Drawn
+/// from its own stream, so the same garden always sees it come the same way. The boxes on screen do not count on the way in: on a full island the only way
+/// may be from the front, behind the composer, and once at rest it moves off as any animal does. False when no way in keeps the rules.
+priv fn arrive<S: scene.herd.Screen>(f: Field, screen: S, ask: Ask, mut a: Agent, t: f64) -> bool {
+    if way_in(f, screen, .{ avoid: [], sight: ask.sight, in_open: true, drawn: ask.drawn }, mut a, t) { return true }
+    way_in(f, screen, .{ avoid: [], sight: ask.sight, in_open: false, drawn: ask.drawn }, mut a, t)
+}
+
+priv fn way_in<S: scene.herd.Screen>(f: Field, screen: S, ask: Ask, mut a: Agent, t: f64) -> bool {
+    let r = stream(a.seed, 0xa771)
+    let rim = f.land.radius - 0.01
+    let first = r.next() * TAU
+    for i in 0u64..24 {
+        let ang = first + fan(i) * (TAU / 24.0)
+        let from = End { x: ang.sin() * rim, z: ang.cos() * rim }
+        if !f.clear(a, from.x, from.z, 0.0) { continue }
+        let inward = wrap_angle(ang + PI)
+        a.take(.{ h0: inward, h1: inward, h2: inward, ..rest_leg(a, t, from, 0.0) })
+        for _ in 0u32..6 {
+            let far = 1.4 + 1.5 * r.next()
+            let way = inward + (r.next() - 0.5) * 0.9
+            let to = End { x: from.x + way.sin() * far, z: from.z + way.cos() * far }
+            let go = Go { speed: a.speed * ARRIVE_PACE, fly: false, rest: 2.5 + 1.5 * r.next(), turn: .Some(ARRIVE_WAIT) }
+            if try_leg(f, screen, ask, a, t, from, to, go) is .Some(leg) {
+                a.take(leg)
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// A visitor has come (at t) and goes to `to`: each animal at rest on the ground, after a moment of its own, turns to where it is going with a hop and
+/// watches a while. One walking, in the air or on a perch goes on as it was. It rises from the pose it rests in first, as at the end of any rest.
+priv fn hail(mut agents: Vec<Agent>, guest: u64, to: End, t: f64) {
+    for b in mut agents {
+        if b.creature == guest || t < b.leg.t1 || b.leg.to.alt >= scene.herd.AIR || b.leg.to.perch is .Some(_) { continue }
+        if (to.x - b.leg.to.x).hypot(to.z - b.leg.to.z) < 1e-3 { continue }
+        b.greet = .Some(to)
+        b.leg.t2 = b.leg.t2.min(t + REST_EASE)
+    }
+}
+
+/// The turn of an animal at rest toward a visitor, from time t: a moment of its own, a hop, and a while of watching.
+priv fn greeting(b: Agent, t: f64, to: End) -> Leg {
+    let r = stream(b.seed, 0x6e77)
+    let here = b.leg.end(t)
+    let turned = t + GREET_WAIT * r.next() + 0.3
+    let h = (to.x - here.x).atan2(to.z - here.z)
+    let hops = b.gait != .Crawl
+    .{
+        tm: turned, t1: turned + (if hops { 0.45 } else { 0.0 }), t2: turned + 2.5 + 2.0 * r.next(), h1: h, h2: h,
+        hop: if hops { 0.1 } else { 0.0 }, hops: if hops { 1.0 } else { 0.0 }, ..rest_leg(b, t, here, 0.0)
+    }
+}
+
+/// The ways an animal may go next.
+@derive(Copy, Eq)
+priv enum Way { Home, UnderTree, Wander, Flutter, Land, ToPerch, Down }
+
+/// What a next leg is planned from.
+priv struct Plan {
+    from: End
+    relaxed: bool
+    home: End
+    perches: Vec<scene.herd.Perch>
+}
+
+/// One attempt at a next leg. Its random numbers are drawn only when it is tried.
+priv fn attempt<S: scene.herd.Screen>(f: Field, screen: S, ask: Ask, a: Agent, t: f64, p: Plan, way: Way, mut r: base.Rng) -> Option<Leg> {
+    let H = habit(a.gait)
+    let from = p.from
+    let relaxed = p.relaxed
+    match way {
+        .Home => try_leg(f, screen, ask, a, t, from, p.home, .{ speed: a.speed * 1.5, fly: a.gait == .Flutter, rest: span(mut r, H.rest), relaxed })
+        .UnderTree => {
+            let ang = r.next() * TAU
+            let d = f.land.trunk + a.foot + 0.05 + 0.3 * r.next()
+            let air = from.alt >= scene.herd.AIR || from.perch is .Some(_)
+            let speed = if air { a.speed * FLIGHT } else { a.speed }
+            try_leg(f, screen, ask, a, t, from, .{ x: ang.sin() * d, z: ang.cos() * d },
+                .{ speed, fly: air, sit: true, rest: span(mut r, H.under_rest), relaxed, face: .Some(ang) })
+        }
+        .Wander | .Flutter => {
+            let air = way == .Flutter
+            let ang = r.next() * TAU
+            let d = span(mut r, H.step)
+            // Drawn back toward the middle when near the edge.
+            let pull = if from.x.hypot(from.z) > f.land.radius * 0.75 { 0.5 } else { 0.0 }
+            let x = from.x * (1.0 - pull * 0.3) + ang.sin() * d
+            let z = from.z * (1.0 - pull * 0.3) + ang.cos() * d
+            let alt = if air { span(mut r, (0.3, 0.75)) } else { 0.0 }
+            let sit = !air && r.next() < H.sit
+            try_leg(f, screen, ask, a, t, from, .{ x, z, alt }, .{ speed: a.speed, fly: air, hover: air, sit, rest: span(mut r, H.rest), relaxed })
+        }
+        .Land => {
+            let ang = r.next() * TAU
+            let d = span(mut r, (0.4, 1.2))
+            try_leg(f, screen, ask, a, t, from, .{ x: from.x + ang.sin() * d, z: from.z + ang.cos() * d }, .{ speed: a.speed, fly: true, rest: span(mut r, (3.0, 8.0)), relaxed })
+        }
+        .ToPerch => {
+            if p.perches.len() == 0 { return .None }
+            let to = pick(mut r, p.perches)
+            let rest = span(mut r, if a.gait == .Perch { (15.0, 40.0) } else { (5.0, 15.0) })
+            try_leg(f, screen, ask, a, t, from, perch_end(to), .{ speed: a.speed * FLIGHT, fly: true, rest, relaxed })
+        }
+        .Down => {
+            let ang = from.x.atan2(from.z) + (r.next() - 0.5) * 1.2
+            let d = from.x.hypot(from.z) + (r.next() - 0.3) * 1.2
+            try_leg(f, screen, ask, a, t, from, .{ x: ang.sin() * d, z: ang.cos() * d }, .{ speed: a.speed * FLIGHT, fly: true, rest: span(mut r, H.rest), relaxed })
+        }
+    }
+}
+
+/// The next leg for an animal from where it rests, at time t, drawn from its own stream.
+priv fn plan<S: scene.herd.Screen>(f: Field, screen: S, ask: Ask, mut a: Agent, t: f64) -> Leg {
+    if a.greet is .Some(to) {
+        a.greet = .None
+        return greeting(a, t, to)
+    }
+    let r = stream(a.seed, a.legs)
+    a.legs += 1
+    let from = a.leg.end(t)
+    let p = Plan {
+        from,
+        relaxed: from.perch is .None && !f.clear(a, from.x, from.z, from.alt),
+        home: a.home ?? NOWHERE,
+        perches: perches_for(f, screen, ask, a, from.perch),
+    }
+    let has_home = a.home is .Some(_)
+    a.home = .None
+    let flier = a.gait == .Fly || a.gait == .Perch
+    let owl = a.gait == .Perch
+    let under = habit(a.gait).under
+    let roll = r.next()
+    let way: Way = if a.gait == .Flutter {
+        if from.alt >= scene.herd.AIR && roll < 0.3 { .Land } else { .Flutter }
+    } else if flier && from.perch is .Some(_) {
+        if roll < (if owl { 0.6 } else { 0.5 }) { .ToPerch } else if owl { .UnderTree } else { .Down }
+    } else if flier && roll < (if owl { 0.6 } else { 0.35 }) && p.perches.len() > 0 { .ToPerch } else if roll < under + (if flier { 0.35 } else { 0.0 }) && roll >= (if flier { 0.35 } else { 0.0 }) { .UnderTree } else { .Wander }
+    // Back home after running off, if it is still a good place.
+    if has_home { if attempt(f, screen, ask, a, t, p, .Home, mut r) is .Some(leg) { return leg } }
+    for _ in 0..TRIES { if attempt(f, screen, ask, a, t, p, way, mut r) is .Some(leg) { return leg } }
+    // Last, any way out at all, then staying put.
+    for _ in 0u32..2 { if attempt(f, screen, ask, a, t, p, .Wander, mut r) is .Some(leg) { return leg } }
+    if flier { if attempt(f, screen, ask, a, t, p, .ToPerch, mut r) is .Some(leg) { return leg } }
+    if attempt(f, screen, ask, a, t, p, .UnderTree, mut r) is .Some(leg) { return leg }
+    if p.relaxed || covered(f, screen, ask, a, from.x, ground(from.x, from.z) + from.alt, from.z) {
+        // Stuck where it should not be (on a plant, over a label): the nearest clear place, in widening rings.
+        let d: f64 = 0.2
+        while d <= 2.0 {
+            for k in 0u64..16 {
+                let ang = k.to_f64() / 16.0 * TAU
+                let to = End { x: from.x + ang.sin() * d, z: from.z + ang.cos() * d }
+                if try_leg(f, screen, ask, a, t, from, to, .{ speed: a.speed, fly: from.alt >= scene.herd.AIR, rest: 1.0, relaxed: true }) is .Some(leg) { return leg }
+            }
+            d += 0.2
+        }
+    }
+    rest_leg(a, t, from, 1.0 + r.next())
+}
+
+/// The animal's pose at a moment.
+priv fn pose_of<S: scene.herd.Screen>(screen: S, ask: Ask, a: Agent, t: f64) -> scene.herd.Pose {
+    let p = a.leg.at(t)
+    let y = ground(p.x, p.z) + p.alt
+    let resting = t >= a.leg.t1
+    let b = drawn_boost(screen, ask, a, p.x, y, p.z)
+    .{
+        creature: a.creature, x: p.x, y, z: p.z, alt: p.alt, heading: a.leg.heading(t), resting, perch: if resting { a.leg.to.perch } else { .None },
+        foot: a.foot, tall: a.tall * b, size: a.size * b,
+    }
+}
+
+// ---- the herd ----
+
+pub struct Herd {
+    seed: u32
+    agents: Vec<Agent>
+    /// The places in the zoo of the animals that live here.
+    unlocked: Vec<str>
+    cap: i64
+    /// The lucky visitor that is here, and whether its coming in is still to be shown.
+    visitor: Option<u64>
+    arriving: bool
+    field: Field
+    /// Time of the last update, in seconds of motion.
+    now: f64
+    ask: Ask
+    /// Poses as of the last update, in the order the animals are drawn.
+    poses: Vec<scene.herd.Pose>
+}
+
+pub fn Herd.new(seed: u32, cap: i64 = 3) -> scene.herd.Herd {
+    .{
+        seed, agents: [], unlocked: [], cap, visitor: .None, arriving: false, field: field_of(.{}), now: 0.0,
+        ask: .{ avoid: [], sight: .None, in_open: true, drawn: false }, poses: [],
+    }
+}
+
+/// The unlocked animals (ids) and the cap on how many are out at once, 0 to 5. Takes effect at the next update.
+pub fn Herd.set_animals(mut herd: scene.herd.Herd, unlocked: [str], cap: i64) {
+    herd.unlocked = unlocked.map { id => id.clone() }
+    herd.cap = cap
+}
+
+/// The lucky visitor that is here (an id of the zoo's visitors), or none. An unknown id is none. It takes the first place within the cap, so with one out the
+/// animals that live here have one place fewer, and at a cap of 0 it is not out either. With `arrive` it comes in at the next update: from the island's edge,
+/// growing in and glinting, and the animals at rest on the ground turn to watch it. If that update is paused it is simply there. One that goes is gone at the
+/// next update, with nothing made of it.
+pub fn Herd.set_visitor(mut herd: scene.herd.Herd, zoo: scene.animals.Zoo, id: Option<str>, arrive: bool = false) {
+    herd.visitor = .None
+    if id is .Some(name) { if zoo.find(name) is .Some(i) { if zoo.all[i].visitor { herd.visitor = .Some(i) } } }
+    herd.arriving = arrive && herd.visitor is .Some(_)
+}
+
+/// The visitor that is out now, as its place in the zoo, if one is.
+pub fn Herd.guest(herd: scene.herd.Herd) -> Option<u64> {
+    let .Some(v) = herd.visitor else { return .None }
+    for a in herd.agents { if a.creature == v { return .Some(v) } }
+    .None
+}
+
+/// Whether a visitor's coming is still to be shown or is being shown: frames are wanted for it.
+pub fn Herd.arrival_showing(herd: scene.herd.Herd) -> bool {
+    if herd.arriving { return true }
+    for a in herd.agents { if a.came is .Some(at) { if herd.now - at < scene.herd.ARRIVE_GLINT_S { return true } } }
+    false
+}
+
+/// The garden as the animals find it. One standing on a place this takes away (a new plant, a decoration, a thicker trunk) moves off at the next update.
+pub fn Herd.set_land(mut herd: scene.herd.Herd, move land: scene.herd.Land) { herd.field = field_of(move land) }
+
+/// How many animals are out.
+pub fn Herd.count(herd: scene.herd.Herd) -> u64 { herd.agents.len() }
+
+/// What an update is told. `night` lets the owl out. With `paused` nothing moves. `avoid` are boxes of cells an animal must not rest over. `sight` is the
+/// camera the frame is drawn with, so the size an animal is drawn at, and the box it covers, are the drawing's exactly.
+pub struct Now {
+    night: bool
+    paused: bool
+    avoid: Vec<scene.herd.Box> = []
+    sight: Option<scene.herd.Sight> = .None
+}
+
+/// Moves the animals on to time t, in seconds of motion. `screen` says where a place is drawn and what the last frame drew there.
+pub fn Herd.update<S: scene.herd.Screen>(mut herd: scene.herd.Herd, zoo: scene.animals.Zoo, t: f64, move now: scene.herd.Now, screen: S) {
+    let (night, paused) = (now.night, now.paused)
+    let drawn = herd.ask.drawn
+    herd.ask = .{ avoid: now.avoid, sight: now.sight, in_open: true, drawn }
+    if !drawn { herd.ask.drawn = frame_drawn(herd.field, screen, herd.ask) }
+    // The visitor has the first place within the cap. The animals that live here share the rest.
+    let guest: Option<u64> = if herd.cap >= 1 { herd.visitor } else { .None }
+    let out: Vec<u64> = []
+    if guest is .Some(g) { out.push(g) }
+    for i in zoo.choose(herd.unlocked, if guest is .Some(_) { herd.cap - 1 } else { herd.cap }, night, herd.seed) { out.push(i) }
+    herd.agents.retain { a => out.contains(a.creature) }
+    let at = if paused { herd.now } else { t }
+    let arriving = herd.arriving && !paused
+    herd.arriving = false
+    // One that came out before the first frame was placed without knowing what shows. With motion running it finds its way. Paused it never moves again, so it
+    // is placed once more, now that the frame can say which perches are in sight, in the first frames only.
+    for i in 0..herd.agents.len() {
+        let a = herd.agents[i]
+        if a.blind == 0 { continue }
+        if herd.ask.drawn {
+            if paused { spawn(herd.field, screen, herd.ask, mut a, at) }
+            a.blind = 0
+        } else {
+            a.blind = if a.blind >= BLIND_FRAMES { 0 } else { a.blind + 1 }
+        }
+        herd.agents[i] = a
+    }
+    for creature in out {
+        let first = guest == .Some(creature) && arriving
+        let here: Option<u64> = .None
+        for i in 0..herd.agents.len() { if herd.agents[i].creature == creature { here = .Some(i) } }
+        if here is .Some(i) {
+            // The same visitor come again while it was still here: it has nowhere to come in from, so it glints where it stands.
+            if first {
+                herd.agents[i].fresh = false
+                herd.agents[i].came = .Some(at)
+                let to = herd.agents[i].leg.to
+                hail(mut herd.agents, creature, to, at)
+            }
+            continue
+        }
+        let a = agent_of(zoo, creature, herd.seed)
+        if first {
+            if !arrive(herd.field, screen, herd.ask, mut a, at) { spawn(herd.field, screen, herd.ask, mut a, at) }
+            a.fresh = true
+            a.came = .Some(at)
+            hail(mut herd.agents, creature, a.leg.to, at)
+        } else { spawn(herd.field, screen, herd.ask, mut a, at) }
+        if screen.depths() && !herd.ask.drawn { a.blind = 1 }
+        herd.agents.push(a)
+    }
+    // Keep one order, so the same animals are drawn the same way round.
+    let sorted: Vec<Agent> = Vec.with_capacity(out.len())
+    for creature in out { for a in herd.agents { if a.creature == creature { sorted.push(a) } } }
+    herd.agents = sorted
+    if !paused {
+        for i in 0..herd.agents.len() {
+            let a = herd.agents[i]
+            if t < a.leg.t0 { a.take(rest_leg(a, t, a.leg.end(t), 0.5)) }
+            let guard: u32 = 0
+            while t >= a.leg.t2 && guard < 100_000 {
+                let leg = plan(herd.field, screen, herd.ask, mut a, a.leg.t2)
+                a.take(leg)
+                guard += 1
+            }
+            // At rest somewhere it may no longer be: under a label, on a new plant, on a perch that has gone. It moves off now.
+            if t >= a.leg.t1 && !rest_ok(herd.field, screen, herd.ask, a, t) {
+                a.leg.t2 = t
+                a.greet = .None
+                let leg = plan(herd.field, screen, herd.ask, mut a, t)
+                a.take(leg)
+            }
+            herd.agents[i] = a
+        }
+        herd.now = t
+    }
+    let poses: Vec<scene.herd.Pose> = Vec.with_capacity(herd.agents.len())
+    for a in herd.agents { poses.push(pose_of(screen, herd.ask, a, herd.now)) }
+    herd.poses = poses
+}
+
+/// Motion has been paused: a visitor that had just come is simply there, whole and in its ordinary light, not held half grown in.
+pub fn Herd.settle(mut herd: scene.herd.Herd) { for a in mut herd.agents { a.came = .None } }
+
+/// A session has ended: every animal runs off a short way, rests a moment, and comes back. `screen` is the one the last update had.
+pub fn Herd.celebrate<S: scene.herd.Screen>(mut herd: scene.herd.Herd, t: f64, screen: S) {
+    for i in 0..herd.agents.len() {
+        let a = herd.agents[i]
+        let here = a.leg.end(t)
+        let r = stream(a.seed, 0xce1eu32 + a.legs)
+        a.legs += 1
+        a.home = if here.alt < scene.herd.AIR && here.perch is .None { .Some(here) } else { .None }
+        a.greet = .None
+        let out = if here.x.hypot(here.z) > 1e-6 { here.x.atan2(here.z) } else { r.next() * TAU }
+        let far = if a.gait == .Crawl { 0.15 + 0.1 * r.next() } else { 0.9 + 0.7 * r.next() }
+        let relaxed = here.perch is .None && !herd.field.clear(a, here.x, here.z, here.alt)
+        let flies = a.gait == .Fly || a.gait == .Flutter || a.gait == .Perch
+        let found: Option<Leg> = .None
+        for k in 0..TRIES {
+            let ang = out + fan(k) * 0.45 + (r.next() - 0.5) * 0.3
+            let to = End { x: here.x + ang.sin() * far, z: here.z + ang.cos() * far, alt: if flies { 0.6 + 0.5 * r.next() } else { 0.0 } }
+            let go = Go {
+                speed: a.speed * DASH * (if flies { FLIGHT } else { 1.0 }), fly: flies, hover: flies, rest: 0.8 + 0.8 * r.next(), relaxed, turn: .Some(0.15),
+            }
+            found = try_leg(herd.field, screen, herd.ask, a, t, here, to, go)
+            if found is .Some(_) { break }
+        }
+        // With nowhere to run it gives a hop where it is.
+        let hop = Leg { hop: if a.gait == .Crawl { 0.0 } else { 0.12 }, hops: 1.0, t1: t + 0.6, ..rest_leg(a, t, here, 0.6) }
+        a.take(found ?? hop)
+        herd.agents[i] = a
+    }
+}
+
+/// The posed parts of the animals the camera can see, in the order they are drawn. With `row_px` (a cell's height in device pixels, 0 for none) an animal
+/// the camera sees small is drawn larger, up to its look's rows across and at most MAX_BOOST times its size: from the home view an animal is a creature, not
+/// a smudge of three glyphs. Only the drawing grows. Where it goes does not depend on the camera, but for the boxes on screen it keeps clear of.
+pub fn Herd.drawn(mut herd: scene.herd.Herd, zoo: scene.animals.Zoo, cam: scene.Camera, view: scene.View, row_px: f64 = 0.0) -> Vec<scene.herd.Drawn> {
+    let out: Vec<scene.herd.Drawn> = []
+    for i in 0..std.num.min(herd.agents.len(), herd.poses.len()) {
+        let a = herd.agents[i]
+        let pose = herd.poses[i]
+        let boost = if row_px > 0.0 { scene.herd.boost_for(cam, view, base.v3(pose.x, pose.y, pose.z), a.size, row_px, a.rows) } else { 1.0 }
+        let tall = a.tall * boost
+        if !scene.camera.sees(cam, view, pose.x, pose.y + tall / 2.0, pose.z, tall.max(a.size * boost) + 0.3) { continue }
+        // A visitor's own light breathes slowly. One that has just come in grows in where it stands and glints, as a new plant does.
+        let age = if a.came is .Some(at) { herd.now - at } else { std.f64.INFINITY }
+        if age >= scene.herd.ARRIVE_GLINT_S { herd.agents[i].came = .None }
+        let fade = 1.0 - age.max(0.0) / scene.herd.ARRIVE_GLINT_S
+        let flash = if age < scene.herd.ARRIVE_GLINT_S { scene.herd.ARRIVE_LIGHT * fade * fade } else { 0.0 }
+        let breath = if a.glow > 0.0 { a.glow * (1.0 + 0.35 * (0.9 * herd.now + (a.seed % 7).to_f64()).sin()) } else { 0.0 }
+        let grow: Option<f64> = if a.fresh && age < ARRIVE_WAIT { .Some(BIRTH + (1.0 - BIRTH) * age.max(0.0) / ARRIVE_WAIT) } else { .None }
+        let parts = zoo.all[a.creature].parts
+        let stands = stand_of(a, herd.now, boost)
+        for j in 0..parts.len() {
+            let m = stands.part(a.kind, parts[j])
+            let ball = parts[j].mesh.ball
+            let c = m.apply(base.v3(ball.x, ball.y, ball.z))
+            let twelve: [f32; 12] = [0.0; 12]
+            for k in 0u64..12 { twelve[k] = m.m[k].to_f32() }
+            let how = scene.Showing {
+                grow, glint: breath + flash, pose: .Some(.{ m: twelve }), ball: .Some(.{ x: c.x, y: c.y, z: c.z, r: ball.r * a.scale * boost + 0.02 }), halo: a.halo,
+                ..scene.PLAIN
+            }
+            out.push(.{ creature: a.creature, part: j, how })
+        }
+    }
+    out
+}
+
+/// How a whole animal stands at a moment: what its body's built places map to, and those of the light round it, which stays level.
+@derive(Copy)
+priv struct Stand { motion: scene.animals.Motion, body: scene.animals.Mat, ground: scene.animals.Mat, air: scene.animals.Mat }
+
+priv fn stand_of(a: Agent, t: f64, boost: f64) -> Stand {
+    let leg = a.leg
+    let p = leg.at(t)
+    let y = ground(p.x, p.z) + p.alt
+    let rest_in = base.clamp01((t - leg.t1) / REST_EASE) * base.clamp01((leg.t2 - t) / REST_EASE)
+    let going = if t > leg.tm && t < leg.t1 { base.clamp01((t - leg.tm).min(leg.t1 - t) / 0.25) } else { 0.0 }
+    let fly = if leg.fly {
+        base.clamp01((t - leg.tm + 0.2) / 0.25) * (if leg.hover { 1.0 } else { base.clamp01((leg.t1 + 0.2 - t) / 0.25) })
+    } else if leg.hover { 1.0 } else { 0.0 }
+    let ph = (a.seed % 1000).to_f64() / 159.0
+    let low = leg.to.alt < scene.herd.AIR
+    let sit = (if leg.sit { 1.0 } else if a.gait == .Crawl { 0.4 } else { 0.0 }) * rest_in + (if a.gait == .Flutter && low { rest_in } else { 0.0 })
+    let peck = (1.7 * t + ph).sin().max(0.0).pow(8.0)
+    let motion = scene.animals.Motion {
+        t, going, phase: p.s * (if leg.hops > 0.0 { leg.hops } else { leg.strides }), sit, fly,
+        look: rest_in * (0.55 * (0.37 * t + ph).sin() + 0.3 * (0.91 * t + 2.0 * ph).sin()),
+        nod: if a.gait == .Fly && low { rest_in * 0.7 * peck } else { 0.0 },
+    }
+    let turn = scene.animals.rot_y(leg.heading(t)).mul(scene.animals.scale_by(a.scale * boost))
+    let air = scene.animals.move_by(base.v3(p.x, y, p.z)).mul(turn)
+    .{ motion, body: air.mul(scene.animals.rig_body(a.kind, motion)), ground: scene.animals.move_by(base.v3(p.x, y - p.alt, p.z)).mul(turn), air }
+}
+
+/// A part's map from its built place to the world. What is round an animal and not of it stays level: the light on the ground under it, the motes at its
+/// height.
+priv fn Stand.part(s: Stand, kind: scene.animals.Kind, p: scene.animals.Part) -> scene.animals.Mat {
+    match p.member {
+        .Body => s.body
+        .Pool => s.ground.mul(scene.animals.rig_part(kind, s.motion, .Pool))
+        .Motes => s.air.mul(scene.animals.rig_part(kind, s.motion, .Motes))
+        _ => s.body.mul(scene.animals.about(p.pivot, scene.animals.rig_part(kind, s.motion, p.member)))
+    }
+}

@@ -1,0 +1,504 @@
+/// The Rules card's two lists: a rule turned on and off, moved, deleted, added and edited, with the form and its refusals.
+namespace app.rulebook
+
+test "rules card: a rule is turned off and on, by its box and by its name" {
+    let (r, d) = desk("")
+    d.see(mut r, ctl_at(.Allow, "rule-1", .On))
+    assert d.said(ctl_at(.Allow, "rule-1", .On)) == "Google Docs, switch, Title matches - Google Docs, checked"
+    assert d.said(ctl_at(.Allow, "rule-1", .Edit)) == "Edit Google Docs, button"
+    assert d.said(ctl_at(.Allow, "rule-1", .Del)) == "Delete Google Docs, button"
+    assert d.said(list_at(.Allow).child("rows")) == "Allowlist, group"
+    d.press(mut r, ctl_at(.Allow, "rule-1", .On))
+    assert !the_rule(r, "rule-1").enabled
+    assert r.s.rulebook.allow.said == "Google Docs off."
+    assert d.said(said_of(.Allow)).contains("Google Docs off.")
+    assert d.said(ctl_at(.Allow, "rule-1", .On)) == "Google Docs, switch, Title matches - Google Docs"
+    // A press on its name does the same.
+    let .Some(on) = d.w.rect_of(ctl_at(.Allow, "rule-1", .On)) else { assert false; return }
+    d.click(mut r, on.x + 120.0, on.y + on.h / 2.0)
+    assert the_rule(r, "rule-1").enabled
+    assert r.s.rulebook.allow.said == "Google Docs on."
+    // From the keyboard.
+    d.focus(mut r, ctl_at(.Allow, "rule-1", .On))
+    d.key(mut r, .Space)
+    assert !the_rule(r, "rule-1").enabled
+    assert d.w.focused() == ctl_at(.Allow, "rule-1", .On)
+    // A rule with a flag says it.
+    d.see(mut r, ctl_at(.Allow, "rule-6", .On))
+    assert d.said(ctl_at(.Allow, "rule-6", .On)) == "Google Search, switch, Title matches - Google Search. Only in sessions you start, checked"
+    assert r.s.rulebook.allow.error == ""
+}
+
+test "rules card: a rule the garden no longer has says so when it is turned off" {
+    let (r, d) = desk("")
+    d.see(mut r, ctl_at(.Allow, "rule-2", .On))
+    // Gone behind the card's back.
+    let kept: Vec<rules.Rule> = []
+    for x in r.world.rulebook { if x.id != "rule-2" { kept.push(x.clone()) } }
+    r.world.rulebook = kept
+    d.press(mut r, ctl_at(.Allow, "rule-2", .On))
+    assert r.s.rulebook.allow.error == "That rule is not in the garden."
+    assert d.said(problem(list_at(.Allow).child("error"))).contains("That rule is not in the garden.")
+    // The list was read again, so the row is gone.
+    assert allow_ids(r) == ["rule-1", "rule-3", "rule-4", "rule-5", "rule-6"]
+    assert !d.has(row_at(.Allow, "rule-2"))
+    // The next thing done clears what was said.
+    d.press(mut r, ctl_at(.Allow, "rule-1", .On))
+    assert r.s.rulebook.allow.error == ""
+    assert !d.has(list_at(.Allow).child("error"))
+}
+
+test "rules card: Alt with Up or Down moves a rule, and the keyboard stays on it" {
+    let (r, d) = desk("")
+    d.see(mut r, ctl_at(.Allow, "rule-2", .Edit))
+    d.focus(mut r, ctl_at(.Allow, "rule-1", .Edit))
+    d.alt(mut r, .Down)
+    assert allow_ids(r) == ["rule-2", "rule-1", "rule-3", "rule-4", "rule-5", "rule-6"]
+    assert d.w.focused() == ctl_at(.Allow, "rule-1", .Edit)
+    assert r.s.rulebook.allow.said == "Google Docs moved to 2 of 6."
+    assert d.said(said_of(.Allow)).contains("Google Docs moved to 2 of 6.")
+    // The blocklist keeps its own order.
+    assert block_ids(r)[0] == "rule-7"
+    d.alt(mut r, .Up)
+    assert allow_ids(r) == ["rule-1", "rule-2", "rule-3", "rule-4", "rule-5", "rule-6"]
+    assert r.s.rulebook.allow.said == "Google Docs moved to 1 of 6."
+    // At the top there is nowhere to go.
+    d.alt(mut r, .Up)
+    assert allow_ids(r)[0] == "rule-1"
+    assert r.s.rulebook.allow.said == "Google Docs moved to 1 of 6."
+    // The box and the delete button move it too.
+    d.focus(mut r, ctl_at(.Allow, "rule-1", .On))
+    d.alt(mut r, .Down)
+    assert allow_ids(r)[1] == "rule-1"
+    assert d.w.focused() == ctl_at(.Allow, "rule-1", .On)
+    d.focus(mut r, ctl_at(.Allow, "rule-1", .Del))
+    d.alt(mut r, .Down)
+    assert allow_ids(r)[2] == "rule-1"
+    assert d.w.focused() == ctl_at(.Allow, "rule-1", .Del)
+    // Plain arrows move nothing.
+    d.key(mut r, .Down)
+    assert allow_ids(r)[2] == "rule-1"
+}
+
+test "rules card: deleting a rule sends the keyboard to the next one, and the last to Add" {
+    let (r, d) = desk("")
+    d.see(mut r, ctl_at(.Allow, "rule-2", .Del))
+    d.press(mut r, ctl_at(.Allow, "rule-2", .Del))
+    assert allow_ids(r) == ["rule-1", "rule-3", "rule-4", "rule-5", "rule-6"]
+    assert r.s.rulebook.allow.said == "RevisionDojo deleted. You can restore it from Settings."
+    assert d.said(said_of(.Allow)).contains("RevisionDojo deleted.")
+    assert d.w.focused() == ctl_at(.Allow, "rule-3", .On)
+    assert r.world.trash.rules.len() == 1
+    // The last one of the list goes back to the one before.
+    d.see(mut r, ctl_at(.Allow, "rule-6", .Del))
+    d.focus(mut r, ctl_at(.Allow, "rule-6", .Del))
+    d.key(mut r, .Enter)
+    assert d.w.focused() == ctl_at(.Allow, "rule-5", .On)
+    // With none left the keyboard is on Add, and the list says it is empty.
+    for id in ["rule-1", "rule-3", "rule-4", "rule-5"] {
+        d.see(mut r, ctl_at(.Allow, id, .Del))
+        d.press(mut r, ctl_at(.Allow, id, .Del))
+    }
+    assert allow_ids(r).len() == 0
+    assert d.w.focused() == add_at(.Allow)
+    assert d.said(list_at(.Allow).child("empty")).contains("No allowlist rules.")
+    assert block_ids(r).len() == 7
+}
+
+test "rules card: adding a rule, from the keyboard" {
+    let (r, d) = desk("")
+    d.see(mut r, add_at(.Allow))
+    assert d.said(add_at(.Allow)) == "Add to allowlist, button"
+    d.focus(mut r, add_at(.Allow))
+    d.key(mut r, .Enter)
+    assert r.s.rulebook.allow.adding
+    assert !d.has(add_at(.Allow))
+    assert d.w.focused() == form_name(.Allow, .None)
+    assert d.sees(form_name(.Allow, .None))
+    assert d.said(form_name(.Allow, .None)) == "Name, text field"
+    assert d.said(form_match(.Allow, .None)) == "Matches, button, Window title"
+    assert d.said(form_words(.Allow, .None)) == "Words, text field"
+    assert d.said(form_at(.Allow, .None).child("flag").child("action")) == "Only in sessions you start, switch"
+    d.type(mut r, "Khan Academy")
+    d.key(mut r, .Tab)
+    assert d.w.focused() == form_match(.Allow, .None)
+    d.key(mut r, .Tab)
+    assert d.w.focused() == form_words(.Allow, .None)
+    // Bars alone are no words.
+    d.type(mut r, " | ")
+    d.key(mut r, .Enter)
+    assert r.s.rulebook.allow.adding
+    assert d.said(problem(form_at(.Allow, .None).child("error"))).contains(app.rulebook_form.NO_WORD)
+    assert allow_ids(r).len() == 6
+    d.wipe(mut r, 3)
+    d.type(mut r, "- Khan Academy|khanacademy")
+    assert !d.has(form_at(.Allow, .None).child("error"))
+    d.key(mut r, .Tab)
+    d.key(mut r, .Space)
+    d.key(mut r, .Tab)
+    assert d.w.focused() == form_save(.Allow, .None)
+    d.key(mut r, .Enter)
+    assert !r.s.rulebook.allow.adding
+    assert allow_ids(r).len() == 7
+    let id = allow_ids(r)[6].clone()
+    let made = the_rule(r, id)
+    assert made.label == "Khan Academy" && made.pattern == "- Khan Academy|khanacademy" && made.kind == .Allow && made.match_on == .Title
+    assert made.flag == .Some(.Manual)
+    assert r.s.rulebook.allow.said == "Khan Academy added."
+    assert d.w.focused() == ctl_at(.Allow, id, .On)
+    assert d.sees(ctl_at(.Allow, id, .On))
+    assert d.has(add_at(.Allow))
+}
+
+test "rules card: a form that opens in sight moves nothing, and what it says is wrong comes whole into sight" {
+    let (r, d) = desk("")
+    let add = add_at(.Block)
+    d.see(mut r, add)
+    // Enough room under the button for the form's first field, and no more.
+    d.wheel(mut r, 80.0)
+    let was = d.w.scroll_of(body())
+    d.press(mut r, add)
+    assert d.w.focused() == form_name(.Block, .None) && d.sees(form_name(.Block, .None))
+    assert d.w.scroll_of(body()) == was
+    d.type(mut r, "abc")
+    d.key(mut r, .Tab)
+    d.key(mut r, .Tab)
+    d.type(mut r, "|")
+    d.key(mut r, .Enter)
+    let box = form_at(.Block, .None).child("error")
+    assert d.said(problem(box)).contains(app.rulebook_form.NO_WORD)
+    assert d.sees(box)
+    // And the foot of its form with it.
+    let (.Some(at), .Some(b)) = (d.w.rect_of(box), d.w.rect_of(body())) else { assert false; return }
+    assert at.y + at.h + 11.5 <= b.y + b.h
+}
+
+test "rules card: Escape and Cancel put an unfinished rule away, and the keyboard back" {
+    let (r, d) = desk("")
+    d.see(mut r, add_at(.Block))
+    d.press(mut r, add_at(.Block))
+    assert d.w.focused() == form_name(.Block, .None)
+    assert d.said(form_at(.Block, .None).child("flag").child("action")) == "Study when the title matches a subject, switch"
+    d.type(mut r, "Twitch")
+    d.key(mut r, .Escape)
+    // The form went, the card stayed.
+    assert r.s.panel is .Rules
+    assert !r.s.rulebook.block.adding
+    assert d.w.focused() == add_at(.Block)
+    assert block_ids(r).len() == 7
+    d.key(mut r, .Enter)
+    // Nothing of the last try is left.
+    assert d.said(form_name(.Block, .None)) == "Name, text field"
+    d.see(mut r, form_cancel(.Block, .None))
+    d.press(mut r, form_cancel(.Block, .None))
+    assert !r.s.rulebook.block.adding
+    assert d.w.focused() == add_at(.Block)
+    // Escape on a button of the form cancels it too.
+    d.key(mut r, .Enter)
+    d.focus(mut r, form_save(.Block, .None))
+    d.key(mut r, .Escape)
+    assert r.s.panel is .Rules
+    assert !r.s.rulebook.block.adding
+}
+
+test "rules card: editing a rule in place" {
+    let (r, d) = desk("")
+    d.see(mut r, ctl_at(.Block, "rule-7", .Edit))
+    d.press(mut r, ctl_at(.Block, "rule-7", .Edit))
+    let here: Option<str> = .Some("rule-7")
+    assert r.s.rulebook.block.editing == here
+    assert d.w.focused() == form_name(.Block, here)
+    assert d.said(form_name(.Block, here)) == "Name, text field, YouTube"
+    assert d.said(form_words(.Block, here)) == "Words, text field, - YouTube"
+    assert d.said(form_at(.Block, here).child("flag").child("action")) == "Study when the title matches a subject, switch, checked"
+    // The row's own controls are gone while it is edited, and the other rows stay.
+    assert !d.has(ctl_at(.Block, "rule-7", .Edit))
+    assert d.has(row_at(.Block, "rule-8"))
+    d.wipe(mut r, 7)
+    d.type(mut r, "Videos")
+    d.key(mut r, .Enter)
+    assert r.s.rulebook.block.editing is .None
+    assert the_rule(r, "rule-7").label == "Videos"
+    assert the_rule(r, "rule-7").pattern == "- YouTube"
+    assert the_rule(r, "rule-7").flag == .Some(.Mapped)
+    assert d.w.focused() == ctl_at(.Block, "rule-7", .Edit)
+    assert d.said(ctl_at(.Block, "rule-7", .Edit)) == "Edit Videos, button"
+    // Unticking the flag clears it.
+    d.key(mut r, .Enter)
+    d.go(mut r, form_at(.Block, here).child("flag").child("action"))
+    d.go(mut r, form_save(.Block, here))
+    assert the_rule(r, "rule-7").flag is .None
+    // Escape leaves it as it was, with the keyboard on Edit.
+    d.focus(mut r, ctl_at(.Block, "rule-7", .Edit))
+    d.key(mut r, .Space)
+    d.type(mut r, " and more")
+    d.key(mut r, .Escape)
+    assert r.s.panel is .Rules
+    assert r.s.rulebook.block.editing is .None
+    assert the_rule(r, "rule-7").label == "Videos"
+    assert d.w.focused() == ctl_at(.Block, "rule-7", .Edit)
+    // Opening another row's form, or Add, closes this one.
+    d.key(mut r, .Enter)
+    d.see(mut r, ctl_at(.Block, "rule-8", .Edit))
+    d.press(mut r, ctl_at(.Block, "rule-8", .Edit))
+    assert r.s.rulebook.block.editing == .Some("rule-8")
+    assert d.has(ctl_at(.Block, "rule-7", .Edit))
+}
+
+test "rules card: what the store refuses stays in the form, and a second save goes through" {
+    let (r, d) = desk("")
+    d.see(mut r, add_at(.Allow))
+    d.press(mut r, add_at(.Allow))
+    d.type(mut r, "Notion")
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut r.s, .Rules(.List(.Allow, .Form(.Save))), mut cmds)
+    let asked = r.s.take_asks()
+    assert asked.len() == 1 && (asked[0].ask is .CreateRule { .. })
+    d.turn(mut r)
+    // On its way: a second press asks nothing.
+    assert d.said(form_save(.Allow, .None)) == "Save, button, dimmed"
+    app.on(mut r.s, .Rules(.List(.Allow, .Form(.Save))), mut cmds)
+    assert r.s.take_asks().len() == 0
+    app.on(mut r.s, .Answered { who: .Rules, tag: "save:allow", answer: .Bad("A rule needs at least one word.") }, mut cmds)
+    d.turn(mut r)
+    assert r.s.rulebook.allow.adding
+    assert d.said(problem(form_at(.Allow, .None).child("error"))).contains("A rule needs at least one word.")
+    assert d.said(form_name(.Allow, .None)) == "Name, text field, Notion"
+    assert d.said(form_save(.Allow, .None)) == "Save, button"
+    d.go(mut r, form_save(.Allow, .None))
+    assert !r.s.rulebook.allow.adding
+    assert allow_ids(r).len() == 7
+}
+
+/// Just above the foot of a rule's row: past its middle.
+fn foot_of(d: Desk, kind: rules.RuleKind, id: str) -> f32 {
+    let .Some(at) = d.w.rect_of(row_at(kind, id)) else { assert false; return 0.0 }
+    at.y + at.h - 3.0
+}
+
+/// Just under the head of a rule's row: before its middle.
+fn head_of(d: Desk, kind: rules.RuleKind, id: str) -> f32 {
+    let .Some(at) = d.w.rect_of(row_at(kind, id)) else { assert false; return 0.0 }
+    at.y + 3.0
+}
+
+fn grip_of(d: Desk, kind: rules.RuleKind, id: str) -> (f32, f32) {
+    let .Some(at) = d.w.rect_of(ctl_at(kind, id, .On)) else { assert false; return (0.0, 0.0) }
+    (at.x + GRIP_W / 2.0, at.y + at.h / 2.0)
+}
+
+test "rules card: a rule is dragged by its grip to another place" {
+    let (r, d) = desk("")
+    d.see(mut r, ctl_at(.Allow, "rule-4", .On))
+    let (x, y1) = grip_of(d, .Allow, "rule-1")
+    let y3 = foot_of(d, .Allow, "rule-3")
+    // A press on the grip alone neither moves nor ticks.
+    d.click(mut r, x, y1)
+    assert the_rule(r, "rule-1").enabled
+    assert allow_ids(r)[0] == "rule-1"
+    assert r.s.rulebook.allow.drag is .None
+    // Down on the grip, past the third rule, and up.
+    d.down(mut r, x, y1)
+    assert r.s.rulebook.allow.drag is .Some(_)
+    d.slide(mut r, x, y1 + 2.0)
+    if r.s.rulebook.allow.drag is .Some(g) { assert !g.active }
+    d.slide(mut r, x, y3)
+    if r.s.rulebook.allow.drag is .Some(g) { assert g.active && g.index == 2 } else { assert false }
+    // The place it would land at is marked.
+    assert d.has(row_at(.Allow, "rule-4").child("mark"))
+    assert !d.has(row_at(.Allow, "rule-3").child("mark"))
+    d.up(mut r, x, y3)
+    assert r.s.rulebook.allow.drag is .None
+    assert allow_ids(r) == ["rule-2", "rule-3", "rule-1", "rule-4", "rule-5", "rule-6"]
+    assert the_rule(r, "rule-1").enabled
+    assert !d.has(row_at(.Allow, "rule-4").child("mark"))
+    assert block_ids(r)[0] == "rule-7"
+    // Escape lets go of a rule that is held, and the card stays.
+    let (x2, ya) = grip_of(d, .Allow, "rule-2")
+    let yb = foot_of(d, .Allow, "rule-1")
+    d.down(mut r, x2, ya)
+    d.slide(mut r, x2, yb)
+    d.key(mut r, .Escape)
+    assert r.s.rulebook.allow.drag is .None
+    assert r.s.panel is .Rules
+    d.up(mut r, x2, yb)
+    assert allow_ids(r) == ["rule-2", "rule-3", "rule-1", "rule-4", "rule-5", "rule-6"]
+    // Back up to the top.
+    let (x3, yc) = grip_of(d, .Allow, "rule-1")
+    let yd = head_of(d, .Allow, "rule-2")
+    d.down(mut r, x3, yc)
+    d.slide(mut r, x3, yd)
+    d.up(mut r, x3, yd)
+    assert allow_ids(r)[0] == "rule-1"
+}
+
+fn form_pop(kind: rules.RuleKind) -> ui.Id { over().child(if kind == .Allow { "allow" } else { "block" }).child("form").child("pop") }
+fn form_pop_row(kind: rules.RuleKind, i: u64) -> ui.Id { form_pop(kind).child("frame").child("panel").child("list").child("in").index(i) }
+
+fn form_note(kind: rules.RuleKind, key: str) -> ui.Id { form_at(kind, .None).child(key) }
+
+test "rules card: a rule on an app picks its words from this computer's apps" {
+    let (r, d) = desk("")
+    let none: Option<str> = .None
+    d.see(mut r, add_at(.Block))
+    d.press(mut r, add_at(.Block))
+    assert d.said(form_note(.Block, "hint")).contains(app.rulebook_form.HINT_TITLE)
+    d.key(mut r, .Tab)
+    assert d.w.focused() == form_match(.Block, none)
+    // What it matches on is a menu under its button.
+    d.key(mut r, .Enter)
+    assert r.s.rulebook.menu.open
+    d.key(mut r, .Down)
+    d.key(mut r, .Enter)
+    assert !r.s.rulebook.menu.open
+    assert d.w.focused() == form_match(.Block, none)
+    assert d.said(form_match(.Block, none)) == "Matches, button, App name"
+    assert d.said(form_note(.Block, "hint")).contains(app.rulebook_form.HINT_APP)
+    assert d.said(form_app_words(.Block, none)) == "Words, text field"
+    d.key(mut r, .Tab)
+    assert d.w.focused() == form_app_words(.Block, none)
+    assert !d.has(form_pop(.Block))
+    // Typing narrows the list, and a pick puts the app's key in and names an unnamed rule after it.
+    d.type(mut r, "dis")
+    assert d.has(form_pop(.Block))
+    d.key(mut r, .Down)
+    d.key(mut r, .Enter)
+    if r.s.rulebook.block.form is .Some(f) { assert f.pattern == "discord" && f.label == "Discord" } else { assert false }
+    assert !d.has(form_pop(.Block))
+    assert d.w.focused() == form_app_words(.Block, none)
+    assert d.said(form_name(.Block, none)) == "Name, text field, Discord"
+    // A second one after a bar, typed with a slip. A name that was the last pick's follows the new one.
+    d.type(mut r, "|staem")
+    d.key(mut r, .Down)
+    d.key(mut r, .Enter)
+    if r.s.rulebook.block.form is .Some(f) { assert f.pattern == "discord|steam" && f.label == "Steam" } else { assert false }
+    // A name the user typed stays.
+    d.focus(mut r, form_name(.Block, none))
+    d.wipe(mut r, 5)
+    d.type(mut r, "Chat and games")
+    d.focus(mut r, form_app_words(.Block, none))
+    d.key(mut r, .End)
+    // A word no app here matches holds the first save back.
+    d.type(mut r, "|zzz")
+    assert d.said(form_pop(.Block).child("frame").child("panel").child("note").child("words")).contains(app.rulebook_form.NO_APP)
+    d.key(mut r, .Enter)
+    assert r.s.rulebook.block.adding
+    assert block_ids(r).len() == 7
+    assert d.said(problem(form_note(.Block, "unknown").child("words"))).contains("No app here matches \"zzz\". Save again to keep it as it is.")
+    assert !d.has(form_note(.Block, "unknown").child("meant"))
+    // Saved again as it stands, it is kept.
+    d.key(mut r, .Enter)
+    assert !r.s.rulebook.block.adding
+    assert block_ids(r).len() == 8
+    let made = the_rule(r, block_ids(r)[7])
+    assert made.pattern == "discord|steam|zzz" && made.match_on == .App && made.label == "Chat and games" && made.kind == .Block
+    d.see(mut r, ctl_at(.Block, made.id, .On))
+    assert d.said(ctl_at(.Block, made.id, .On)) == "Chat and games, switch, App matches discord or steam or zzz, checked"
+}
+
+test "rules card: a word nearly an app's offers the app, and a word in another app's name says so" {
+    let (r, d) = desk("")
+    let none: Option<str> = .None
+    d.see(mut r, add_at(.Allow))
+    d.press(mut r, add_at(.Allow))
+    d.key(mut r, .Tab)
+    // Down on the closed choice changes it in place.
+    d.key(mut r, .Down)
+    assert d.said(form_match(.Allow, none)) == "Matches, button, App name"
+    d.key(mut r, .Tab)
+    d.type(mut r, "spotfy")
+    d.key(mut r, .Escape)
+    // Escape put the list away, not the form.
+    assert r.s.rulebook.allow.adding
+    assert !d.has(form_pop(.Allow))
+    d.key(mut r, .Enter)
+    assert r.s.rulebook.allow.adding
+    let meant = form_note(.Allow, "unknown").child("meant").child("action")
+    assert d.said(meant) == "Did you mean Spotify?, button"
+    d.go(mut r, meant)
+    if r.s.rulebook.allow.form is .Some(f) { assert f.pattern == "spotify" && f.label == "" } else { assert false }
+    assert !d.has(form_note(.Allow, "unknown"))
+    assert d.w.focused() == form_app_words(.Allow, none)
+    assert !d.has(form_note(.Allow, "also"))
+    // A computer with an app whose key is part of another's.
+    let apps = app.sample.some_apps()
+    apps.push(rules.App { name: "Dia", key: "dia" })
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut r.s, .Answered { who: .Rules, tag: "apps", answer: .Good(.Apps(move apps)) }, mut cmds)
+    d.turn(mut r)
+    // What is typed puts the keys on the first app found, so Enter takes it.
+    d.type(mut r, "|dia")
+    d.key(mut r, .Enter)
+    if r.s.rulebook.allow.form is .Some(f) { assert f.pattern == "spotify|dia" } else { assert false }
+    // Alt with an arrow opens the list here, as a plain arrow does.
+    d.alt(mut r, .Down)
+    assert d.has(form_pop(.Allow))
+    d.key(mut r, .Escape)
+    assert !d.has(form_pop(.Allow))
+    assert d.said(form_note(.Allow, "also")).contains("Also matches Obsidian.")
+    // Back on titles the words are a plain field again, with what was typed.
+    d.focus(mut r, form_match(.Allow, none))
+    d.key(mut r, .Up)
+    assert d.said(form_match(.Allow, none)) == "Matches, button, Window title"
+    assert d.said(form_words(.Allow, none)) == "Words, text field, spotify|dia"
+    assert !d.has(form_note(.Allow, "also"))
+    // A second Escape, with no list up, puts the form away.
+    d.key(mut r, .Escape)
+    assert !r.s.rulebook.allow.adding
+    assert r.s.panel is .Rules
+}
+
+test "rules card: Escape on any control of a form puts the form away, and elsewhere closes the card" {
+    let none: Option<str> = .None
+    for kind in [rules.RuleKind.Allow, rules.RuleKind.Block] {
+        for which in 0..5 {
+            let (r, d) = desk("")
+            d.see(mut r, add_at(kind))
+            d.press(mut r, add_at(kind))
+            let id = if which == 0 { form_save(kind, none) } else if which == 1 { form_match(kind, none) } else if which == 2 { form_cancel(kind, none) } else if which == 3 { form_at(kind, none).child("flag").child("action") } else { form_words(kind, none) }
+            d.focus(mut r, id)
+            d.key(mut r, .Escape)
+            assert r.s.panel is .Rules
+            assert !(if kind == .Allow { r.s.rulebook.allow.adding } else { r.s.rulebook.block.adding })
+            assert d.w.focused() == add_at(kind)
+        }
+    }
+    // With the keyboard outside the form, Escape is the card's.
+    let (r, d) = desk("")
+    d.see(mut r, add_at(.Allow))
+    d.press(mut r, add_at(.Allow))
+    d.focus(mut r, ctl_at(.Allow, "rule-6", .Edit))
+    d.key(mut r, .Escape)
+    assert !(r.s.panel is .Rules)
+}
+
+fn titles_note() -> ui.Id { titles_row().child("text").child("note") }
+fn titles_hint() -> ui.Id { titles_row().child("hint") }
+
+test "rules card: Add stands 4 under the last rule, and the form in its place 6 under it, 12 inside its line, its hint 6 under the words" {
+    let (r, d) = desk("")
+    d.see(mut r, add_at(.Allow))
+    let .Some(rows) = d.w.rect_of(list_at(.Allow).child("rows")) else { assert false; return }
+    let .Some(add) = d.w.rect_of(list_at(.Allow).child("add")) else { assert false; return }
+    assert (add.y - (rows.y + rows.h) - 4.0).abs() <= 0.05
+    d.focus(mut r, add_at(.Allow))
+    d.key(mut r, .Enter)
+    let form = form_at(.Allow, .None)
+    let .Some(rows2) = d.w.rect_of(list_at(.Allow).child("rows")) else { assert false; return }
+    let .Some(f) = d.w.rect_of(form) else { assert false; return }
+    assert (f.y - (rows2.y + rows2.h) - 6.0).abs() <= 0.05
+    let .Some(name) = d.w.rect_of(form.child("name")) else { assert false; return }
+    assert (name.x - f.x - 12.0).abs() <= 0.05 && (name.y - f.y - 12.0).abs() <= 0.05
+    let .Some(words) = d.w.rect_of(form.child("words")) else { assert false; return }
+    let .Some(hint) = d.w.rect_of(form.child("hint")) else { assert false; return }
+    assert (hint.y - (words.y + words.h) - 6.0).abs() <= 0.05
+    assert app.rulebook_form.PAD == 12.0 && app.rulebook_form.HINT_OVER == 6.0
+}
+
+test "rules card: the blocklist's mark is 5.4 wide, as the round letter the original marks it with" {
+    assert app.rulebook_parts.MARK_D == 5.4
+}
+
+test "rules card: the first heading has 2 over it, and the lists 4 under their rows" {
+    assert FIRST_AIR == 2.0 && LIST_UNDER == 4.0 && NEW_OVER == 6.0
+}

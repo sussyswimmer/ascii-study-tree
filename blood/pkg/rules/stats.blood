@@ -1,0 +1,1399 @@
+/// The Stats screen's counting: ranges, filters, and every view's numbers from the rows the store gives (`rules.StatsData`), with the CSV of each chart. No
+/// effects and no clock: local time comes in as a `base.zone.Zone`.
+///
+/// Every view is `view(data, query, range, zone)` with the range `resolve_range` gives. `records` takes no range, because records look at all time, and
+/// `garden_stats` reads the garden. Each result has `empty`: nothing in its range, so the screen says so and draws no axes. Amounts that end in `_s` are seconds.
+///
+/// Rules decided here:
+/// - All starts at the first day with counted time, or on the day an earlier counted session started, if that is before it (a first session that began at
+///   23:55 is credited after midnight, and All must still hold it). Term and Custom never reach before 1970 or after today, so a year half typed asks for a
+///   few thousand days and not for a million. A custom range that starts after today is no range.
+/// - A subject or section that was deleted is named "(removed)". A `section_id` of `NO_SECTION` picks the subjects in no section.
+/// - The 7-day average belongs to a chart of days. A point that is a week is a mean of its days already, so its `average` is none. A week cut by the range is
+///   averaged over the days the range holds, and its goal over those days that have one.
+/// - A run that holds no time (one lone sample) is no run: it is counted in no bin.
+/// - Blocked attempts by day use the trend's days and weeks (a week's attempts added up). An attempt belongs to the day its session started on.
+/// - A minute that two presses of the same button both cover is counted once, so no more is reclaimed than was studied.
+/// - Lost time is laid on every stretch of a session outside its runs: between them, before the first and after the last (a session stopped while idle has its
+///   idle time there). A stretch that follows a run ended by sleep is left out. The engine leaves a run of no length where a sleep began with no run open, and
+///   where idle or distracted samples came after one, so what is left out is the sleep alone.
+/// - The streaks go by the days the store gives: every past day since the first counted one is among them with its own goal, so the goals passed to the walk are
+///   never used.
+/// - Sessions with no idle and no distracted time are left out of Distraction: the rows do not say whether the clock or the samples drove a session, and the
+///   clock's have none.
+/// - Ties: subjects in tree order; rules by name; hours the earliest; records the earliest.
+namespace rules.stats
+
+/// Monday first, as the grids are.
+pub const WEEKDAYS: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// "14:00 to 15:00".
+pub fn hour_text(hour: i64) -> str { "${two(hour)}:00 to ${two(hour + 1)}:00" }
+
+// ---- ranges and filters ----
+
+/// The ranges the screen offers, in its order.
+@derive(Copy, Eq, Show)
+pub enum RangeKind { Today, Week, Month, Term, All, Custom }
+
+/// A range's id, as the screen's buttons have it.
+pub fn RangeKind.word(r: rules.stats.RangeKind) -> str {
+    match r { .Today => "today", .Week => "7d", .Month => "30d", .Term => "term", .All => "all", .Custom => "custom" }
+}
+pub fn parse_range_kind(text: str) -> Option<RangeKind> {
+    match text {
+        "today" => .Some(.Today),
+        "7d" => .Some(.Week),
+        "30d" => .Some(.Month),
+        "term" => .Some(.Term),
+        "all" => .Some(.All),
+        "custom" => .Some(.Custom),
+        _ => .None,
+    }
+}
+
+/// What the screen asks for. The filters join with "and".
+@derive(Eq, Show)
+pub struct Query {
+    range: RangeKind
+    /// Custom only.
+    from: Option<str> = .None
+    /// Custom only.
+    to: Option<str> = .None
+    /// None: every section. `NO_SECTION`: the subjects in none.
+    section_id: Option<str> = .None
+    subject_id: Option<str> = .None
+    source: Option<rules.Source> = .None
+}
+
+/// Whole local days, both ends included.
+@derive(Eq, Show)
+pub struct Range { from: str, to: str }
+
+pub const NO_SECTION: str = ""
+/// What stands for the name of a subject that no row has.
+pub const UNKNOWN: str = "(removed)"
+priv const NO_COLOR: str = "#808080"
+priv const EARLIEST: str = "1970-01-01"
+
+// Dates are written so that text order is date order.
+priv fn before(a: str, b: str) -> bool { std.text.cmp(a, b) == .Less }
+priv fn later(a: str, b: str) -> str { if before(b, a) { a.clone() } else { b.clone() } }
+priv fn earlier(a: str, b: str) -> str { if before(a, b) { a.clone() } else { b.clone() } }
+
+/// The first day with counted time, or none when there is none.
+pub fn first_counted_day(data: rules.StatsData) -> Option<str> {
+    let first: str = ""
+    for d in data.daily {
+        if d.focused_s > 0 && (first == "" || before(d.date, first)) { first = d.date.clone() }
+    }
+    for s in data.sessions {
+        for d in s.days {
+            if d.focused_s > 0 && (first == "" || before(d.date, first)) { first = d.date.clone() }
+        }
+    }
+    if first == "" { .None } else { .Some(first) }
+}
+
+/// The days a query asks for, or none when it cannot say yet: no term date set, or a custom range that is incomplete, reversed or all in the future.
+pub fn resolve_range(data: rules.StatsData, query: Query, term: str, zone: base.zone.Zone) -> Option<Range> {
+    let today: str = data.today
+    match query.range {
+        .Today => .Some(Range { from: today.clone(), to: today.clone() }),
+        .Week => .Some(Range { from: base.zone.add_days(today, -6), to: today.clone() }),
+        .Month => .Some(Range { from: base.zone.add_days(today, -29), to: today.clone() }),
+        .Term => if base.zone.is_date(term) && !before(today, term) {
+            .Some(Range { from: later(term, EARLIEST), to: today.clone() })
+        } else {
+            .None
+        },
+        .All => {
+            let from = earlier(first_counted_day(data) ?? today.clone(), today)
+            // Sessions are in order of their start, so the first is the earliest.
+            if data.sessions.len() > 0 { from = earlier(from, zone.day(data.sessions[0].started_at)) }
+            .Some(Range { from, to: today.clone() })
+        }
+        .Custom => {
+            let from: str = query.from.clone() ?? ""
+            let to: str = query.to.clone() ?? ""
+            if !base.zone.is_date(from) || !base.zone.is_date(to) || before(to, from) || before(today, from) || before(to, EARLIEST) { return .None }
+            .Some(Range { from: later(from, EARLIEST), to: earlier(to, today) })
+        }
+    }
+}
+
+/// Whether a section, subject or source is picked: the goal line hides then.
+pub fn is_filtered(query: Query) -> bool { !(query.section_id is .None && query.subject_id is .None && query.source is .None) }
+
+priv fn section_key(subject: rules.StatsSubject) -> str { subject.section_id.clone() ?? "" }
+
+/// The query with another section picked (none: every section). A subject outside it is cleared.
+pub fn pick_section(data: rules.StatsData, query: Query, section_id: Option<str>) -> Query {
+    let subject_id = query.subject_id.clone()
+    if section_id is .Some(section) && query.subject_id is .Some(subject) {
+        let there: str = ""
+        for s in data.subjects {
+            if s.id == subject { there = section_key(s) }
+        }
+        if subject != "" && there != section { subject_id = .None }
+    }
+    Query { range: query.range, from: query.from.clone(), to: query.to.clone(), section_id: section_id.clone(), subject_id, source: query.source }
+}
+
+priv fn named(name: str, deleted: bool) -> str { if deleted { "$name (removed)" } else { name.clone() } }
+
+/// A subject's name as the stats give it: "(removed)" after a deleted one's.
+pub fn subject_label(data: rules.StatsData, id: str) -> str {
+    for s in data.subjects {
+        if s.id == id { return named(s.name, s.deleted) }
+    }
+    UNKNOWN
+}
+
+@derive(Eq, Show)
+pub struct SectionChoice { id: str, label: str }
+@derive(Eq, Show)
+pub struct SubjectChoice { id: str, label: str, color: str }
+@derive(Eq, Show)
+pub struct Choices { sections: Vec<SectionChoice>, subjects: Vec<SubjectChoice> }
+
+/// What the filters can offer: sections and, within the section picked, subjects, both in tree order, deleted ones last and only when they have time.
+pub fn filter_choices(data: rules.StatsData, query: Query) -> Choices {
+    let studied: Set<str> = Set.new()
+    for s in data.sessions {
+        if !studied.contains(s.subject_id) { studied.insert(s.subject_id.clone()) }
+    }
+    let offered: Vec<u64> = []
+    for i in ordered_subjects(data) {
+        if !data.subjects[i].deleted || studied.contains(data.subjects[i].id) { offered.push(i) }
+    }
+    let used: Set<str> = Set.new()
+    let loose = false
+    for i in offered {
+        match data.subjects[i].section_id { .Some(id) => { used.insert(id.clone()) }, .None => { loose = true } }
+    }
+    let sections: Vec<SectionChoice> = []
+    for deleted in [false, true] {
+        for i in section_order(data, deleted) {
+            let c = data.sections[i]
+            if c.deleted == deleted && (!deleted || used.contains(c.id)) { sections.push(SectionChoice { id: c.id.clone(), label: named(c.name, c.deleted) }) }
+        }
+    }
+    if sections.len() > 0 && loose { sections.push(SectionChoice { id: NO_SECTION, label: "No section" }) }
+    let subjects: Vec<SubjectChoice> = []
+    for i in offered {
+        let s = data.subjects[i]
+        let fits = match query.section_id { .Some(section) => section_key(s) == section, .None => true }
+        if fits { subjects.push(SubjectChoice { id: s.id.clone(), label: named(s.name, s.deleted), color: s.color.clone() }) }
+    }
+    Choices { sections, subjects }
+}
+
+// The sections' places in their order, the live ones alone or the deleted ones among them.
+priv fn section_order(data: rules.StatsData, with_deleted: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..data.sections.len() {
+        if with_deleted || !data.sections[i].deleted { out.push(i) }
+    }
+    out.sort_by({ a, b => Ord.cmp(data.sections[a].sort, data.sections[b].sort).then(std.text.cmp(data.sections[a].id, data.sections[b].id)) })
+    out
+}
+
+@derive(Copy)
+priv struct Spot { at: u64, group: u64, sort: i64 }
+
+// Subjects as places in the rows, in the tree's order: each section in turn, then those in no section. Deleted ones come after the rest.
+priv fn ordered_subjects(data: rules.StatsData) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for deleted in [false, true] {
+        let group_of: Map<str, u64> = Map.new()
+        let order = section_order(data, deleted)
+        for g in 0..order.len() { group_of.insert(data.sections[order[g]].id.clone(), g) }
+        let spots: Vec<Spot> = []
+        for i in 0..data.subjects.len() {
+            let s = data.subjects[i]
+            if s.deleted != deleted { continue }
+            let group = match s.section_id { .Some(id) => group_of.lookup_str(id) ?? order.len(), .None => order.len() }
+            spots.push(Spot { at: i, group, sort: s.sort })
+        }
+        spots.sort_by({ a, b => Ord.cmp(a.group, b.group).then(Ord.cmp(a.sort, b.sort)).then(std.text.cmp(data.subjects[a.at].id, data.subjects[b.at].id)) })
+        for s in spots { out.push(s.at) }
+    }
+    out
+}
+
+// The places of the counted sessions of the section, subject and source picked, of any day.
+priv fn chosen(data: rules.StatsData, query: Query) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let wanted: Set<str> = Set.new()
+    if query.section_id is .Some(section) {
+        for s in data.subjects {
+            if section_key(s) == section { wanted.insert(s.id.clone()) }
+        }
+    }
+    for i in 0..data.sessions.len() {
+        let s = data.sessions[i]
+        if query.section_id is .Some(_) {
+            if !wanted.contains(s.subject_id) { continue }
+        }
+        if query.subject_id is .Some(id) {
+            if s.subject_id != id { continue }
+        }
+        if query.source is .Some(source) {
+            if s.source != source { continue }
+        }
+        out.push(i)
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Started { at: u64, day: i64 }
+
+// The chosen sessions that started in the range, each with its day's number.
+priv fn started_in(data: rules.StatsData, query: Query, range: Range, zone: base.zone.Zone) -> Vec<Started> {
+    let from = base.zone.day_number(range.from)
+    let to = base.zone.day_number(range.to)
+    let out: Vec<Started> = []
+    for i in chosen(data, query) {
+        let day = zone.day_number(data.sessions[i].started_at)
+        if day >= from && day <= to { out.push(Started { at: i, day }) }
+    }
+    out
+}
+
+// Focused seconds on each day, by its number, from what each session put on it.
+priv fn focus_by_day(data: rules.StatsData, sessions: [u64]) -> Map<i64, i64> {
+    let out: Map<i64, i64> = Map.new()
+    for i in sessions {
+        for d in data.sessions[i].days {
+            let n = base.zone.day_number(d.date)
+            out.insert(n, (out.get_cloned(n) ?? 0) + d.focused_s)
+        }
+    }
+    out
+}
+
+priv fn within(day: str, range: Range) -> bool { !before(day, range.from) && !before(range.to, day) }
+
+// The daily rows as the streak's walk reads them.
+priv fn streak_days(data: rules.StatsData) -> Vec<rules.streak.Day> {
+    let out: Vec<rules.streak.Day> = []
+    for d in data.daily {
+        out.push(rules.streak.Day { date: d.date.clone(), focused_s: d.focused_s, goal_s: d.goal_s, streak_day: d.streak_day, freeze_used: d.freeze_used })
+    }
+    out
+}
+
+// ---- overview ----
+
+/// Today against its goal.
+@derive(Copy, Eq, Show)
+pub struct TodayStats { focused_s: i64, goal_s: i64, streak_day: bool }
+@derive(Copy, Eq, Show)
+pub struct StreakStats { current: i64, best: i64 }
+
+@derive(Eq, Show)
+pub struct Overview {
+    empty: bool
+    /// Focused time on the range's days.
+    total_s: i64
+    /// Sessions that started in the range.
+    sessions: i64
+    /// Their mean focused time. None: no sessions.
+    average_s: Option<f64>
+    /// Their focused time over focused, idle and distracted time, 0 to 1. None: no sessions.
+    ratio: Option<f64>
+    /// Never filtered.
+    today: TodayStats
+    /// Never filtered.
+    streak: StreakStats
+}
+
+pub fn overview(data: rules.StatsData, query: Query, range: Range, zone: base.zone.Zone) -> Overview {
+    let total_s: i64 = 0
+    for i in chosen(data, query) {
+        for d in data.sessions[i].days {
+            if within(d.date, range) { total_s = total_s + d.focused_s }
+        }
+    }
+    let started = started_in(data, query, range, zone)
+    let focused: i64 = 0
+    let lost: i64 = 0
+    for s in started {
+        let session = data.sessions[s.at]
+        focused = focused + session.focused_s
+        lost = lost + session.idle_s + session.distracted_s
+    }
+    let today = TodayStats { focused_s: 0, goal_s: 0, streak_day: false }
+    for d in data.daily {
+        if d.date == data.today { today = TodayStats { focused_s: d.focused_s, goal_s: d.goal_s, streak_day: d.streak_day } }
+    }
+    let walk = rules.streak.walk(streak_days(data), rules.streak.default_goals(), data.today)
+    Overview {
+        empty: total_s == 0 && started.len() == 0,
+        total_s,
+        sessions: started.len().to_i64(),
+        average_s: if started.len() > 0 { .Some(focused.to_f64() / started.len().to_f64()) } else { .None },
+        ratio: if focused + lost > 0 { .Some(focused.to_f64() / (focused + lost).to_f64()) } else { .None },
+        today,
+        streak: StreakStats { current: walk.streak.current, best: walk.streak.best },
+    }
+}
+
+// ---- time by subject ----
+
+@derive(Eq, Show)
+pub struct SubjectTime {
+    id: str
+    label: str
+    color: str
+    /// Its section's label, or "No section".
+    section: str
+    deleted: bool
+    focused_s: i64
+    /// Of the total, 0 to 1.
+    share: f64
+}
+
+@derive(Eq, Show)
+pub struct SectionTime {
+    /// `NO_SECTION` for the subjects in none.
+    id: str
+    label: str
+    focused_s: i64
+    /// Of the total, 0 to 1.
+    share: f64
+}
+
+@derive(Eq, Show)
+pub struct BySubject {
+    empty: bool
+    total_s: i64
+    /// Most time first; only those with time in the range. The first is the most studied.
+    subjects: Vec<SubjectTime>
+    /// Most time first.
+    sections: Vec<SectionTime>
+}
+
+pub fn by_subject(data: rules.StatsData, query: Query, range: Range) -> BySubject {
+    let place: Map<str, u64> = Map.new()
+    let ids: Vec<str> = []
+    let time: Vec<i64> = []
+    let total_s: i64 = 0
+    for i in chosen(data, query) {
+        let s = data.sessions[i]
+        for d in s.days {
+            if !within(d.date, range) { continue }
+            let at = match place.lookup_str(s.subject_id) {
+                .Some(at) => at,
+                .None => {
+                    place.insert(s.subject_id.clone(), ids.len())
+                    ids.push(s.subject_id.clone())
+                    time.push(0)
+                    ids.len() - 1
+                }
+            }
+            time[at] = time[at] + d.focused_s
+            total_s = total_s + d.focused_s
+        }
+    }
+    let subjects: Vec<SubjectTime> = []
+    let sections: Vec<SectionTime> = []
+    let whole = total_s.to_f64()
+    let known: Set<str> = Set.new()
+    for i in ordered_subjects(data) {
+        let s = data.subjects[i]
+        known.insert(s.id.clone())
+        let focused_s = match place.lookup_str(s.id) { .Some(at) => time[at], .None => 0 }
+        if focused_s <= 0 { continue }
+        let key: str = NO_SECTION
+        let section: str = "No section"
+        if s.section_id is .Some(id) {
+            for c in data.sections {
+                if c.id == id {
+                    key = id.clone()
+                    section = named(c.name, c.deleted)
+                }
+            }
+        }
+        add_section(mut sections, key, section, focused_s)
+        subjects.push(SubjectTime { id: s.id.clone(), label: named(s.name, s.deleted), color: s.color.clone(), section, deleted: s.deleted, focused_s, share: focused_s.to_f64() / whole })
+    }
+    for i in 0..ids.len() {
+        if known.contains(ids[i]) || time[i] <= 0 { continue }
+        add_section(mut sections, NO_SECTION, "No section", time[i])
+        subjects.push(SubjectTime { id: ids[i].clone(), label: UNKNOWN, color: NO_COLOR, section: "No section", deleted: true, focused_s: time[i], share: time[i].to_f64() / whole })
+    }
+    for c in mut sections { c.share = c.focused_s.to_f64() / whole }
+    // Sorting keeps ties in tree order.
+    subjects.sort_by({ a, b => Ord.cmp(b.focused_s, a.focused_s) })
+    sections.sort_by({ a, b => Ord.cmp(b.focused_s, a.focused_s) })
+    BySubject { empty: total_s == 0, total_s, subjects, sections }
+}
+
+priv fn add_section(mut sections: Vec<SectionTime>, id: str, label: str, focused_s: i64) {
+    for c in mut sections {
+        if c.id == id {
+            c.focused_s = c.focused_s + focused_s
+            return
+        }
+    }
+    sections.push(SectionTime { id: id.clone(), label: label.clone(), focused_s, share: 0.0 })
+}
+
+// ---- trend ----
+
+/// Longest range drawn a day at a time; past it, a point is a week.
+pub const DAILY_MAX_DAYS: i64 = 92
+
+/// A day or a week of a range.
+@derive(Eq, Show)
+pub struct Bucket {
+    from: str
+    to: str
+    /// "2026-12-21", or "2026-12-21 to 2026-12-27".
+    label: str
+}
+
+@derive(Eq, Show)
+pub struct Buckets { unit: rules.shell_stats.Unit, list: Vec<Bucket> }
+
+/// The range as points: its days up to 92 of them, else its weeks (Monday to Sunday), the first and last cut to the range.
+pub fn buckets(range: Range) -> Buckets {
+    let from = base.zone.day_number(range.from)
+    let to = base.zone.day_number(range.to)
+    let unit: rules.shell_stats.Unit = if to - from + 1 <= DAILY_MAX_DAYS { .Day } else { .Week }
+    let list: Vec<Bucket> = []
+    let n = from
+    while n <= to {
+        let last = if unit == .Day { n } else { std.num.min(to, monday_number(n) + 6) }
+        let day = base.zone.date_of_number(n)
+        let end = base.zone.date_of_number(last)
+        let label = if last == n { day.clone() } else { "$day to $end" }
+        list.push(Bucket { from: day, to: end, label })
+        n = last + 1
+    }
+    Buckets { unit, list }
+}
+
+// The Monday of a day's week. Day 0 was a Thursday.
+priv fn monday_number(n: i64) -> i64 { n - std.i64.rem_floor(n + 3, 7) }
+
+@derive(Eq, Show)
+pub struct TrendPoint {
+    from: str
+    to: str
+    label: str
+    /// Focused time a day: the day's own, or the week's mean over its days in the range.
+    focused_s: f64
+    /// The mean of the day and the 6 before it. None for a week, and for a day before any study.
+    average: Option<f64>
+    /// The day's goal, or the week's mean goal. None when filtered, or for days with none on record.
+    goal_s: Option<f64>
+}
+
+/// A day and its focused time.
+@derive(Eq, Show)
+pub struct DayTime { date: str, focused_s: i64 }
+
+@derive(Eq, Show)
+pub struct Trend {
+    empty: bool
+    unit: rules.shell_stats.Unit
+    points: Vec<TrendPoint>
+    /// Every day of the range, for the calendar heatmap.
+    days: Vec<DayTime>
+}
+
+pub fn trend(data: rules.StatsData, query: Query, range: Range) -> Trend {
+    let time = focus_by_day(data, chosen(data, query))
+    let goals: Map<i64, i64> = Map.new()
+    if !is_filtered(query) {
+        for d in data.daily { goals.insert(base.zone.day_number(d.date), d.goal_s) }
+    }
+    let first = match first_counted_day(data) { .Some(day) => base.zone.day_number(day), .None => std.i64.MAX }
+    let spans = buckets(range)
+    let days: Vec<DayTime> = []
+    let points: Vec<TrendPoint> = []
+    let empty = true
+    for b in spans.list {
+        let start = base.zone.day_number(b.from)
+        let end = base.zone.day_number(b.to)
+        let total: i64 = 0
+        let goal: i64 = 0
+        let goal_days: i64 = 0
+        for n in start..end + 1 {
+            let focused_s = time.get_cloned(n) ?? 0
+            if focused_s != 0 { empty = false }
+            days.push(DayTime { date: base.zone.date_of_number(n), focused_s })
+            total = total + focused_s
+            if goals.get_cloned(n) is .Some(goal_s) {
+                goal = goal + goal_s
+                goal_days = goal_days + 1
+            }
+        }
+        let average: Option<f64> = .None
+        if spans.unit == .Day && end >= first {
+            let back = std.num.max(first, end - 6)
+            let sum: i64 = 0
+            for n in back..end + 1 { sum = sum + (time.get_cloned(n) ?? 0) }
+            average = .Some(sum.to_f64() / (end - back + 1).to_f64())
+        }
+        points.push(TrendPoint {
+            from: b.from.clone(),
+            to: b.to.clone(),
+            label: b.label.clone(),
+            focused_s: total.to_f64() / (end - start + 1).to_f64(),
+            average,
+            goal_s: if goal_days > 0 { .Some(goal.to_f64() / goal_days.to_f64()) } else { .None },
+        })
+    }
+    Trend { empty, unit: spans.unit, points, days }
+}
+
+// ---- lock-in ----
+
+/// Run lengths' bins. Each holds the runs of its `RUN_MINS` minutes or more that are shorter than the next one's.
+pub const RUN_LABELS: [str; 8] = ["Under 5", "5 to 9", "10 to 14", "15 to 24", "25 to 39", "40 to 59", "60 to 89", "90 or more"]
+pub const RUN_MINS: [i64; 8] = [0, 5, 10, 15, 25, 40, 60, 90]
+
+@derive(Eq, Show)
+pub struct LongestRun { seconds: f64, started_at: i64, day: str, subject: str }
+@derive(Eq, Show)
+pub struct Bin { label: str, count: i64 }
+
+@derive(Eq, Show)
+pub struct Lockin {
+    empty: bool
+    runs: i64
+    longest: Option<LongestRun>
+    bins: Vec<Bin>
+    /// Runs of 25 minutes or more.
+    over25: i64
+    /// Runs of 60 minutes or more.
+    over60: i64
+    /// Runs of 90 minutes or more.
+    over90: i64
+}
+
+pub fn lockin(data: rules.StatsData, query: Query, range: Range, zone: base.zone.Zone) -> Lockin {
+    let counts: Vec<i64> = [0, 0, 0, 0, 0, 0, 0, 0]
+    let top: i64 = 0
+    let top_start: i64 = 0
+    let top_session: u64 = 0
+    for s in started_in(data, query, range, zone) {
+        for run in data.sessions[s.at].runs {
+            let ms = run.ended_at - run.started_at
+            if ms <= 0 { continue }
+            let i: u64 = 7
+            while ms < RUN_MINS[i] * 60000 { i = i - 1 }
+            counts[i] = counts[i] + 1
+            if ms > top {
+                top = ms
+                top_start = run.started_at
+                top_session = s.at
+            }
+        }
+    }
+    let bins: Vec<Bin> = []
+    let runs: i64 = 0
+    let over25: i64 = 0
+    let over60: i64 = 0
+    let over90: i64 = 0
+    for i in 0..counts.len() {
+        bins.push(Bin { label: RUN_LABELS[i].clone(), count: counts[i] })
+        runs = runs + counts[i]
+        if RUN_MINS[i] >= 25 { over25 = over25 + counts[i] }
+        if RUN_MINS[i] >= 60 { over60 = over60 + counts[i] }
+        if RUN_MINS[i] >= 90 { over90 = over90 + counts[i] }
+    }
+    let longest: Option<LongestRun> = .None
+    if top > 0 {
+        longest = .Some(LongestRun {
+            seconds: top.to_f64() / 1000.0,
+            started_at: top_start,
+            day: zone.day(top_start),
+            subject: subject_label(data, data.sessions[top_session].subject_id),
+        })
+    }
+    Lockin { empty: runs == 0, runs, longest, bins, over25, over60, over90 }
+}
+
+// ---- blocked ----
+
+/// How long after a press "Back to work" and "Allow 5 min" are measured.
+pub const PRESS_WINDOW_MS: i64 = 300000
+
+@derive(Eq, Show)
+pub struct BlockedRule { id: str, label: str, attempts: i64, back: i64, allow5: i64, ignored: i64 }
+
+/// A day or a week and its attempts.
+@derive(Eq, Show)
+pub struct BlockedDay { from: str, to: str, label: str, attempts: i64 }
+
+@derive(Eq, Show)
+pub struct Blocked {
+    empty: bool
+    attempts: i64
+    back: i64
+    allow5: i64
+    /// Closed with no button pressed, or still showing.
+    ignored: i64
+    /// Most attempts first.
+    by_rule: Vec<BlockedRule>
+    unit: rules.shell_stats.Unit
+    /// Every day (or week) of the range, those with none too.
+    by_day: Vec<BlockedDay>
+    reclaimed_s: f64
+    given_away_s: f64
+}
+
+/// How many rules the screen names: the first of `by_rule`.
+pub const TOP_RULES: u64 = 5
+
+/// The most blocked rules, 5 at most.
+pub fn Blocked.top(v: rules.stats.Blocked) -> Vec<BlockedRule> {
+    let out: Vec<BlockedRule> = []
+    for r in v.by_rule {
+        if out.len() < TOP_RULES { out.push(r.clone()) }
+    }
+    out
+}
+
+pub fn blocked(data: rules.StatsData, query: Query, range: Range, zone: base.zone.Zone) -> Blocked {
+    let place: Map<str, u64> = Map.new()
+    let by_rule: Vec<BlockedRule> = []
+    let first = base.zone.day_number(range.from)
+    let per_day: Vec<i64> = []
+    for n in first..base.zone.day_number(range.to) + 1 { per_day.push(0) }
+    let attempts: i64 = 0
+    let reclaimed_ms: i64 = 0
+    let given_ms: i64 = 0
+    for s in started_in(data, query, range, zone) {
+        let session = data.sessions[s.at]
+        if session.blocks.len() == 0 { continue }
+        let day = (s.day - first).to_u64()
+        per_day[day] = per_day[day] + session.blocks.len().to_i64()
+        let back: Vec<i64> = []
+        let allow5: Vec<i64> = []
+        for b in session.blocks {
+            let at = match place.lookup_str(b.rule_id) {
+                .Some(at) => at,
+                .None => {
+                    place.insert(b.rule_id.clone(), by_rule.len())
+                    by_rule.push(BlockedRule { id: b.rule_id.clone(), label: rule_label(data, b.rule_id), attempts: 0, back: 0, allow5: 0, ignored: 0 })
+                    by_rule.len() - 1
+                }
+            }
+            attempts = attempts + 1
+            by_rule[at].attempts = by_rule[at].attempts + 1
+            match b.response ?? .Ignored {
+                .Back => {
+                    by_rule[at].back = by_rule[at].back + 1
+                    back.push(b.responded_at ?? b.at)
+                }
+                .Allow5 => {
+                    by_rule[at].allow5 = by_rule[at].allow5 + 1
+                    allow5.push(b.responded_at ?? b.at)
+                }
+                .Ignored => { by_rule[at].ignored = by_rule[at].ignored + 1 }
+            }
+        }
+        reclaimed_ms = reclaimed_ms + after_presses(mut back, session).focused_ms
+        let allowed = after_presses(mut allow5, session)
+        given_ms = given_ms + allowed.ms - allowed.focused_ms
+    }
+    by_rule.sort_by({ a, b => Ord.cmp(b.attempts, a.attempts).then(std.text.cmp(a.label, b.label)).then(std.text.cmp(a.id, b.id)) })
+    let spans = buckets(range)
+    let by_day: Vec<BlockedDay> = []
+    let n: u64 = 0
+    for b in spans.list {
+        let count: i64 = 0
+        for _ in base.zone.day_number(b.from)..base.zone.day_number(b.to) + 1 {
+            count = count + per_day[n]
+            n = n + 1
+        }
+        by_day.push(BlockedDay { from: b.from.clone(), to: b.to.clone(), label: b.label.clone(), attempts: count })
+    }
+    let back: i64 = 0
+    let allow5: i64 = 0
+    let ignored: i64 = 0
+    for r in by_rule {
+        back = back + r.back
+        allow5 = allow5 + r.allow5
+        ignored = ignored + r.ignored
+    }
+    Blocked {
+        empty: attempts == 0,
+        attempts,
+        back,
+        allow5,
+        ignored,
+        by_rule,
+        unit: spans.unit,
+        by_day,
+        reclaimed_s: reclaimed_ms.to_f64() / 1000.0,
+        given_away_s: given_ms.to_f64() / 1000.0,
+    }
+}
+
+priv fn rule_label(data: rules.StatsData, id: str) -> str {
+    for r in data.rules {
+        if r.id == id { return named(r.label, r.deleted) }
+    }
+    UNKNOWN
+}
+
+@derive(Copy)
+priv struct After { ms: i64, focused_ms: i64 }
+
+// The time within 5 minutes after any of these presses and before the session's end, each moment once, and how much of it is in the session's runs.
+priv fn after_presses(mut presses: Vec<i64>, session: rules.StatsSession) -> After {
+    presses.sort_by({ a, b => Ord.cmp(a, b) })
+    let ms: i64 = 0
+    let focused_ms: i64 = 0
+    let covered: i64 = std.i64.MIN
+    for press in presses {
+        let from = std.num.max(press, covered)
+        let to = std.num.min(press + PRESS_WINDOW_MS, session.ended_at)
+        if to <= from { continue }
+        covered = to
+        ms = ms + to - from
+        for run in session.runs { focused_ms = focused_ms + std.num.max(0, std.num.min(to, run.ended_at) - std.num.max(from, run.started_at)) }
+    }
+    After { ms, focused_ms }
+}
+
+// ---- hours: rhythm and distraction ----
+
+// The hour last looked up. Spans come mostly in time order, so it is kept.
+@derive(Copy)
+priv struct HourSpan { start: i64 = 0, end: i64 = 0, slot: u64 = 0 }
+
+@derive(Copy)
+priv struct Piece { slot: u64, ms: i64, next: i64 }
+
+// The first local hour a span from `at` to `to` runs through: its place in a Monday-first week, the ms in it, and where the next piece starts.
+priv fn HourSpan.piece(mut h: rules.stats.HourSpan, at: i64, to: i64, zone: base.zone.Zone) -> Piece {
+    if at < h.start || at >= h.end {
+        h.start = at
+        h.end = std.num.max(at + 1, zone.next_hour(at))
+        h.slot = zone.week_hour(at).to_u64()
+    }
+    let next = std.num.min(to, h.end)
+    Piece { slot: h.slot, ms: next - at, next }
+}
+
+/// The 168 hours of a week in seconds: rows Monday to Sunday, columns hour 0 to 23.
+@derive(Eq, Show)
+pub struct HourGrid { rows: Vec<Vec<f64>> }
+
+priv fn grid_of(slots: [i64]) -> HourGrid requires slots.len() == 168 {
+    let rows: Vec<Vec<f64>> = []
+    for d in 0u64..7 {
+        let row: Vec<f64> = []
+        for h in 0u64..24 { row.push(slots[d * 24 + h].to_f64() / 1000.0) }
+        rows.push(row)
+    }
+    HourGrid { rows }
+}
+
+@derive(Eq, Show)
+pub struct BestHour { hour: i64, label: str, focused_s: f64 }
+
+@derive(Eq, Show)
+pub struct Rhythm {
+    empty: bool
+    grid: HourGrid
+    /// Focused seconds by hour of the day, all weekdays together.
+    hours: Vec<f64>
+    /// The 3 hours of the day with the most focused time, most first.
+    best: Vec<BestHour>
+}
+
+pub fn rhythm(data: rules.StatsData, query: Query, range: Range, zone: base.zone.Zone) -> Rhythm {
+    let slots: Vec<i64> = zeros()
+    let hour = HourSpan { }
+    for s in started_in(data, query, range, zone) {
+        for run in data.sessions[s.at].runs {
+            let at = run.started_at
+            while at < run.ended_at {
+                let p = hour.piece(at, run.ended_at, zone)
+                slots[p.slot] = slots[p.slot] + p.ms
+                at = p.next
+            }
+        }
+    }
+    let by_hour: Vec<i64> = []
+    let order: Vec<u64> = []
+    for h in 0u64..24 {
+        let ms: i64 = 0
+        for d in 0u64..7 { ms = ms + slots[d * 24 + h] }
+        by_hour.push(ms)
+        if ms > 0 { order.push(h) }
+    }
+    order.sort_by({ a, b => Ord.cmp(by_hour[b], by_hour[a]).then(Ord.cmp(a, b)) })
+    order.truncate(3)
+    let best: Vec<BestHour> = []
+    for h in order { best.push(BestHour { hour: h.to_i64(), label: hour_text(h.to_i64()), focused_s: by_hour[h].to_f64() / 1000.0 }) }
+    let hours: Vec<f64> = []
+    for ms in by_hour { hours.push(ms.to_f64() / 1000.0) }
+    Rhythm { empty: best.len() == 0, grid: grid_of(slots), hours, best }
+}
+
+priv fn zeros() -> Vec<i64> {
+    let out: Vec<i64> = []
+    for _ in 0..168 { out.push(0) }
+    out
+}
+
+@derive(Eq, Show)
+pub struct LostSession { id: str, subject: str, color: str, started_at: i64, day: str, focused_s: i64, idle_s: i64, distracted_s: i64 }
+
+/// An hour of the week and what it loses. `weekday` is 1 Monday to 7 Sunday.
+@derive(Eq, Show)
+pub struct WorstHour { weekday: i64, hour: i64, label: str, lost_s: f64 }
+
+@derive(Eq, Show)
+pub struct Distraction {
+    empty: bool
+    /// By start, oldest first.
+    sessions: Vec<LostSession>
+    idle_s: i64
+    distracted_s: i64
+    /// Idle and distracted time by weekday and hour.
+    grid: HourGrid
+    /// The 3 weekday hours that lose the most, most first.
+    worst: Vec<WorstHour>
+}
+
+pub fn distraction(data: rules.StatsData, query: Query, range: Range, zone: base.zone.Zone) -> Distraction {
+    let slots: Vec<f64> = []
+    for _ in 0..168 { slots.push(0.0) }
+    let hour = HourSpan { }
+    let subjects: Map<str, u64> = Map.new()
+    for i in 0..data.subjects.len() { subjects.insert(data.subjects[i].id.clone(), i) }
+    let sessions: Vec<LostSession> = []
+    let idle_s: i64 = 0
+    let distracted_s: i64 = 0
+    for started in started_in(data, query, range, zone) {
+        let s = data.sessions[started.at]
+        let lost_ms = (s.idle_s + s.distracted_s) * 1000
+        if lost_ms <= 0 { continue }
+        let subject: str = UNKNOWN
+        let color: str = NO_COLOR
+        if subjects.lookup_str(s.subject_id) is .Some(i) {
+            subject = named(data.subjects[i].name, data.subjects[i].deleted)
+            color = data.subjects[i].color.clone()
+        }
+        sessions.push(LostSession {
+            id: s.id.clone(),
+            subject,
+            color,
+            started_at: s.started_at,
+            day: base.zone.date_of_number(started.day),
+            focused_s: s.focused_s,
+            idle_s: s.idle_s,
+            distracted_s: s.distracted_s,
+        })
+        idle_s = idle_s + s.idle_s
+        distracted_s = distracted_s + s.distracted_s
+        let gaps = gaps_of(s)
+        let total: i64 = 0
+        for g in gaps { total = total + g.to - g.from }
+        for g in gaps {
+            let at = g.from
+            while at < g.to {
+                let p = hour.piece(at, g.to, zone)
+                slots[p.slot] = slots[p.slot] + (p.ms * lost_ms).to_f64() / total.to_f64()
+                at = p.next
+            }
+        }
+    }
+    // To the ms: shares of a gap add up with a rounding error that would break ties.
+    let whole: Vec<i64> = []
+    let order: Vec<u64> = []
+    for i in 0..slots.len() {
+        let ms = base.round_up(slots[i]).to_i64()
+        whole.push(ms)
+        if ms > 0 { order.push(i) }
+    }
+    order.sort_by({ a, b => Ord.cmp(whole[b], whole[a]).then(Ord.cmp(a, b)) })
+    order.truncate(3)
+    let worst: Vec<WorstHour> = []
+    for i in order {
+        let h = (i % 24).to_i64()
+        worst.push(WorstHour { weekday: (i / 24).to_i64() + 1, hour: h, label: "${WEEKDAYS[i / 24]} ${hour_text(h)}", lost_s: whole[i].to_f64() / 1000.0 })
+    }
+    Distraction { empty: sessions.len() == 0, sessions, idle_s, distracted_s, grid: grid_of(whole), worst }
+}
+
+@derive(Copy)
+priv struct Gap { from: i64, to: i64 }
+
+// The stretches of a session outside its runs, those after a run ended by sleep left out.
+priv fn gaps_of(s: rules.StatsSession) -> Vec<Gap> {
+    let out: Vec<Gap> = []
+    let at = s.started_at
+    let slept = false
+    for run in s.runs {
+        // An auto session ends at its last study sample, and a run of no length may stand after it.
+        let end = std.num.min(run.started_at, s.ended_at)
+        if !slept && end > at { out.push(Gap { from: at, to: end }) }
+        at = std.num.max(at, run.ended_at)
+        slept = match run.ended_by { .Some(by) => by == "sleep", .None => false }
+    }
+    if !slept && s.ended_at > at { out.push(Gap { from: at, to: s.ended_at }) }
+    out
+}
+
+// ---- records ----
+
+@derive(Eq, Show)
+pub struct LongestSession { id: str, subject: str, started_at: i64, day: str, focused_s: i64 }
+/// Monday to Sunday.
+@derive(Eq, Show)
+pub struct WeekTime { from: str, to: str, focused_s: i64 }
+/// A streak's length, from its first streak day to its last.
+@derive(Eq, Show)
+pub struct LongestStreak { days: i64, from: str, to: str }
+
+@derive(Eq, Show)
+pub struct Records {
+    empty: bool
+    longest_session: Option<LongestSession>
+    best_day: Option<DayTime>
+    best_week: Option<WeekTime>
+    /// Never filtered.
+    longest_streak: Option<LongestStreak>
+}
+
+/// The records of all time for the section, subject and source picked. The query's range is not looked at.
+pub fn records(data: rules.StatsData, query: Query, zone: base.zone.Zone) -> Records {
+    let sessions = chosen(data, query)
+    let longest_session: Option<LongestSession> = .None
+    if sessions.len() > 0 {
+        let top = sessions[0]
+        for i in sessions {
+            if data.sessions[i].focused_s > data.sessions[top].focused_s { top = i }
+        }
+        let s = data.sessions[top]
+        longest_session = .Some(LongestSession { id: s.id.clone(), subject: subject_label(data, s.subject_id), started_at: s.started_at, day: zone.day(s.started_at), focused_s: s.focused_s })
+    }
+    let time = focus_by_day(data, sessions)
+    let days: Vec<i64> = []
+    time.for_each({ n, secs => if secs > 0 { days.push(n) } })
+    days.sort_by({ a, b => Ord.cmp(a, b) })
+    let day: i64 = 0
+    let day_s: i64 = 0
+    let week: i64 = 0
+    let week_s: i64 = 0
+    let monday: i64 = 0
+    let sum: i64 = 0
+    for n in days {
+        let secs = time.get_cloned(n) ?? 0
+        if secs > day_s {
+            day = n
+            day_s = secs
+        }
+        if monday_number(n) != monday || sum == 0 {
+            monday = monday_number(n)
+            // A week is compared once it is whole, and the days come in order, so a later one must hold more.
+            sum = 0
+            for m in monday..monday + 7 { sum = sum + std.num.max(0, time.get_cloned(m) ?? 0) }
+            if sum > week_s {
+                week = monday
+                week_s = sum
+            }
+        }
+    }
+    let longest_streak = streak_record(data)
+    Records {
+        empty: longest_session is .None && longest_streak is .None,
+        longest_session,
+        best_day: if day_s > 0 { .Some(DayTime { date: base.zone.date_of_number(day), focused_s: day_s }) } else { .None },
+        best_week: if week_s > 0 { .Some(WeekTime { from: base.zone.date_of_number(week), to: base.zone.date_of_number(week + 6), focused_s: week_s }) } else { .None },
+        longest_streak,
+    }
+}
+
+// The longest streak and when it was, by the same walk as `rules.streak.walk`, which gives the length alone. The tests hold the two together.
+priv fn streak_record(data: rules.StatsData) -> Option<LongestStreak> {
+    let rows: Map<i64, u64> = Map.new()
+    let first: i64 = std.i64.MAX
+    for i in 0..data.daily.len() {
+        let n = base.zone.day_number(data.daily[i].date)
+        rows.insert(n, i)
+        if data.daily[i].focused_s > 0 { first = std.num.min(first, n) }
+    }
+    let covered: Set<i64> = Set.new()
+    for day in rules.streak.walk(streak_days(data), rules.streak.default_goals(), data.today).freezes { covered.insert(base.zone.day_number(day)) }
+    let end = base.zone.day_number(data.today)
+    let best: i64 = 0
+    let best_from: i64 = 0
+    let best_to: i64 = 0
+    let run: i64 = 0
+    let from: i64 = 0
+    let n = first
+    while n <= end {
+        let kept = covered.contains(n)
+        let streak_day = false
+        if rows.get_cloned(n) is .Some(i) {
+            let row = data.daily[i]
+            streak_day = row.streak_day
+            kept = kept || row.goal_s <= 0 || row.freeze_used
+        }
+        if streak_day {
+            if run == 0 { from = n }
+            run = run + 1
+            if run > best {
+                best = run
+                best_from = from
+                best_to = n
+            }
+        } else if n < end && !kept {
+            run = 0
+        }
+        n = n + 1
+    }
+    if best == 0 { return .None }
+    .Some(LongestStreak { days: best, from: base.zone.date_of_number(best_from), to: base.zone.date_of_number(best_to) })
+}
+
+// ---- the garden ----
+
+/// What the Garden view needs of a limb of the study tree: whose it is, as a place among the garden's subjects in tree order, and its length.
+@derive(Copy, Eq, Show)
+pub struct Limb { subject: u64, len: f64 }
+
+/// A subject's branch: the length of all of its limbs together.
+@derive(Eq, Show)
+pub struct Branch { id: str, label: str, color: str, length: f64, limbs: i64 }
+@derive(Eq, Show)
+pub struct SpeciesCount { rarity: rules.Rarity, found: i64, total: i64 }
+/// An animal or a decoration, and whether its hours have come.
+@derive(Eq, Show)
+pub struct Earned { id: str, name: str, hours: i64, unlocked: bool }
+/// The decorations of one name: how many are here, of how many, and the hours the next comes at (none: all here).
+@derive(Eq, Show)
+pub struct DecorGroup { name: str, here: i64, total: i64, next_hours: Option<i64> }
+
+@derive(Eq, Show)
+pub struct GardenStats {
+    /// In world units, as the tree is drawn.
+    tree_height: f64
+    points: i64
+    /// Live subjects in tree order, archived ones too.
+    branches: Vec<Branch>
+    plants: i64
+    /// Common to legendary.
+    species: Vec<SpeciesCount>
+    /// In the order they unlock.
+    animals: Vec<Earned>
+    /// Every decoration, in the order they are earned.
+    decorations: Vec<Earned>
+    /// By name, in the order the first of each is earned.
+    decor_groups: Vec<DecorGroup>
+}
+
+/// The Garden view's numbers: the garden as it stands now, never filtered. `tree_height` and `limbs` are the study tree's, grown from the garden's seed and its
+/// subjects in `rules.names.tree_order`.
+pub fn garden_stats(garden: rules.Garden, tree_height: f64, limbs: [Limb]) -> GardenStats {
+    let branches: Vec<Branch> = []
+    for i in rules.names.tree_order(garden.sections, garden.subjects) {
+        let s = garden.subjects[i]
+        branches.push(Branch { id: s.id.clone(), label: s.name.clone(), color: s.color.clone(), length: 0.0, limbs: 0 })
+    }
+    for limb in limbs {
+        branches[limb.subject].length = branches[limb.subject].length + limb.len
+        branches[limb.subject].limbs = branches[limb.subject].limbs + 1
+    }
+    let species: Vec<SpeciesCount> = []
+    let known = rules.plants.species_catalog()
+    for rarity in [rules.Rarity.Common, rules.Rarity.Uncommon, rules.Rarity.Rare, rules.Rarity.Epic, rules.Rarity.Legendary] {
+        let found: i64 = 0
+        let total: i64 = 0
+        for s in known.species {
+            if s.rarity != rarity { continue }
+            total = total + 1
+            if has(garden, .Species, s.id) { found = found + 1 }
+        }
+        species.push(SpeciesCount { rarity, found, total })
+    }
+    let animals: Vec<Earned> = []
+    for a in rules.plants.animal_catalog().animals { animals.push(Earned { id: a.id.clone(), name: a.name.clone(), hours: a.hours, unlocked: has(garden, .Animal, a.id) }) }
+    let decorations: Vec<Earned> = []
+    let decor_groups: Vec<DecorGroup> = []
+    for d in rules.plants.decor_catalog().decorations {
+        let unlocked = has(garden, .Decor, d.id)
+        decorations.push(Earned { id: d.id.clone(), name: d.name.clone(), hours: d.hours, unlocked })
+        add_decor(mut decor_groups, d.name, d.hours, unlocked)
+    }
+    GardenStats { tree_height, points: garden.total_points, branches, plants: garden.plants.len().to_i64(), species, animals, decorations, decor_groups }
+}
+
+priv fn has(garden: rules.Garden, kind: rules.UnlockKind, id: str) -> bool {
+    for u in garden.unlocks {
+        if u.kind == kind && u.ref_id == id { return true }
+    }
+    false
+}
+
+priv fn add_decor(mut groups: Vec<DecorGroup>, name: str, hours: i64, unlocked: bool) {
+    let at = groups.len()
+    for i in 0..groups.len() {
+        if groups[i].name == name { at = i }
+    }
+    if at == groups.len() { groups.push(DecorGroup { name: name.clone(), here: 0, total: 0, next_hours: .None }) }
+    groups[at].total = groups[at].total + 1
+    if unlocked {
+        groups[at].here = groups[at].here + 1
+    } else if groups[at].next_hours is .None {
+        groups[at].next_hours = .Some(hours)
+    }
+}
+
+// ---- CSV ----
+
+/// A cell of a CSV file.
+@derive(Eq, Show)
+pub enum Cell { Text(str), Number(f64), Empty }
+
+priv fn text(s: str) -> Cell { .Text(s.clone()) }
+priv fn count(n: i64) -> Cell { .Number(n.to_f64()) }
+
+/// A cell as RFC 4180 writes it. Text a spreadsheet would run as a formula gets an apostrophe in front; numbers are written plainly, and one that is not finite
+/// is empty.
+pub fn csv_cell(value: Cell) -> str {
+    match value {
+        .Empty => "",
+        .Number(n) => if n.is_finite() { number_text(n) } else { "" },
+        .Text(s) => {
+            let formula = s.starts_with("=") || s.starts_with("+") || s.starts_with("-") || s.starts_with("@") || s.starts_with("\t") || s.starts_with("\r")
+            let out = if formula { "'$s" } else { s.clone() }
+            if out.contains("\"") || out.contains(",") || out.contains("\r") || out.contains("\n") { "\"${out.replace("\"", "\"\"")}\"" } else { out }
+        }
+    }
+}
+
+// The shortest text that reads back as the same number, with no ".0" on a whole one.
+priv fn number_text(n: f64) -> str {
+    if n == n.floor() && n.abs() < 9000000000000000.0 { return "${n.to_i64()}" }
+    let out = ""
+    std.text.push_f64_shortest(mut out, n)
+    out
+}
+
+/// A header and rows as CSV, every line ended by CRLF. The byte order mark is for whoever writes the file to add.
+pub fn to_csv(header: [str], rows: [Vec<Cell>]) -> str {
+    let out = ""
+    for i in 0..header.len() {
+        if i > 0 { out.push(",") }
+        out.push(csv_cell(.Text(header[i].clone())))
+    }
+    out.push("\r\n")
+    for row in rows {
+        for i in 0..row.len() {
+            if i > 0 { out.push(",") }
+            out.push(csv_cell(row[i]))
+        }
+        out.push("\r\n")
+    }
+    out
+}
+
+// To one decimal at most, so 90 s is 1.5 and 120 s is 2.
+priv fn tenth(n: f64) -> Cell { .Number(base.round_up(n * 10.0) / 10.0) }
+priv fn min(seconds: f64) -> Cell { tenth(seconds / 60.0) }
+priv fn min_of(seconds: i64) -> Cell { min(seconds.to_f64()) }
+priv fn min_or(seconds: Option<f64>) -> Cell { match seconds { .Some(s) => min(s), .None => .Empty } }
+priv fn percent(share: f64) -> Cell { tenth(share * 100.0) }
+
+/// Each chart that can be saved.
+@derive(Copy, Eq, Show)
+pub enum Chart {
+    Overview
+    TimeBySubject
+    TimeBySection
+    Trend
+    Calendar
+    RunLengths
+    BlockedByRule
+    BlockedByDay
+    AfterBlocked
+    Rhythm
+    LostBySession
+    LostByHour
+    Branches
+    Species
+    Animals
+    Decorations
+    Records
+}
+
+/// A chart's name in its file's name.
+pub fn Chart.word(c: rules.stats.Chart) -> str {
+    match c {
+        .Overview => "overview",
+        .TimeBySubject => "time-by-subject",
+        .TimeBySection => "time-by-section",
+        .Trend => "trend",
+        .Calendar => "calendar",
+        .RunLengths => "run-lengths",
+        .BlockedByRule => "blocked-by-rule",
+        .BlockedByDay => "blocked-by-day",
+        .AfterBlocked => "after-blocked",
+        .Rhythm => "rhythm",
+        .LostBySession => "lost-by-session",
+        .LostByHour => "lost-by-hour",
+        .Branches => "branches",
+        .Species => "species",
+        .Animals => "animals",
+        .Decorations => "decorations",
+        .Records => "records",
+    }
+}
+
+/// A chart's file name over a range: "tilth-trend-2026-12-16-to-2026-12-22.csv".
+pub fn csv_name(chart: Chart, range: Range) -> str { "tilth-${chart.word()}-${range.from}-to-${range.to}.csv" }
+
+/// The file name of a chart without a range, with the day it was made on.
+pub fn csv_name_on(chart: Chart, day: str) -> str { "tilth-${chart.word()}-$day.csv" }
+
+pub fn overview_csv(v: Overview) -> str {
+    to_csv(["Measure", "Value"], [
+        [.Text("Focused minutes"), min_of(v.total_s)],
+        [.Text("Sessions"), count(v.sessions)],
+        [.Text("Average session minutes"), min_or(v.average_s)],
+        [.Text("Focus percent"), match v.ratio { .Some(r) => percent(r), .None => .Empty }],
+        [.Text("Minutes today"), min_of(v.today.focused_s)],
+        [.Text("Goal minutes today"), min_of(v.today.goal_s)],
+        [.Text("Current streak days"), count(v.streak.current)],
+        [.Text("Best streak days"), count(v.streak.best)],
+    ])
+}
+
+/// The bars and the donut of subjects.
+pub fn subjects_csv(v: BySubject) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    for s in v.subjects { rows.push([text(s.label), text(s.section), min_of(s.focused_s), percent(s.share)]) }
+    to_csv(["Subject", "Section", "Minutes", "Percent"], rows)
+}
+
+pub fn sections_csv(v: BySubject) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    for s in v.sections { rows.push([text(s.label), min_of(s.focused_s), percent(s.share)]) }
+    to_csv(["Section", "Minutes", "Percent"], rows)
+}
+
+pub fn trend_csv(v: Trend) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    if v.unit == .Day {
+        for p in v.points { rows.push([text(p.from), min(p.focused_s), min_or(p.average), min_or(p.goal_s)]) }
+        return to_csv(["Date", "Minutes", "7-day average", "Goal minutes"], rows)
+    }
+    for p in v.points { rows.push([text(p.from), text(p.to), min(p.focused_s), min_or(p.goal_s)]) }
+    to_csv(["From", "To", "Minutes a day", "Goal minutes a day"], rows)
+}
+
+pub fn calendar_csv(v: Trend) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    for d in v.days { rows.push([text(d.date), text(WEEKDAYS[(base.zone.weekday_of(d.date) - 1).to_u64()]), min_of(d.focused_s)]) }
+    to_csv(["Date", "Weekday", "Minutes"], rows)
+}
+
+pub fn runs_csv(v: Lockin) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    for b in v.bins { rows.push([text(b.label), count(b.count)]) }
+    to_csv(["Run length in minutes", "Runs"], rows)
+}
+
+pub fn blocked_rules_csv(v: Blocked) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    for r in v.by_rule { rows.push([text(r.label), count(r.attempts), count(r.back), count(r.allow5), count(r.ignored)]) }
+    to_csv(["Rule", "Attempts", "Back to work", "Allow 5 min", "Ignored"], rows)
+}
+
+pub fn blocked_days_csv(v: Blocked) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    if v.unit == .Day {
+        for d in v.by_day { rows.push([text(d.from), count(d.attempts)]) }
+        return to_csv(["Date", "Attempts"], rows)
+    }
+    for d in v.by_day { rows.push([text(d.from), text(d.to), count(d.attempts)]) }
+    to_csv(["From", "To", "Attempts"], rows)
+}
+
+/// Reclaimed against given away.
+pub fn after_blocked_csv(v: Blocked) -> str {
+    to_csv(["Answer", "Presses", "Measure", "Minutes"], [
+        [.Text("Back to work"), count(v.back), .Text("Reclaimed"), min(v.reclaimed_s)],
+        [.Text("Allow 5 min"), count(v.allow5), .Text("Given away"), min(v.given_away_s)],
+    ])
+}
+
+// A weekday by hour grid, one row an hour, every hour of the week.
+priv fn grid_csv(grid: HourGrid, column: str) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    for d in 0..grid.rows.len() {
+        for h in 0..grid.rows[d].len() { rows.push([text(WEEKDAYS[d]), count(h.to_i64()), min(grid.rows[d][h])]) }
+    }
+    to_csv(["Weekday", "Hour", column.clone()], rows)
+}
+
+pub fn rhythm_csv(v: Rhythm) -> str { grid_csv(v.grid, "Focused minutes") }
+pub fn lost_hours_csv(v: Distraction) -> str { grid_csv(v.grid, "Lost minutes") }
+
+pub fn lost_sessions_csv(v: Distraction, zone: base.zone.Zone) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    for s in v.sessions { rows.push([text(s.day), .Text(zone.clock_text(s.started_at)), text(s.subject), min_of(s.focused_s), min_of(s.idle_s), min_of(s.distracted_s)]) }
+    to_csv(["Date", "Started", "Subject", "Focused minutes", "Idle minutes", "Distracted minutes"], rows)
+}
+
+/// Lengths in the tree's own units, to 2 decimals.
+pub fn branches_csv(v: GardenStats) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    for b in v.branches { rows.push([text(b.label), .Number(base.round_up(b.length * 100.0) / 100.0), count(b.limbs)]) }
+    to_csv(["Subject", "Branch length", "Limbs"], rows)
+}
+
+pub fn species_csv(v: GardenStats) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    for s in v.species { rows.push([.Text(s.rarity.word()), count(s.found), count(s.total)]) }
+    to_csv(["Rarity", "Found", "Species"], rows)
+}
+
+priv fn earned_csv(first: str, list: [Earned]) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    for e in list { rows.push([text(e.name), count(e.hours), .Text(if e.unlocked { "Yes" } else { "No" })]) }
+    to_csv([first.clone(), "Unlocks at hours", "Unlocked"], rows)
+}
+
+pub fn animals_csv(v: GardenStats) -> str { earned_csv("Animal", v.animals) }
+
+/// One row for each decoration, those that share a name too.
+pub fn decorations_csv(v: GardenStats) -> str { earned_csv("Decoration", v.decorations) }
+
+pub fn records_csv(v: Records) -> str {
+    let rows: Vec<Vec<Cell>> = []
+    match v.longest_session {
+        .Some(s) => rows.push([.Text("Longest session"), min_of(s.focused_s), .Empty, text(s.day), text(s.day), text(s.subject)]),
+        .None => rows.push([.Text("Longest session"), .Empty, .Empty, .Empty, .Empty, .Empty]),
+    }
+    match v.best_day {
+        .Some(d) => rows.push([.Text("Best day"), min_of(d.focused_s), .Empty, text(d.date), text(d.date), .Empty]),
+        .None => rows.push([.Text("Best day"), .Empty, .Empty, .Empty, .Empty, .Empty]),
+    }
+    match v.best_week {
+        .Some(w) => rows.push([.Text("Best week"), min_of(w.focused_s), .Empty, text(w.from), text(w.to), .Empty]),
+        .None => rows.push([.Text("Best week"), .Empty, .Empty, .Empty, .Empty, .Empty]),
+    }
+    match v.longest_streak {
+        .Some(s) => rows.push([.Text("Longest streak"), .Empty, count(s.days), text(s.from), text(s.to), .Empty]),
+        .None => rows.push([.Text("Longest streak"), .Empty, .Empty, .Empty, .Empty, .Empty]),
+    }
+    to_csv(["Record", "Minutes", "Days", "From", "To", "Subject"], rows)
+}

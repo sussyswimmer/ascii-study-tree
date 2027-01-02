@@ -1,0 +1,164 @@
+/// The garden that is open, with the clock that counts a session no samples drive. Everything the app does to the garden goes through here, so the clock and the
+/// samples hand a session to each other at the right moment and no second of it is counted twice. It knows nothing of the window.
+namespace app.keeper
+
+/// Now, on the wall clock and on a clock that only ever goes on. Both in ms.
+@derive(Copy, Eq, Show)
+pub struct Now { pub ms: i64, pub mono_ms: i64 }
+
+/// The clock of a manual session that no samples drive, from its last mark.
+@derive(Eq, Show)
+priv struct Clock { session: str, mark: Now }
+
+priv fn Clock.gap(c: Clock, now: Now) -> rules.growth.Gap { rules.growth.take_gap(now.ms - c.mark.ms, now.mono_ms - c.mark.mono_ms) }
+
+pub linear struct Keeper {
+    home: store.backup.Home
+    priv clock: Option<Clock> = .None
+}
+
+/// Opens the garden in the folder `dir`. One that will not open is kept shut: `Keeper.recovery` says why, and everything asked of it fails.
+pub fn open(dir: str, zone: base.zone.Zone, now: Now) -> Keeper needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.names.Refused } {
+    Keeper { home: store.backup.Home.open(dir, zone, now.ms)? }
+}
+
+pub fn Keeper.close(move k: Keeper) needs { std.sys.Fs } {
+    let Keeper { home, clock } = move k
+    let _ = clock
+    home.close()
+}
+
+pub fn Keeper.recovery(k: Keeper) -> Option<rules.Recovery> { k.home.shut.clone() }
+pub fn Keeper.is_open(k: Keeper) -> bool { k.home.shut is .None }
+
+/// Whether the clock drives the open session.
+pub fn Keeper.clocked(k: Keeper) -> bool { k.clock is .Some(_) }
+
+/// Seconds that the clock has measured and not yet credited.
+pub fn Keeper.running_s(k: Keeper, now: Now) -> i64 { if k.clock is .Some(c) { c.gap(now).s } else { 0 } }
+
+priv fn Keeper.clocks(k: Keeper, id: str) -> bool { if k.clock is .Some(c) { c.session == id } else { false } }
+
+/// Hands the open session to what should drive it: samples while the tracker is on and the system gives them, the clock otherwise. What the one before measured
+/// is credited first.
+pub fn Keeper.sync(mut k: Keeper, now: Now) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let tracking = store.settings.tracking(mut k.home.garden)?
+    let .Some(driven) = store.detect.drive(mut k.home.garden, now.ms)? else { return }
+    match driven.by {
+        .Samples => {
+            if tracking {
+                k.clock = .None
+            } else {
+                let _ = store.detect.save(mut k.home.garden, now.ms)?
+                store.detect.to_clock(mut k.home.garden, now.ms)?
+                k.clock = .Some(Clock { session: driven.id.clone(), mark: now })
+            }
+        }
+        .Clock => {
+            if tracking {
+                if k.clocks(driven.id) {
+                    let secs = k.running_s(now)
+                    k.clock = .None
+                    let _ = store.sessions.tick(mut k.home.garden, secs, now.ms)?
+                }
+                k.clock = .None
+                store.detect.to_samples(mut k.home.garden)?
+            } else if !k.clocks(driven.id) {
+                k.clock = .Some(Clock { session: driven.id.clone(), mark: now })
+            }
+        }
+        .Auto => { k.clock = .None }
+    }
+}
+
+/// The minute's tick: credits the open session up to now.
+pub fn Keeper.tick(mut k: Keeper, now: Now) needs { std.sys.Fs } fails { rules.names.Refused } {
+    k.home.ready()?
+    k.sync(now)?
+    let .Some(c) = k.clock.clone() else {
+        let _ = store.detect.save(mut k.home.garden, now.ms)?
+        return
+    }
+    let gap = c.gap(now)
+    try {
+        let _ = store.sessions.tick(mut k.home.garden, gap.s, now.ms)?
+        k.clock = .Some(Clock { session: c.session.clone(), mark: Now { ms: now.ms - gap.left_ms, mono_ms: now.mono_ms - gap.left_ms } })
+    } catch { e => {
+        if e.message != store.NO_SESSION { fail e }
+        // The session closed underneath the clock. Its last state is told, and the clock stops.
+        k.clock = .None
+        let .Some(last) = store.live.session_tick(mut k.home.garden, c.session)? else { fail e }
+        k.home.garden.tell(.Tick(last))
+    } }
+}
+
+/// Starts a manual session, and its clock when nothing else drives it.
+pub fn Keeper.start(mut k: Keeper, subject_id: str, now: Now) -> rules.Session needs { std.sys.Fs } fails { rules.names.Refused } {
+    k.home.ready()?
+    let session = store.sessions.start_session(mut k.home.garden, subject_id, now.ms)?
+    k.clock = .None
+    if store.detect.drive(mut k.home.garden, now.ms)? is .Some(d) && d.by is .Clock { k.clock = .Some(Clock { session: session.id.clone(), mark: now }) }
+    session
+}
+
+/// Stops the open session, with the time since the last tick counted first.
+pub fn Keeper.stop(mut k: Keeper, now: Now) -> rules.Stopped needs { std.sys.Fs } fails { rules.names.Refused } {
+    k.home.ready()?
+    let secs = k.running_s(now)
+    try {
+        let ended = store.sessions.stop_session(mut k.home.garden, secs, now.ms)?
+        k.clock = .None
+        ended.stopped.clone()
+    } catch { e => {
+        if e.message == store.NO_SESSION { k.clock = .None }
+        fail e
+    } }
+}
+
+/// Counts one classed look.
+pub fn Keeper.sample(mut k: Keeper, class: rules.classify.Class, now: Now) needs { std.sys.Fs } fails { rules.names.Refused } {
+    k.home.ready()?
+    k.sync(now)?
+    store.detect.apply_sample(mut k.home.garden, class, now.ms)?
+}
+
+/// Whether the system gives windows and idle time to look at.
+pub fn Keeper.available(mut k: Keeper, yes: bool, now: Now) needs { std.sys.Fs } fails { rules.names.Refused } {
+    store.settings.set_tracker_available(mut k.home.garden, yes)
+    k.home.ready()?
+    k.sync(now)?
+}
+
+pub fn Keeper.set(mut k: Keeper, key: str, value: str, now: Now) needs { std.sys.Fs } fails { rules.names.Refused } {
+    k.home.ready()?
+    store.settings.set_setting(mut k.home.garden, key, value, now.ms)?
+    k.sync(now)?
+}
+
+/// The garden as it is at this moment, with the time the clock has measured since its last tick.
+pub fn Keeper.garden(mut k: Keeper, now: Now) -> rules.Garden needs { std.sys.Fs } fails { rules.names.Refused } {
+    k.home.ready()?
+    let g = store.read.get_garden(mut k.home.garden, .None, now.ms)?
+    let extra = k.running_s(now)
+    if extra > 0 && std.mem.replace(mut g.open_session, .None) is .Some(open) {
+        if k.clocks(open.id) {
+            open.focused_s += extra
+            g.stretch_s += extra
+        }
+        g.open_session = .Some(open)
+    }
+    g
+}
+
+/// Opens the garden again after it would not open, in the way the user chose. Where it still will not open, `Keeper.recovery` says why now.
+pub fn Keeper.recover(mut k: Keeper, choice: rules.Recover, now: Now) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.names.Refused } {
+    k.home.recover(choice, now.ms)?
+    k.clock = .None
+}
+
+/// Puts an exported garden in this one's place.
+pub fn Keeper.import(mut k: Keeper, text: str, now: Now) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.names.Refused } {
+    k.home.ready()?
+    store.import.import(mut k.home, text, now.ms)?
+    k.clock = .None
+}

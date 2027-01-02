@@ -1,0 +1,31 @@
+namespace app
+
+test "the widget's picture is handed over when there is a new one, rests when nothing moves, and starts afresh with its window" {
+    provide { std.sys.Host } {
+        let .Some(font) = app.garden.test_font() else { assert false; return }
+        let (s, _) = app.sample.stage(.None)
+        s.still = true
+        let v = WidgetView.new()
+        v.set_font(move font)
+        s.widget.scale = 1.0
+        s.widget.stale = true
+        // No window: nothing is drawn, and what it holds is out of date.
+        assert !v.turn(mut s, false)
+        assert s.widget.stale && !s.widget.moves && s.widget.image.is_none()
+        assert v.turn(mut s, true)
+        assert !s.widget.stale
+        assert v.width() > 0 && v.pixels().len() == v.width() * v.height() * 4
+        // The loop has given the window its image: a still garden then asks for no more.
+        app.widget.picture(mut s, ui.ImageId { raw: 7u32 })
+        for _ in 0..40 {
+            s.now_ns += 100000000
+            let _ = v.turn(mut s, true)
+        }
+        s.now_ns += 100000000
+        assert !v.turn(mut s, true)
+        assert !s.widget.moves
+        // Closed and opened again, it has to be drawn again.
+        assert !v.turn(mut s, false)
+        assert v.turn(mut s, true)
+    }
+}

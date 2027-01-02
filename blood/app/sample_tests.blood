@@ -1,0 +1,70 @@
+namespace app.sample
+
+test "the stage holds a garden with something of everything" {
+    let (s, w) = stage(.None)
+    let .Some(g) = s.read else { assert false; return }
+    assert g.subjects.len() == 8
+    assert g.plants.len() == 20
+    assert s.desktop.desktop is .Some(_)
+    assert w.rulebook.len() > 10
+    assert s.zone.day(s.wall_ms) == "2026-12-23"
+    assert s.zone.hour(s.wall_ms) == 12
+}
+
+test "what a screen asks for changes the garden it reads, and a bad name is refused in words" {
+    let (s, w) = stage(.None)
+    s.ask(.Sidebar, "", .CreateSubject { name: "Physics", section_id: .Some("sec-1"), color: .None })
+    w.settle(mut s)
+    let .Some(g) = s.read else { assert false; return }
+    assert g.subjects.len() == 9
+    assert g.subjects[8].name == "Physics"
+    let news: Vec<app.News> = []
+    assert w.carry(mut s, .CreateSection { name: "   " }, mut news) is .Bad(_)
+}
+
+test "a session of the sample starts, grows at a look and plants at its end" {
+    let (s, w) = stage(.None)
+    let news: Vec<app.News> = []
+    let _ = w.carry(mut s, .Start { subject_id: "sub-2", link: .None, whole: false }, mut news)
+    let _ = w.carry(mut s, .Look, mut news)
+    let .Some(g) = s.read else { assert false; return }
+    let .Some(open) = g.open_session else { assert false; return }
+    assert open.focused_s == 60
+    let .Good(.Stopped(done)) = w.carry(mut s, .Stop, mut news) else { assert false; return }
+    assert done.planted is .Some(_)
+    assert w.garden.plants.len() == 21
+    assert w.garden.open_session is .None
+}
+
+test "the figures are 120 days that end today, and add up" {
+    let (s, w) = stage(.None)
+    let d = figures(w, s.wall_ms, s.zone)
+    assert d.daily.len() == 120
+    assert d.daily[119].date == d.today
+    let of_days: i64 = 0
+    for x in d.daily { of_days += x.focused_s }
+    let of_sessions: i64 = 0
+    for x in d.sessions { of_sessions += x.focused_s }
+    assert of_days == of_sessions
+    assert d.sessions.len() > 100
+}
+
+test "each moment of the sample is one the state shows" {
+    for moment in ["session", "tracked", "visitor", "link", "lockin", "new", "recovery", "recovery-busy", "recovery-newer", "mac", "met"] {
+        let s = app.State.new()
+        s.wall_ms = NOON
+        let w = World.new(NOON, s.zone)
+        let before = w.garden.clone()
+        w.at_moment(moment, mut s)
+        let told = s.recovery is .Some(_) || s.lockin is .Some(_)
+        assert told || w.garden != before || w.link.phase != .Off
+    }
+}
+
+test "told to quit, the sample ends the app as a real garden does" {
+    let (s, w) = stage(.None)
+    let news: Vec<app.News> = []
+    assert !s.quit
+    assert w.carry(mut s, .Quit, mut news) is .Good(.Done)
+    assert s.quit
+}

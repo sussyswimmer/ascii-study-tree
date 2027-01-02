@@ -1,0 +1,289 @@
+/// What the running app holds and what can happen to it. Every screen is a file of its own with a State, a Msg and the functions main.blood
+/// calls (draw, on, answer, news), and has one place in each of the types below: a variant of Panel when it is a card beside the garden
+/// (and its name in `Panel.scope`), a field of State for what it keeps, and a variant of Msg that carries its own messages. A screen
+/// changes its own field of State and nothing else there: the rest is for reading, and what it wants done it asks for (seam.blood).
+namespace app
+
+/// The app's windows.
+@derive(Copy, Eq, Show)
+pub enum Win {
+    /// The garden with the shell over it.
+    Garden
+    /// The mini widget: small, always on top, never focused when it shows.
+    Widget
+    /// The lock-in overlay over a blocked app.
+    Overlay
+}
+
+/// The card showing beside the garden: one at a time.
+@derive(Eq, Show)
+pub enum Panel {
+    None
+    Inbox
+    Stats
+    Collection
+    Rules
+    Settings
+    /// A subject's own card, by the subject's id.
+    Subject(str)
+}
+
+/// The name a card's nodes stand under in the garden's window (`app.card_at`), one for each kind of card. "" for none.
+pub fn Panel.scope(p: Panel) -> str {
+    match p {
+        .None => ""
+        .Inbox => "inbox"
+        .Stats => "stats"
+        .Collection => "collection"
+        .Rules => "rules"
+        .Settings => "settings"
+        .Subject(_) => "subject"
+    }
+}
+
+/// The user's hand on the garden's picture, in points from the picture's top left corner.
+@derive(Copy, Eq, Show)
+pub enum Hand {
+    Press { x: f32, y: f32, at_ns: u64 }
+    Move { x: f32, y: f32 }
+    Release { x: f32, y: f32, at_ns: u64 }
+    /// The press was taken away: the window lost the pointer.
+    Cancel
+    /// The wheel, in points, `+dy` down. `notch` is a mouse wheel's step; a trackpad gives exact points. `pinch` is a wheel turned with
+    /// Ctrl, which is how a pinch on a trackpad arrives.
+    Wheel { dy: f32, notch: bool, pinch: bool }
+    /// An arrow key: a step to the right and a step ahead into the view, -1, 0 or 1 each.
+    Pan { right: f32, ahead: f32 }
+    Home
+    Escape
+    /// The pointer left the picture.
+    Leave
+    /// A key that does nothing in the garden but end its opening.
+    Wake
+}
+
+/// What the loop waits on besides the windows, as the last turn's work left it.
+@derive(Copy, Eq, Show)
+pub struct Wait {
+    /// The garden is open: the front window is looked at every 5 s.
+    pub look: bool = false
+    /// A session runs: it is credited every 60 s.
+    pub tick: bool = false
+    /// The system's own events (hotkeys, the tray, a second launch) are ready to be read here; -1 for none.
+    pub system_fd: i32 = -1
+    /// How often the browser's side of the link lock is asked, in ms; 0 for never.
+    pub browser_ms: i64 = 0
+    /// The system telling Tilth to end is ready to be read here; -1 for none.
+    pub stop_fd: i32 = -1
+    /// A thread is at work, or a script runs: what comes of it is looked for many times a second.
+    pub poll: bool = false
+    /// The user did something in this turn of the loop, so what comes of it is shown at once.
+    pub stirred: bool = false
+}
+
+/// What the command line says of the garden: where it is kept, and how time goes in it.
+@derive(Show)
+pub struct Launch {
+    /// The folder for the garden, its backups and its lock. Empty: Tilth's own.
+    pub data: str = ""
+    /// A file of asks to carry out one by one, for tests.
+    pub script: str = ""
+    /// Minutes that go by in a second, for tests. 0: time as it is.
+    pub step: f64 = 0.0
+}
+
+/// A press on the picture that has not been let go.
+@derive(Copy, Eq, Show)
+pub struct Press {
+    pub x: f32
+    pub y: f32
+    pub last_x: f32
+    pub last_y: f32
+    pub at_ns: u64
+    /// The pointer has left the click's slack: it turns the view and is no click.
+    pub drag: bool = false
+    /// The wheel turned since the press: the click would land off.
+    pub zoomed: bool = false
+}
+
+/// A window's room as the system last gave it.
+@derive(Copy, Eq, Show)
+pub struct Room {
+    pub w: f32
+    pub h: f32
+    /// Pixels to a point.
+    pub scale: f32 = 1.0
+    pub focused: bool = false
+}
+
+pub struct State {
+    // ---- the window ----
+    /// The garden's picture and the frame of it the window shows.
+    pub garden: app.garden.Picture
+    pub image: ui.ImageId
+    pub room: Room = Room { w: 1100.0, h: 720.0 }
+    /// Whether the garden's window is up. Hidden, no frame is drawn.
+    pub shown: bool = true
+    /// Pause motion (the setting, or the system asking for less motion): the picture changes only when a hand changes it.
+    pub still: bool = false
+    /// A hand changed the picture and the frame is not drawn yet.
+    pub owed: bool = true
+    /// The next pass of the loop paints the picture and hands the frame to the window.
+    pub paint: bool = false
+    /// The clock as the loop last read it, and when the last frame was.
+    pub now_ns: u64 = 0
+    pub frame_ns: u64 = 0
+    pub press: Option<Press> = .None
+    /// What the window's last turn left of a hand on the shell, while the opening plays (hands.blood).
+    pub ears: Ears = Ears {}
+    /// A key was pressed that the window does not tell of, such as a modifier alone or the menu key. The next look takes it.
+    pub spare_key: bool = false
+    /// Whether closing the garden's window hides it (a tray icon is up) or quits.
+    pub close_hides: bool = false
+    pub quit: bool = false
+    /// The widget and the lock-in overlay, each a window of its own while on.
+    pub widget_on: bool = false
+    pub overlay_on: bool = false
+    /// How the windows stand (work_windows.blood).
+    pub stand: Stand = Stand {}
+
+    // ---- what is known: kept fresh by the loop (work.blood), only read by the screens ----
+    /// What the store last gave. None while the garden is shut. Its `settings` are all the settings there are.
+    pub read: Option<rules.Garden> = .None
+    /// Why the garden could not be opened, while it is shut.
+    pub recovery: Option<rules.Recovery> = .None
+    /// The tray, the hotkeys, launch at login, and whether this is a Mac.
+    pub desktop: rules.host.DesktopSeen
+    pub link: rules.LinkState
+    /// The open session's last sample, and what the overlay says while it is up.
+    pub sample: Option<rules.SampleEvent> = .None
+    pub lockin: Option<rules.LockinEvent> = .None
+    /// The wall clock in Unix milliseconds as the loop last read it, and the local time zone around it.
+    pub wall_ms: i64 = 0
+    /// The clock that only goes on, in ms, as the loop last read it.
+    pub mono_ms: i64 = 0
+    pub launch: app.Launch = app.Launch {}
+    pub zone: base.zone.Zone
+    /// Until when `zone` holds; the loop reads it again then.
+    pub zone_to: i64 = 0
+    /// Where the shell stands in the garden's opening.
+    pub opening: rules.host.OpeningState = .Done
+    /// The system asks for less motion: motion is then paused and its switch is off, with a note that says why.
+    pub calm: bool = false
+    /// What the screens have asked for since the last turn (`State.ask`).
+    pub out: Vec<app.Asked> = []
+    /// What the loop waits on besides the windows.
+    pub wait: app.Wait = app.Wait {}
+
+    // ---- the card ----
+    /// The card beside the garden.
+    pub panel: Panel = .None
+    /// The card as it was after the last turn.
+    pub panel_seen: Panel = .None
+    /// Where the keyboard's focus was when the card was last looked at, so a control it moves to is brought into sight once.
+    pub focus_seen: ui.Id = ui.Id.none()
+    /// The control the app itself last gave the keyboard, until it is looked at.
+    pub focus_given: ui.Id = ui.Id.none()
+    /// Whether that control is typed in, or is in the open card: news that comes then leaves the keyboard where it is.
+    pub focus_busy: bool = false
+    /// The field with the keyboard, for its ring.
+    pub field_ring: app.field_ring.Ring = app.field_ring.Ring {}
+    /// Where Tab and Shift+Tab are told to go from it, and where the last one pressed went.
+    pub tab_on: ui.Id = ui.Id.none()
+    pub tab_back: ui.Id = ui.Id.none()
+    pub tab_moved: ui.Id = ui.Id.none()
+    /// Where it goes as the card opens and closes.
+    pub card_focus: app.card_focus.State = app.card_focus.State {}
+
+    // ---- the screens ----
+    /// The kit's gallery, shown with --gallery.
+    pub gallery_on: bool = false
+    /// A made-up garden stands in for the real one (--sample): nothing is opened and nothing is kept.
+    pub sample_on: bool = false
+    pub sample_moment: str = ""
+    /// The card that --open names, until the garden's window is there to show it.
+    pub open_first: Panel = .None
+    pub ask_open: bool = false
+    pub gallery: app.gallery.State
+    pub sidebar: app.sidebar.State
+    pub notes: app.notes.State
+    pub composer: app.composer.State
+    pub inbox: app.inbox.State
+    pub stats: app.stats.State
+    pub collection: app.collection.State
+    pub rulebook: app.rulebook.State
+    pub settings: app.settings.State
+    pub subject: app.subject.State
+    pub onboarding: app.onboarding.State
+    pub visits: app.visits.State
+    pub widget: app.widget.State
+    pub overlay: app.overlay.State
+}
+
+pub fn State.new() -> State {
+    State {
+        garden: app.garden.Picture.new()
+        image: ui.ImageId.none()
+        desktop: rules.host.DesktopSeen.new(false)
+        link: rules.LinkState { phase: .Off, browser: .None, away: false, stuck: false, lost: false, returns: 0, keys: "" }
+        zone: base.zone.Zone.utc()
+        gallery: app.gallery.State.new()
+        sidebar: app.sidebar.State.new()
+        notes: app.notes.State.new()
+        composer: app.composer.State.new()
+        inbox: app.inbox.State.new()
+        stats: app.stats.State.new()
+        collection: app.collection.State.new()
+        rulebook: app.rulebook.State.new()
+        settings: app.settings.State.new()
+        subject: app.subject.State.new()
+        onboarding: app.onboarding.State.new()
+        visits: app.visits.State.new()
+        widget: app.widget.State.new()
+        overlay: app.overlay.State.new()
+    }
+}
+
+@derive(Eq, Show)
+pub enum Msg {
+    // ---- the window ----
+    /// The frame timer, every 33 ms while a frame may be owed.
+    Frame
+    /// A window's size, scale or focus changed.
+    Room(Win, Room)
+    /// A window's close button.
+    Closed(Win)
+    Hand(Hand)
+    /// The shell's own: open a card (the same one again closes it), close it, show or put away the widget and the overlay.
+    Open(Panel)
+    Close
+    /// Tab or Shift+Tab, to the control it goes to.
+    TabTo(ui.Id)
+    Widget(bool)
+    Overlay(bool)
+    Still(bool)
+    /// Time for the loop to do one of its own things: a look at what is in front, the minute's tick.
+    Due(Ask)
+
+    // ---- from the loop ----
+    /// What came of what a screen asked for.
+    Answered { who: For, tag: str, answer: Answer }
+    /// What happened of its own accord.
+    News(News)
+
+    // ---- the screens ----
+    Gallery(app.gallery.Msg)
+    Sidebar(app.sidebar.Msg)
+    Notes(app.notes.Msg)
+    Composer(app.composer.Msg)
+    Inbox(app.inbox.Msg)
+    Stats(app.stats.Msg)
+    Collection(app.collection.Msg)
+    Rules(app.rulebook.Msg)
+    Settings(app.settings.Msg)
+    Subject(app.subject.Msg)
+    Onboarding(app.onboarding.Msg)
+    Visits(app.visits.Msg)
+    WidgetPage(app.widget.Msg)
+    OverlayPage(app.overlay.Msg)
+}

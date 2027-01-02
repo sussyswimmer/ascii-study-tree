@@ -1,0 +1,944 @@
+/// What `read` gives and leaves out, the exports, and how files are saved. Rows are written here as the commands would leave them.
+namespace store.stats
+
+/// Friday 2027-01-15, 08:00 UTC.
+const T0: i64 = 1800000000000
+const STEP: i64 = 5000
+const MIN: i64 = 60000
+const HOUR: i64 = 3600000
+const DAY: i64 = 86400000
+
+priv fn garden() -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = store.schema.open_in_memory(base.zone.Zone.utc(), T0)?
+    store.settings.set_tracker_available(mut s, true)
+    s
+}
+
+priv fn add_section(mut s: store.Store, name: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let sort = store.rows.next_section_sort(mut s)?
+    let id = s.new_id(T0)
+    s.run(
+        "INSERT INTO sections (id, name, sort, updated_at, device_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+        [store.text(id), store.text(name), store.int(sort), store.int(T0), store.text(s.device_id)],
+    )?
+    id
+}
+
+priv fn add_subject(mut s: store.Store, name: str, section: Option<str>) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let sort = store.rows.next_subject_sort(mut s, section)?
+    let id = s.new_id(T0)
+    let color = rules.names.pick_color(store.rows.colors_in_use(mut s)?)
+    s.run(
+        "INSERT INTO subjects (id, section_id, name, color, sort, updated_at, device_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        [store.text(id), store.opt_text(section), store.text(name), store.text(color), store.int(sort), store.int(T0), store.text(s.device_id)],
+    )?
+    id
+}
+
+// A seed rule's id by its name.
+priv fn rule_id(mut s: store.Store, label: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.rows("SELECT id FROM rules WHERE label = ?1", [store.text(label)])?.text(0, 0)?
+}
+
+priv struct Made {
+    id: str
+    subject: str
+    source: str = "manual"
+    status: str = "planted"
+    started_at: i64
+    ended_at: Option<i64> = .None
+    focused_s: i64
+    idle_s: i64 = 0
+    distracted_s: i64 = 0
+    updated_at: i64 = 0
+}
+
+priv fn add_session(mut s: store.Store, m: Made) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.run(
+        "INSERT INTO sessions (id, subject_id, source, started_at, ended_at, focused_s, idle_s, distracted_s, status, updated_at, device_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        [
+            store.text(m.id), store.text(m.subject), store.text(m.source), store.int(m.started_at), store.opt_int(m.ended_at), store.int(m.focused_s),
+            store.int(m.idle_s), store.int(m.distracted_s), store.text(m.status), store.int(m.updated_at), store.text(s.device_id),
+        ],
+    )?
+}
+
+priv fn add_run(mut s: store.Store, session: str, from: i64, to: i64, by: Option<str>) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let id = s.new_id(from)
+    s.run(
+        "INSERT INTO runs (id, session_id, started_at, ended_at, ended_by) VALUES (?1, ?2, ?3, ?4, ?5)",
+        [store.text(id), store.text(session), store.int(from), store.int(to), store.opt_text(by)],
+    )?
+}
+
+priv fn add_block(mut s: store.Store, session: str, rule: str, at: i64, response: Option<str>, pressed: Option<i64>) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let id = s.new_id(at)
+    s.run(
+        "INSERT INTO blocks (id, session_id, rule_id, at, response, device_id, responded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        [store.text(id), store.text(session), store.text(rule), store.int(at), store.opt_text(response), store.text(s.device_id), store.opt_int(pressed)],
+    )?
+}
+
+priv fn add_day(mut s: store.Store, session: str, date: str, secs: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    store.live.add_session_day_tx(mut s, session, date, secs, T0)?
+}
+
+// ---- sessions on the clock, as Start, the ticker and Stop leave them ----
+
+priv fn begin(mut s: store.Store, subject: str, id: str, start: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    add_session(mut s, Made { id: id.clone(), subject: subject.clone(), status: "open", started_at: start, focused_s: 0, updated_at: start })?
+    s.memory.live = .Some(store.live.begun(id, .Manual, start, false))
+}
+
+priv fn tick(mut s: store.Store, secs: i64, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let _ = store.live.pick_up(mut s)?
+    let _ = store.live.credit(mut s, .Clock(secs), at)?
+}
+
+priv fn stop(mut s: store.Store, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| {
+        let .Some(row) = store.live.open_session_row(mut w)? else { fail store.refused(store.NO_SESSION) }
+        let longest = store.live.finish_runs_tx(mut w, row, .Stop)?
+        w.run(
+            "UPDATE sessions SET status = 'planted', ended_at = ?2, longest_run_s = ?3 WHERE id = ?1",
+            [store.text(row.id), store.int(at), store.int(longest)],
+        )?
+        w.memory.live = .None
+        w.memory.credit = .None
+    })?
+}
+
+// A whole session of `minutes` from `start`.
+priv fn study(mut s: store.Store, subject: str, id: str, start: i64, minutes: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    begin(mut s, subject, id, start)?
+    for m: i64 in 1..=minutes { tick(mut s, 60, start + m * MIN)? }
+    stop(mut s, start + minutes * MIN)?
+}
+
+priv fn ids(data: rules.StatsData) -> str {
+    let out = ""
+    for x in data.sessions { out = "${out}${x.id} " }
+    out
+}
+
+priv fn run_of(from: i64, to: i64, by: Option<str>) -> str { "${from - T0}..${to - T0} ${by ?? "-"}" }
+
+priv fn runs_of(x: rules.StatsSession) -> str {
+    let out: Vec<str> = []
+    for r in x.runs { out.push(run_of(r.started_at, r.ended_at, r.ended_by)) }
+    std.text.join(out, ", ")
+}
+
+priv fn days_of(x: rules.StatsSession) -> str {
+    let out: Vec<str> = []
+    for d in x.days { out.push("${d.date} ${d.focused_s}") }
+    std.text.join(out, ", ")
+}
+
+priv fn daily_of(data: rules.StatsData) -> str {
+    let out: Vec<str> = []
+    for d in data.daily { out.push("${d.date} ${d.focused_s}/${d.goal_s}${if d.streak_day { " streak" } else { "" }}${if d.freeze_used { " freeze" } else { "" }}") }
+    std.text.join(out, ", ")
+}
+
+// Every session's days summed by date, against the `daily` rows.
+priv fn days_add_up(data: rules.StatsData) -> bool {
+    let sums: Map<str, i64> = Map.new()
+    for x in data.sessions {
+        let own: i64 = 0
+        for d in x.days {
+            own += d.focused_s
+            sums.insert(d.date.clone(), (sums.get_cloned_str(d.date) ?? 0) + d.focused_s)
+        }
+        if own != x.focused_s { return false }
+    }
+    let matched: u64 = 0
+    for d in data.daily {
+        let sum = sums.get_cloned_str(d.date) ?? 0
+        if sum != d.focused_s { return false }
+        if sums.get_view_str(d.date) is .Some(_) { matched += 1 }
+    }
+    matched == sums.len()
+}
+
+// ---- what counts ----
+
+test "only planted sessions and the counted open one are read" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add_subject(mut s, "Econ", .None)?
+        let yt = rule_id(mut s, "YouTube")?
+
+        add_session(mut s, Made { id: "planted", subject: econ.clone(), started_at: T0, ended_at: .Some(T0 + 25 * MIN), focused_s: 1500 })?
+        add_run(mut s, "planted", T0, T0 + 25 * MIN, .Some("stop"))?
+        add_day(mut s, "planted", "2027-01-15", 1500)?
+        // Discarded, with a blocked attempt of its own.
+        add_session(mut s, Made { id: "short", subject: econ.clone(), status: "discarded", started_at: T0 + HOUR, ended_at: .Some(T0 + HOUR + 310000), focused_s: 300, distracted_s: 10 })?
+        add_run(mut s, "short", T0 + HOUR, T0 + HOUR + 300000, .Some("distract"))?
+        add_block(mut s, "short", yt, T0 + HOUR + 305000, .Some("ignored"), .None)?
+        add_session(mut s, Made { id: "inbox", subject: econ.clone(), source: "auto", status: "inbox", started_at: T0 + 2 * HOUR, ended_at: .Some(T0 + 2 * HOUR + 30 * MIN), focused_s: 1800 })?
+        add_run(mut s, "inbox", T0 + 2 * HOUR, T0 + 2 * HOUR + 30 * MIN, .Some("stop"))?
+        add_session(mut s, Made { id: "from-inbox", subject: econ.clone(), source: "auto", started_at: T0 + 3 * HOUR, ended_at: .Some(T0 + 3 * HOUR + 20 * MIN), focused_s: 1200 })?
+        add_session(mut s, Made { id: "dropped", subject: econ.clone(), source: "auto", status: "discarded", started_at: T0 + 4 * HOUR, ended_at: .Some(T0 + 4 * HOUR + 20 * MIN), focused_s: 1200 })?
+        add_session(mut s, Made { id: "deleted", subject: econ.clone(), started_at: T0 + 5 * HOUR, ended_at: .Some(T0 + 5 * HOUR + 15 * MIN), focused_s: 900 })?
+        s.run("UPDATE sessions SET deleted_at = 1 WHERE id = 'deleted'", [])?
+        // An auto session still open, past 10 minutes: nothing counts until it is planted.
+        add_session(mut s, Made { id: "open-auto", subject: econ.clone(), source: "auto", status: "open", started_at: T0 + 6 * HOUR, focused_s: 900, updated_at: T0 + 6 * HOUR + 15 * MIN })?
+
+        let at = T0 + 6 * HOUR + 15 * MIN
+        let data = read(mut s, at)?
+        assert ids(data) == "planted from-inbox "
+        let runs: Vec<rules.StatsRun> = [rules.StatsRun { started_at: T0, ended_at: T0 + 25 * MIN, ended_by: .Some("stop") }]
+        let days: Vec<rules.StatsDay> = [rules.StatsDay { date: "2027-01-15", focused_s: 1500 }]
+        assert data.sessions[0] == (rules.StatsSession {
+            id: "planted", subject_id: econ.clone(), source: .Manual, open: false, started_at: T0, ended_at: T0 + 25 * MIN, focused_s: 1500, idle_s: 0,
+            distracted_s: 0, days, runs, blocks: [],
+        })
+        let x = data.sessions[1].clone()
+        assert x.source == .Auto && !x.open && x.focused_s == 1200 && x.started_at == T0 + 3 * HOUR && x.ended_at == T0 + 3 * HOUR + 20 * MIN
+        assert data.now == at && data.today == "2027-01-15"
+    }
+}
+
+test "the open session counts from ten minutes as its last save left it" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add_subject(mut s, "Econ", .None)?
+        let yt = rule_id(mut s, "YouTube")?
+        add_session(mut s, Made { id: "o", subject: econ.clone(), status: "open", started_at: T0, focused_s: 595, updated_at: T0 + 595000 })?
+        add_run(mut s, "o", T0, T0 + 595000, .None)?
+        assert read(mut s, T0 + 595000)?.sessions.len() == 0
+
+        s.run("UPDATE sessions SET focused_s = 600, updated_at = ?1 WHERE id = 'o'", [store.int(T0 + 10 * MIN)])?
+        s.run("UPDATE runs SET ended_at = ?1", [store.int(T0 + 10 * MIN)])?
+        add_day(mut s, "o", "2027-01-15", 600)?
+        s.run("INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at) VALUES ('2027-01-15', 600, 7200, 0, 0, 0)", [])?
+        let data = read(mut s, T0 + 10 * MIN)?
+        let x = data.sessions[0].clone()
+        assert x.open && x.focused_s == 600 && x.ended_at == T0 + 10 * MIN
+        assert runs_of(x) == "0..600000 -"
+        assert days_add_up(data)
+
+        // A blocked app for a minute, saved: it ends at the save, and the attempt shows unanswered.
+        s.run("UPDATE sessions SET distracted_s = 60, updated_at = ?1 WHERE id = 'o'", [store.int(T0 + 11 * MIN)])?
+        s.run("UPDATE runs SET ended_by = 'distract'", [])?
+        add_block(mut s, "o", yt, T0 + 10 * MIN + STEP, .None, .None)?
+        let x = read(mut s, T0 + 11 * MIN + 30000)?.sessions[0].clone()
+        assert x.focused_s == 600 && x.distracted_s == 60 && x.ended_at == T0 + 11 * MIN
+        assert runs_of(x) == "0..600000 distract"
+        let blocks: Vec<rules.StatsBlock> = [rules.StatsBlock { rule_id: yt.clone(), at: T0 + 10 * MIN + STEP, response: .None, responded_at: .None }]
+        assert x.blocks == blocks
+
+        // Studied again but not saved: the run it began is there, and the end never comes before it.
+        add_run(mut s, "o", T0 + 11 * MIN, T0 + 11 * MIN + 15000, .None)?
+        let data = read(mut s, T0 + 11 * MIN + 15000)?
+        let x = data.sessions[0].clone()
+        assert x.focused_s == 600 && x.ended_at == T0 + 11 * MIN + 15000
+        for r in x.runs { assert r.ended_at <= x.ended_at }
+        assert days_add_up(data)
+
+        // The time the row holds reaches past its save: the end is where that time ends.
+        s.run("UPDATE sessions SET idle_s = 300 WHERE id = 'o'", [])?
+        assert read(mut s, T0 + HOUR)?.sessions[0].ended_at == T0 + 960000
+    }
+}
+
+test "a clock driven open session is read too" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        store.settings.set_tracker_available(mut s, false)
+        let econ = add_subject(mut s, "Econ", .None)?
+        begin(mut s, econ, "c", T0)?
+        for m: i64 in 1..=12 { tick(mut s, 60, T0 + m * MIN)? }
+        let data = read(mut s, T0 + 12 * MIN + 30000)?
+        let x = data.sessions[0].clone()
+        assert x.open && x.focused_s == 720 && x.idle_s == 0 && x.distracted_s == 0 && x.ended_at == T0 + 12 * MIN
+        assert runs_of(x) == "0..720000 -"
+        assert days_add_up(data)
+    }
+}
+
+test "a session with no days is laid out from its start" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        // Five hours behind UTC: midnight is 05:00 UTC.
+        s.set_zone(base.zone.Zone.fixed(-18000))
+        let econ = add_subject(mut s, "Econ", .None)?
+        let midnight = T0 - 3 * HOUR
+        let start = midnight - 25 * MIN - 400
+        add_session(mut s, Made { id: "old", subject: econ.clone(), started_at: start, ended_at: .Some(start + 40 * MIN), focused_s: 2400 })?
+        add_session(mut s, Made { id: "kept", subject: econ.clone(), started_at: T0, ended_at: .Some(T0 + 10 * MIN), focused_s: 600 })?
+        add_day(mut s, "kept", "2027-01-15", 600)?
+        let data = read(mut s, T0 + HOUR)?
+        assert ids(data) == "old kept "
+        // 25 minutes and 0.4 s before midnight: whole seconds, and they add up to the 40 minutes.
+        assert days_of(data.sessions[0]) == "2027-01-14 1500, 2027-01-15 900"
+        assert days_of(data.sessions[1]) == "2027-01-15 600"
+    }
+}
+
+test "the days add up to the daily rows" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add_subject(mut s, "Econ", .None)?
+        let math = add_subject(mut s, "Maths", .None)?
+        // Across midnight.
+        study(mut s, econ, "a", T0 + 15 * HOUR + 40 * MIN, 30)?
+        // With uneven gaps.
+        let start = T0 + 26 * HOUR
+        begin(mut s, math, "b", start)?
+        let i: i64 = 0
+        for secs: i64 in [61i64, 59, 120, 60, 60, 120, 77, 60, 43, 31] {
+            i += 1
+            tick(mut s, secs, start + i * 2 * MIN)?
+        }
+        stop(mut s, start + 21 * MIN)?
+        // Planted from the inbox, over midnight, a day later; one more waits there.
+        let from = T0 + 39 * HOUR + 45 * MIN
+        add_session(mut s, Made { id: "c", subject: math.clone(), source: "auto", started_at: from, ended_at: .Some(from + 31 * MIN), focused_s: 1860 })?
+        s.write(|mut w: store.Store| {
+            let parts: [(str, i64); 2] = [("2027-01-16", 900), ("2027-01-17", 960)]
+            for p in parts {
+                store.live.add_session_day_tx(mut w, "c", p.0, p.1, T0)?
+                let _ = store.days.add_to_day_tx(mut w, p.0, 7200, p.1, T0, false)?
+            }
+        })?
+        add_session(mut s, Made { id: "waiting", subject: math.clone(), source: "auto", status: "inbox", started_at: T0 + 41 * HOUR, focused_s: 1860 })?
+        // And one running now.
+        let start = T0 + 61 * HOUR
+        begin(mut s, econ, "d", start)?
+        for m: i64 in 1..=11 { tick(mut s, 60, start + m * MIN)? }
+        let now = start + 11 * MIN
+
+        let _ = store.read.get_garden(mut s, .None, now)?
+        let data = read(mut s, now)?
+        assert ids(data) == "a b c d "
+        assert data.sessions[0].days.len() == 2 && data.sessions[2].days.len() == 2
+        assert data.daily.len() == 3
+        assert days_add_up(data)
+    }
+}
+
+test "deleted sections, subjects and rules are read and marked" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let ib = add_section(mut s, "IB")?
+        let old = add_section(mut s, "Old")?
+        let econ = add_subject(mut s, "Econ", .Some(ib.clone()))?
+        let art = add_subject(mut s, "Art", .Some(old.clone()))?
+        let math = add_subject(mut s, "Maths", .None)?
+        let calc = add_subject(mut s, "Calc", .None)?
+        add_session(mut s, Made { id: "a", subject: art.clone(), started_at: T0, focused_s: 720 })?
+        add_session(mut s, Made { id: "c", subject: calc.clone(), started_at: T0 + HOUR, focused_s: 720 })?
+        s.run("UPDATE subjects SET deleted_at = 1, points = 12 WHERE id = ?1", [store.text(art)])?
+        s.run("UPDATE sections SET deleted_at = 1 WHERE id = ?1", [store.text(old)])?
+        // Calc was merged into Maths.
+        s.run("UPDATE subjects SET deleted_at = 1, points = 0 WHERE id = ?1", [store.text(calc)])?
+        s.run("UPDATE sessions SET subject_id = ?1 WHERE id = 'c'", [store.text(math)])?
+        s.run("UPDATE subjects SET points = 22 WHERE id = ?1", [store.text(math)])?
+        s.run("UPDATE subjects SET archived = 1 WHERE id = ?1", [store.text(econ)])?
+
+        let yt = rule_id(mut s, "YouTube")?
+        let discord = rule_id(mut s, "Discord")?
+        add_session(mut s, Made { id: "m", subject: math.clone(), started_at: T0 + 3 * HOUR, focused_s: 600 })?
+        add_block(mut s, "m", discord, T0 + 3 * HOUR + 10 * MIN, .Some("ignored"), .None)?
+        // An attempt on a rule that is later made an allow rule keeps its label.
+        s.run("UPDATE rules SET kind = 'allow' WHERE id = ?1", [store.text(discord)])?
+        s.run("UPDATE rules SET deleted_at = 1 WHERE id = ?1", [store.text(yt)])?
+
+        let data = read(mut s, T0 + 4 * HOUR)?
+        let sections: Vec<str> = []
+        for x in data.sections { sections.push("${x.name} ${x.deleted}") }
+        assert std.text.join(sections, ", ") == "IB false, Old true"
+        assert data.subjects.len() == 4
+        // Live ones first.
+        assert !data.subjects[0].deleted && !data.subjects[1].deleted && data.subjects[2].deleted && data.subjects[3].deleted
+        let seen: u64 = 0
+        for x in data.subjects {
+            if x.id == art {
+                seen += 1
+                assert x.deleted && x.points == 12 && x.section_id == .Some(old.clone())
+            }
+            if x.id == calc {
+                seen += 1
+                assert x.deleted && x.points == 0
+            }
+            if x.id == math {
+                seen += 1
+                assert x.points == 22 && x.section_id is .None
+            }
+            if x.id == econ {
+                seen += 1
+                assert x.archived && !x.deleted && x.section_id == .Some(ib.clone())
+            }
+        }
+        assert seen == 4
+        // The deleted subject's session is still its own; the merged one's is the other subject's.
+        assert data.sessions[0].subject_id == art && data.sessions[1].subject_id == math
+        let found: u64 = 0
+        for x in data.rules {
+            if x.id == yt {
+                found += 1
+                assert x.label == "YouTube" && x.deleted
+            }
+            if x.id == discord {
+                found += 1
+                assert x.label == "Discord" && !x.deleted
+            }
+        }
+        assert found == 2
+        // No other allow rule: the seven block seeds, changed or deleted, are all there is.
+        assert data.rules.len() == 7 && data.rules[6].id == yt
+        assert data.sessions[2].blocks[0].rule_id == discord
+    }
+}
+
+test "today is there without a row" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add_subject(mut s, "Econ", .None)?
+        study(mut s, econ, "a", T0, 12)?
+        store.settings.set_setting(mut s, "goal.6", "45", T0)?
+        // Saturday 00:30, with nothing yet to give the new day a row.
+        let now = T0 + 16 * HOUR + 30 * MIN
+        let before = s.number("SELECT COUNT(*) FROM daily", [])?
+        let data = read(mut s, now)?
+        assert s.number("SELECT COUNT(*) FROM daily", [])? == before
+        assert data.today == "2027-01-16"
+        assert daily_of(data) == "2027-01-15 720/7200, 2027-01-16 0/2700"
+
+        // A garden with nothing in it reads as nothing but today.
+        let empty = garden()?
+        defer store.Store.close(move empty)
+        let data = read(mut empty, T0)?
+        assert data.sessions.len() == 0 && data.subjects.len() == 0 && data.sections.len() == 0
+        assert data.daily.len() == 1
+    }
+}
+
+test "past days and freezes are as the garden would leave them" {
+    provide { std.sys.Host } {
+        // Friday, Saturday and Sunday studied, with a goal of 10 minutes; Monday to Wednesday are rest days, Thursday (missed) is not. Nothing reads the garden
+        // from Sunday on.
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add_subject(mut s, "Econ", .None)?
+        let goals: [str; 7] = ["0", "0", "0", "10", "10", "10", "10"]
+        let day: i64 = 0
+        for goal: str in goals {
+            day += 1
+            store.settings.set_setting(mut s, "goal.${day}", goal, T0)?
+        }
+        let names: [str; 3] = ["a", "b", "c"]
+        let d: i64 = 0
+        for id: str in names {
+            study(mut s, econ, id, T0 + d * DAY, 30)?
+            d += 1
+        }
+        let now = T0 + 7 * DAY // the next Friday
+        let before = s.number("SELECT COUNT(*) FROM daily", [])?
+        let data = read(mut s, now)?
+        assert s.number("SELECT COUNT(*) FROM daily", [])? == before
+        assert daily_of(data) == "2027-01-15 1800/600 streak, 2027-01-16 1800/600 streak, 2027-01-17 1800/600 streak, 2027-01-18 0/0, 2027-01-19 0/0, 2027-01-20 0/0, 2027-01-21 0/600 freeze, 2027-01-22 0/600"
+        // The garden's own read then writes the same rows, and changes nothing here.
+        let streak = store.read.get_garden(mut s, .None, now)?.streak
+        assert streak.current == 3 && streak.best == 3
+        assert read(mut s, now)?.daily == data.daily
+    }
+}
+
+test "runs of no length and answers to the overlay cross as they are" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add_subject(mut s, "Econ", .None)?
+        let yt = rule_id(mut s, "YouTube")?
+        add_session(mut s, Made { id: "a", subject: econ.clone(), started_at: T0, focused_s: 3600, idle_s: 300 })?
+        let slept = T0 + 35 * MIN
+        add_run(mut s, "a", T0 + 10 * HOUR, T0 + 11 * HOUR, .Some("stop"))?
+        add_run(mut s, "a", slept, slept, .Some("sleep"))?
+        add_run(mut s, "a", T0, T0 + 30 * MIN, .Some("idle"))?
+        add_block(mut s, "a", yt, T0 + 3000, .Some("allow5"), .Some(T0 + 3700))?
+        add_block(mut s, "a", yt, T0 + 1000, .Some("back"), .Some(T0 + 3000))?
+        add_block(mut s, "a", yt, T0 + 2000, .Some("ignored"), .None)?
+        add_block(mut s, "a", yt, T0 + 4000, .Some("ignored"), .None)?
+        let x = read(mut s, T0 + 12 * HOUR)?.sessions[0].clone()
+        assert runs_of(x) == "0..1800000 idle, 2100000..2100000 sleep, 36000000..39600000 stop"
+        let want: Vec<rules.StatsBlock> = [
+            rules.StatsBlock { rule_id: yt.clone(), at: T0 + 1000, response: .Some(.Back), responded_at: .Some(T0 + 3000) },
+            rules.StatsBlock { rule_id: yt.clone(), at: T0 + 2000, response: .Some(.Ignored), responded_at: .None },
+            rules.StatsBlock { rule_id: yt.clone(), at: T0 + 3000, response: .Some(.Allow5), responded_at: .Some(T0 + 3700) },
+            rules.StatsBlock { rule_id: yt.clone(), at: T0 + 4000, response: .Some(.Ignored), responded_at: .None },
+        ]
+        assert x.blocks == want
+        assert x.focused_s == 3600 && x.idle_s == 300 && !x.open
+    }
+}
+
+test "a restored subject is read as live" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add_subject(mut s, "Econ", .None)?
+        s.run("UPDATE subjects SET deleted_at = ?2 WHERE id = ?1", [store.text(econ), store.int(T0)])?
+        assert read(mut s, T0)?.subjects[0].deleted
+        s.run("UPDATE subjects SET deleted_at = NULL WHERE id = ?1", [store.text(econ)])?
+        assert !read(mut s, T0)?.subjects[0].deleted
+    }
+}
+
+// ---- responded_at ----
+
+priv fn open_and_close(path: str) needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = store.schema.open(path, base.zone.Zone.utc(), T0)?
+    store.Store.close(move s)
+}
+
+// Puts the file back to the shape schema 5 left it in, with an answered attempt.
+priv fn as_schema_5(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("ALTER TABLE blocks DROP COLUMN responded_at")?
+    let _ = db.exec("PRAGMA user_version = 5")?
+    let _ = db.exec("INSERT INTO blocks (id, rule_id, at, response, device_id) SELECT 'b', id, 7, 'back', 'x' FROM rules LIMIT 1")?
+}
+
+test "migration 006 keeps the answers a garden already has" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("stats")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("tilth.db")?
+        open_and_close(path)?
+        as_schema_5(path)?
+        let s = store.schema.open(path, base.zone.Zone.utc(), T0)?
+        defer store.Store.close(move s)
+        let rows = s.rows("SELECT response, responded_at FROM blocks", [])?
+        assert rows.len() == 1 && rows.text(0, 0)? == "back" && rows.opt_int(0, 1)? is .None
+        assert store.schema.version(mut s)? == 6
+    }
+}
+
+// ---- stats.term ----
+
+// What a refused setting says, or "" when it was kept.
+priv fn said(mut s: store.Store, key: str, value: str, now: i64) -> str needs { std.sys.Fs } {
+    let words = ""
+    let _ = store.settings.set_setting(mut s, key, value, now) catch { rules.names.Refused { message } => { return message } }
+    words
+}
+
+test "the term is a date up to today or none" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let key = rules.settings.TERM_KEY
+        assert store.settings.value(mut s, key)? is .None
+        let good: [str; 4] = ["2026-09-01", "2027-01-15", "2024-02-29", ""]
+        for ok: str in good {
+            assert parse_term(ok, "2027-01-15") == .Some(ok.clone())
+            assert said(mut s, key, ok, T0) == ""
+            assert store.settings.value(mut s, key)? == .Some(ok.clone())
+        }
+        assert said(mut s, key, "2026-09-01", T0) == ""
+        let bad_ones: [str; 13] = [
+            "2027-01-16", "2027-02-30", "2026-13-01", "2025-02-29", "2026-9-1", "26-09-01", "+026-09-01", " 026-09-01", "2026-09-01 ", "2026/09/01", "today",
+            " ", "２026-09-0",
+        ]
+        for bad: str in bad_ones {
+            assert parse_term(bad, "2027-01-15") is .None
+            assert said(mut s, key, bad, T0) == rules.settings.BAD_TERM
+        }
+        assert store.settings.value(mut s, key)? == .Some("2026-09-01")
+        // Today is the local day: it is still the 15th here an hour after UTC's midnight.
+        s.set_zone(base.zone.Zone.fixed(-18000))
+        let now = T0 + 17 * HOUR
+        assert said(mut s, key, "2027-01-16", now) == rules.settings.BAD_TERM
+        assert said(mut s, key, "2027-01-15", now) == ""
+    }
+}
+
+// ---- the export ----
+
+// The names in the first column of what a read gives.
+priv fn column(mut s: store.Store, sql: str, col: u64) -> Vec<str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows(sql, [])?
+    let out: Vec<str> = []
+    for i in 0..rows.len() { out.push(rows.text(i, col)?) }
+    out
+}
+
+// An object's keys in the order the text has them.
+priv fn keys_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } {
+        for i in 0..keys.len() { out.push(keys[i].clone()) }
+    }
+    out
+}
+
+priv fn at_key(v: std.json.Value, key: str) -> std.json.Value {
+    let out: std.json.Value = .Null
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] == key { out = values[i].clone() } }
+    }
+    out
+}
+
+priv fn items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v is .List { items: list } {
+        for i in 0..list.len() { out.push(list[i].clone()) }
+    }
+    out
+}
+
+priv fn text_of(v: std.json.Value) -> str { std.json.encode(v) }
+
+test "the export holds every table and every row" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let ib = add_section(mut s, "IB \"HL\"")?
+        let econ = add_subject(mut s, "中文 B", .Some(ib.clone()))?
+        let yt = rule_id(mut s, "YouTube")?
+        study(mut s, econ, "a", T0, 10)?
+        add_block(mut s, "a", yt, T0 + 5 * MIN, .Some("back"), .Some(T0 + 6 * MIN))?
+        let at = T0 + 10 * MIN
+        s.run("INSERT INTO plants (id, session_id, species, rarity, slot, planted_at, updated_at, device_id) VALUES ('p', 'a', 'daisy', 'common', 0, ?1, ?1, 'd')", [store.int(at)])?
+        s.run("UPDATE subjects SET deleted_at = ?1", [store.int(at)])?
+        s.run("UPDATE sections SET deleted_at = ?1", [store.int(at)])?
+        s.run("UPDATE rules SET deleted_at = ?1 WHERE id = ?2", [store.int(at), store.text(yt)])?
+        let _ = store.read.get_garden(mut s, .None, at)?
+
+        let bytes = export(mut s, at)?
+        let text = std.sys.decode_utf8_lossy(bytes)
+        let v = std.json.Value.parse(text)?
+        let top: Vec<str> = ["app", "exportedAt", "schema", "tables"]
+        assert keys_of(v) == top
+        assert text_of(at_key(v, "app")) == "\"tilth\"" && text_of(at_key(v, "schema")) == "6" && text_of(at_key(v, "exportedAt")) == "${at}"
+        let tables = at_key(v, "tables")
+        let names = column(mut s, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", 0)?
+        assert keys_of(tables) == names && names.len() >= 13
+        for name in names {
+            let columns = column(mut s, "PRAGMA table_info(${name})", 1)?
+            columns.sort_by({ a, b => std.text.cmp(a, b) })
+            let count = s.number("SELECT COUNT(*) FROM ${name}", [])?
+            let rows = items(at_key(tables, name))
+            assert rows.len().to_i64() == count
+            for row in rows { assert keys_of(row) == columns }
+        }
+        let filled: [str; 6] = ["blocks", "daily", "plants", "runs", "session_days", "tree"]
+        for name: str in filled { assert items(at_key(tables, name)).len() > 0 }
+        // Soft-deleted rows are in it, and values keep their type.
+        let subject = items(at_key(tables, "subjects"))[0].clone()
+        assert text_of(at_key(subject, "name")) == "\"中文 B\"" && text_of(at_key(subject, "deleted_at")) == "${at}"
+        assert text_of(at_key(items(at_key(tables, "sections"))[0], "name")) == std.json.encode("IB \"HL\"")
+        let session = items(at_key(tables, "sessions"))[0].clone()
+        assert text_of(at_key(session, "focused_s")) == "600" && text_of(at_key(session, "deleted_at")) == "null"
+        assert export_name(s.zone.day(at)) == "tilth-export-2027-01-15.json"
+    }
+}
+
+// `vectors/export.json` is what the export of the original wrote for the garden that `vectors/export.sql` makes, byte for byte.
+test "the export is the original's, byte for byte" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        s.script(std.sys.Fs.read_text("pkg/store/vectors/export.sql")?)?
+        let want = std.sys.Fs.read("pkg/store/vectors/export.json")?
+        let got = export(mut s, T0)?
+        if got != want {
+            let n = std.num.min(got.len(), want.len())
+            for i in 0..n {
+                if got[i] != want[i] {
+                    std.test.assert_eq("the first byte that differs, at ${i}", "${got[i]}", "${want[i]}")
+                }
+            }
+            std.test.assert_eq("length", "${got.len()}", "${want.len()}")
+        }
+        assert got == want
+    }
+}
+
+// ---- files ----
+
+priv fn name_of(path: str) -> str {
+    let bytes: [u8] = path
+    let from: u64 = 0
+    for i in 0..bytes.len { if bytes[i] == '/' { from = i + 1 } }
+    path[from..path.len].clone()
+}
+
+priv fn save_error(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let words = ""
+    let _ = save_new(dir, name, "x") catch { rules.names.Refused { message } => { return message } }
+    words
+}
+
+test "a file is never overwritten" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("stats")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let dir = temp.path().clone()
+        let name = "tilth-export-2027-01-15.json"
+        let made: Vec<str> = []
+        for body: str in ["0", "1", "2"] {
+            let path = save_new(dir, name, body)?
+            assert path == "${dir}/${name_of(path)}"
+            made.push(name_of(path))
+        }
+        let want: Vec<str> = [name, "tilth-export-2027-01-15 (2).json", "tilth-export-2027-01-15 (3).json"]
+        assert made == want
+        assert std.sys.Fs.read_text("${dir}/${made[0]}")? == "0" && std.sys.Fs.read_text("${dir}/${made[1]}")? == "1"
+        assert std.sys.Fs.read_text("${dir}/${made[2]}")? == "2"
+        // A folder of that name is stepped over too, and a gap is filled.
+        std.sys.Fs.create_dir("${dir}/tilth-a.csv")?
+        assert save_new(dir, "tilth-a.csv", "x")? == "${dir}/tilth-a (2).csv"
+
+        // Many saves each get a file of their own.
+        let paths: Set<str> = Set.new()
+        for i in 0..16 { paths.insert(save_new(dir, "tilth-race.csv", "${i}")?) }
+        assert paths.len() == 16
+
+        // A folder that is not there fails plainly.
+        let words = save_error("${dir}/gone", "tilth-a.csv")
+        assert words.starts_with("The file could not be saved (")
+    }
+}
+
+test "a file written in part is removed" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("stats")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let dir = temp.path().clone()
+        std.sys.Fs.write("${dir}/tilth-a.csv", std.bytes.of_str("older"))?
+        // The disk fills up after the first bytes.
+        let words = ""
+        let _ = save_with(dir, "tilth-a.csv", |fd| {
+            try {
+                std.sys.Fs.write_all(fd, "half of i")?
+                .Some(std.sys.IoError { kind: .Other { code: 28i32 }, path: "" })
+            } catch { e => .Some(e) }
+        }) catch { rules.names.Refused { message } => { words = message.clone(); "" } }
+        assert words == "The file could not be saved (No space left on device (os error 28))."
+        assert !std.sys.Fs.exists("${dir}/tilth-a (2).csv")?
+        assert std.sys.Fs.read_text("${dir}/tilth-a.csv")? == "older"
+    }
+}
+
+test "a link to nowhere is stepped over" {
+    // Blood makes no links on Windows.
+    if std.path.host_flavor() is .Windows { return }
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("stats")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let dir = temp.path().clone()
+        let target = "${dir}/elsewhere.txt"
+        std.sys.Fs.symlink(target, "${dir}/tilth-a.csv")?
+        assert save_new(dir, "tilth-a.csv", "x")? == "${dir}/tilth-a (2).csv"
+        assert !std.sys.Fs.exists(target)?
+    }
+}
+
+priv fn csv_refusal(name: str) -> str {
+    let words = ""
+    let _ = csv_file(name, "x") catch { rules.names.Refused { message } => { return message } }
+    words
+}
+
+test "csv names are bare and plain" {
+    let good: [str; 3] = ["tilth-a.csv", "tilth-by-subject-2026-12-22.csv", "tilth--.csv"]
+    for ok: str in good { assert csv_refusal(ok) == "" }
+    let bad_ones: [str; 24] = [
+        "", "tilth-.csv", "tilth.csv", "a.csv", "tilth-a", "tilth-a.json", "tilth-a.csv.exe", "tilth-a.csv.csv", "tilth-a.CSV", "tilth-A.csv", "tilth-a b.csv",
+        "tilth-a.csv\n", "tilth-a\0.csv", "tilth-..csv", "tilth-é.csv", "../tilth-a.csv", "..", "tilth-/../a.csv", "tilth-a/b.csv", "tilth-a\\b.csv",
+        "tilth-..\\a.csv", "/tmp/tilth-a.csv", "C:\\tilth-a.csv", "tilth-c:a.csv",
+    ]
+    for bad: str in bad_ones { assert csv_refusal(bad) == BAD_FILE_NAME }
+}
+
+priv fn as_bytes(head: [u8], text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in head { out.push(b) }
+    let bytes: [u8] = text
+    for b in bytes { out.push(b) }
+    out
+}
+
+test "a csv starts with one byte order mark" {
+    let text = "Subject,Minutes\r\n中文 B,12.5\r\n"
+    let mark: [u8; 3] = [0xEF, 0xBB, 0xBF]
+    let want = as_bytes(mark, text)
+    assert csv_file("tilth-a.csv", text)? == want
+    assert csv_file("tilth-a.csv", "\u{FEFF}${text}")? == want
+}
+
+priv fn folder_error(folders: [Option<str>]) -> str needs { std.sys.Fs } {
+    let words = ""
+    let _ = first_folder(folders) catch { rules.names.Refused { message } => { return message } }
+    words
+}
+
+test "files go to the first folder that is there" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("stats")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let dir = temp.path().clone()
+        let gone = "${dir}/Downloads"
+        assert first_folder([.Some(gone.clone()), .Some(dir.clone())])? == dir
+        assert first_folder([.None, .Some(dir.clone())])? == dir
+        std.sys.Fs.create_dir(gone)?
+        assert first_folder([.Some(gone.clone()), .Some(dir.clone())])? == gone
+        assert folder_error([.None, .None]) == NO_FOLDER
+    }
+}
+
+// ---- a big garden ----
+
+// Five years: 8,000 sessions, 40,000 runs, 8,000 blocked attempts, on disk as the app has it.
+priv fn fill_big(mut s: store.Store, count: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let subjects: Vec<str> = []
+    for i: i64 in 0..12 { subjects.push(add_subject(mut s, "Subject ${i}", .None)?) }
+    let yt = rule_id(mut s, "YouTube")?
+    let span: i64 = 5 * 365 * 24 * HOUR
+    let first = T0 - span
+    s.write(|mut w: store.Store| {
+        let dates: Map<str, i64> = Map.new()
+        for i: i64 in 0..count {
+            let id = "s${i}"
+            let start = first + i * (span / count)
+            add_session(mut w, Made {
+                id: id.clone(), subject: subjects[(i % 12).to_u64()].clone(), source: if i % 3 == 0 { "auto" } else { "manual" }, started_at: start,
+                ended_at: .Some(start + 48 * MIN), focused_s: 2400, idle_s: 240, distracted_s: 240, updated_at: start + 48 * MIN,
+            })?
+            // Five runs of 8 minutes, 2 minutes apart.
+            for r: i64 in 0..5 { add_run(mut w, id, start + r * 10 * MIN, start + (r * 10 + 8) * MIN, .Some("idle"))? }
+            // One in ten is from before migration 003.
+            let date = w.zone.day(start)
+            if i % 10 != 0 { add_day(mut w, id, date, 2400)? }
+            dates.insert(date.clone(), (dates.get_cloned_str(date) ?? 0) + 2400)
+            add_block(mut w, id, yt, start + 8 * MIN, .Some("back"), .Some(start + 8 * MIN))?
+        }
+        let all: Vec<str> = []
+        dates.for_each({ k, _ => all.push(k.clone()) })
+        for date in all {
+            w.run(
+                "INSERT INTO daily (date, focused_s, goal_s, streak_day, updated_at) VALUES (?1, ?2, 7200, 0, 0)",
+                [store.text(date), store.int(dates.get_cloned_str(date) ?? 0)],
+            )?
+        }
+    })?
+}
+
+test "five years are read" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("stats")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("tilth.db")?
+        let s = store.schema.open(path, base.zone.Zone.utc(), T0)?
+        defer store.Store.close(move s)
+        fill_big(mut s, 8000)?
+        let t0 = std.sys.Clock.now()
+        let data = read(mut s, T0)?
+        let t1 = std.sys.Clock.now()
+        let bytes = export(mut s, T0)?
+        // Loose, so a busy machine does not fail it: a scan of every run per session would take minutes.
+        let limit = 10000000000
+        assert t1 - t0 < limit && std.sys.Clock.now() - t1 < 2 * limit
+        assert data.sessions.len() == 8000
+        let runs: u64 = 0
+        let whole = true
+        for x in data.sessions {
+            runs += x.runs.len()
+            let secs: i64 = 0
+            for d in x.days { secs += d.focused_s }
+            if x.blocks.len() != 1 || secs != x.focused_s { whole = false }
+        }
+        assert runs == 40000 && whole
+        assert bytes.len() > 1000000
+    }
+}
+
+// Samples of one class, one every 5 s after `from`, saved once a minute as the ticker does. Gives the last one's time.
+priv fn sampled(mut s: store.Store, class: rules.classify.Class, from: i64, n: i64) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    for i: i64 in 1..n + 1 {
+        store.detect.apply_sample(mut s, class, from + i * STEP)?
+        if i % 12 == 0 { let _ = store.detect.save(mut s, from + i * STEP)? }
+    }
+    from + n * STEP
+}
+
+priv fn studied() -> rules.classify.Class { rules.classify.Class { state: .Study, subject_id: .None, rule_id: .None } }
+priv fn idled() -> rules.classify.Class { rules.classify.Class { state: .Idle, subject_id: .None, rule_id: .None } }
+priv fn barred(rule: str) -> rules.classify.Class { rules.classify.Class { state: .Distract, subject_id: .None, rule_id: .Some(rule.clone()) } }
+
+test "the store's own samples: a sleep after idle time and idle time after a sleep show in the runs" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add_subject(mut s, "Econ", .None)?
+        // Study 30 minutes, idle 5, asleep for hours, study 30.
+        let _ = store.sessions.start_session(mut s, econ, T0)?
+        store.detect.apply_sample(mut s, studied(), T0)?
+        let left = sampled(mut s, studied(), T0, 360)?
+        let slept = sampled(mut s, idled(), left, 60)?
+        let woke = slept + 10 * HOUR
+        store.detect.apply_sample(mut s, studied(), woke)?
+        let end = sampled(mut s, studied(), woke, 360)?
+        let _ = store.sessions.stop_session(mut s, 0, end)?
+        // Study 30 minutes, asleep, idle 5 until Stop.
+        let second = end + HOUR
+        let _ = store.sessions.start_session(mut s, econ, second)?
+        store.detect.apply_sample(mut s, studied(), second)?
+        let down = sampled(mut s, studied(), second, 360)?
+        let up = down + 2 * HOUR
+        store.detect.apply_sample(mut s, idled(), up)?
+        let stop = sampled(mut s, idled(), up, 60)?
+        let _ = store.sessions.stop_session(mut s, 0, stop)?
+
+        let data = read(mut s, stop)?
+        assert runs_of(data.sessions[0]) == "0..1800000 idle, ${slept - T0}..${slept - T0} sleep, ${woke - T0}..${end - T0} stop"
+        assert runs_of(data.sessions[1]) == "${second - T0}..${down - T0} sleep, ${up - T0}..${up - T0} idle"
+        assert data.sessions[0].focused_s == 3600 && data.sessions[0].idle_s == 300
+        assert data.sessions[1].focused_s == 1800 && data.sessions[1].idle_s == 300
+    }
+}
+
+test "the store's own samples: a press is kept and an ignored overlay has none" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add_subject(mut s, "Econ", .None)?
+        let yt = rule_id(mut s, "YouTube")?
+        let _ = store.sessions.start_session(mut s, econ, T0)?
+        store.detect.apply_sample(mut s, studied(), T0)?
+        let at = sampled(mut s, studied(), T0, 120)?
+        let want: Vec<rules.StatsBlock> = []
+        // Back to work, pressed 2 s after it came up; then ignored; then Allow 5 min.
+        at = sampled(mut s, barred(yt), at, 1)?
+        store.detect.lockin_respond(mut s, .Back, at + 2000)?
+        want.push(rules.StatsBlock { rule_id: yt.clone(), at, response: .Some(.Back), responded_at: .Some(at + 2000) })
+        at = sampled(mut s, studied(), at, 6)?
+        at = sampled(mut s, barred(yt), at, 1)?
+        want.push(rules.StatsBlock { rule_id: yt.clone(), at, response: .Some(.Ignored), responded_at: .None })
+        at = sampled(mut s, studied(), at, 6)?
+        at = sampled(mut s, barred(yt), at, 1)?
+        store.detect.lockin_respond(mut s, .Allow5, at + 700)?
+        want.push(rules.StatsBlock { rule_id: yt.clone(), at, response: .Some(.Allow5), responded_at: .Some(at + 700) })
+        at = sampled(mut s, studied(), at, 72)?
+        // Still showing at Stop: ignored.
+        at = sampled(mut s, barred(yt), at, 1)?
+        want.push(rules.StatsBlock { rule_id: yt.clone(), at, response: .Some(.Ignored), responded_at: .None })
+        let _ = store.sessions.stop_session(mut s, 0, at)?
+        let data = read(mut s, at)?
+        assert data.sessions[0].blocks == want
+    }
+}

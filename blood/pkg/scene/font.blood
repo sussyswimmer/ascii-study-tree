@@ -1,0 +1,522 @@
+/// A small TrueType reader and rasteriser for the one monospace font the garden and the charts are drawn with. A glyph comes out as the share of each
+/// pixel it covers, so the same font gives the same masks on every computer. A broken font draws blanks: nothing here reads past its bytes.
+namespace scene.font
+
+/// How deep composite glyphs may nest, and how many parts one glyph may be made of.
+const DEEPEST: u32 = 8
+const MOST_PARTS: u32 = 256
+/// How far, in pixels, a straight piece may stray from the curve it stands for, and how many pieces a curve takes at most.
+const STRAY: f64 = 0.002
+const MOST_PIECES: f64 = 64.0
+/// The largest size, in pixels an em, and the furthest from the cell a glyph is drawn.
+const LARGEST: f64 = 4096.0
+const FURTHEST: f64 = 1000000.0
+
+/// A font read once. Its heights and widths are in ems: times the size in pixels they give pixels.
+pub struct Font {
+    priv data: Vec<u8>
+    priv units: f64
+    priv glyphs: u64
+    priv loca: scene.font.Table
+    priv long_loca: bool
+    priv glyf: scene.font.Table
+    priv hmtx: scene.font.Table
+    priv widths: u64
+    /// The character map in use, up to the end of its table.
+    priv cmap: scene.font.Table
+    priv full_map: bool
+    /// Above the baseline, and below it (negative).
+    pub ascent: f64
+    pub descent: f64
+    pub line_gap: f64
+    /// The height of a flat capital, or 0 where the font does not say.
+    pub cap: f64
+    /// How far one letter moves the next: the width of `H`, which every letter of a monospace font shares.
+    pub advance: f64
+}
+
+/// Where a table lies in the font's bytes.
+@derive(Copy)
+priv struct Table { at: u64, len: u64 }
+
+@derive(Copy)
+priv struct Point { x: f64, y: f64, on: bool }
+
+/// A glyph's outline in font units: its points, and for each contour the count of points up to its end.
+priv struct Outline { points: Vec<scene.font.Point>, ends: Vec<u64> }
+
+/// The box a glyph's ink fills, in pixels from its origin on the baseline: to the left and right, and up and down from the baseline. Left is negative for
+/// ink that starts right of the origin, and down for ink that stays above the baseline.
+@derive(Copy, Eq, Show)
+pub struct Ink { left: f64, right: f64, up: f64, down: f64 }
+
+priv fn u8_at(d: [u8], at: u64) -> u64 fails { std.Malformed } {
+    if at >= d.len() { fail std.Malformed { at: at } }
+    d[at].to_u64()
+}
+
+priv fn u16_at(d: [u8], at: u64) -> u64 fails { std.Malformed } {
+    if at + 2 > d.len() { fail std.Malformed { at: at } }
+    (d[at].to_u64() << 8) | d[at + 1].to_u64()
+}
+
+priv fn u32_at(d: [u8], at: u64) -> u64 fails { std.Malformed } { (u16_at(d, at)? << 16) | u16_at(d, at + 2)? }
+
+priv fn signed(v: u64, half: u64) -> f64 { if v < half { v.to_f64() } else { v.to_f64() - 2.0 * half.to_f64() } }
+
+priv fn i16_at(d: [u8], at: u64) -> f64 fails { std.Malformed } { signed(u16_at(d, at)?, 0x8000) }
+
+/// A table by its four-letter tag, or nothing.
+priv fn table(d: [u8], tag: u64) -> Option<scene.font.Table> fails { std.Malformed } {
+    let count = u16_at(d, 4)?
+    for i in 0..count {
+        let at = 12 + 16 * i
+        if u32_at(d, at)? == tag {
+            let t = Table { at: u32_at(d, at + 8)?, len: u32_at(d, at + 12)? }
+            if t.at + t.len > d.len() { fail std.Malformed { at: at } }
+            return .Some(t)
+        }
+    }
+    .None
+}
+
+/// A table the font cannot do without, at least `least` bytes long.
+priv fn needed(d: [u8], tag: u64, least: u64) -> scene.font.Table fails { std.Malformed } {
+    let found = table(d, tag)?
+    let .Some(t) = found else { fail std.Malformed { at: 12 } }
+    if t.len < least { fail std.Malformed { at: t.at } }
+    t
+}
+
+/// Reads a font's tables. Fails for a file that is not a TrueType font, or one that lacks what drawing needs.
+pub fn Font.parse(bytes: [u8]) -> scene.font.Font fails { std.Malformed } {
+    let d = bytes
+    let kind = u32_at(d, 0)?
+    if kind != 0x00010000 && kind != 0x74727565 { fail std.Malformed { at: 0 } }
+    let head = needed(d, 0x68656164, 54)?
+    let units = u16_at(d, head.at + 18)?
+    if units < 16 || units > 16384 { fail std.Malformed { at: head.at + 18 } }
+    let long_loca = u16_at(d, head.at + 50)? == 1
+    let maxp = needed(d, 0x6d617870, 6)?
+    let glyphs = u16_at(d, maxp.at + 4)?
+    let hhea = needed(d, 0x68686561, 36)?
+    let widths = u16_at(d, hhea.at + 34)?
+    if widths == 0 { fail std.Malformed { at: hhea.at + 34 } }
+    let hmtx = needed(d, 0x686d7478, 4 * widths)?
+    let loca = needed(d, 0x6c6f6361, (glyphs + 1) * (if long_loca { 4u64 } else { 2u64 }))?
+    let glyf = needed(d, 0x676c7966, 0)?
+    let em = units.to_f64()
+    // The lines' heights are in hhea, unless OS/2 says its own are the ones to use.
+    let lines = hhea.at + 4
+    let cap: f64 = 0.0
+    let os2 = table(d, 0x4f532f32)?
+    if os2 is .Some(t) {
+        if t.len >= 74 && u16_at(d, t.at + 62)? & 0x80 != 0 { lines = t.at + 68 }
+        if t.len >= 90 && u16_at(d, t.at)? >= 2 { cap = i16_at(d, t.at + 88)? / em }
+    }
+    let (cmap, full_map) = pick_map(d)?
+    let font = Font {
+        data: Vec.with_capacity<u8>(d.len()), units: em, glyphs, loca, long_loca, glyf, hmtx, widths, cmap, full_map,
+        ascent: i16_at(d, lines)? / em, descent: i16_at(d, lines + 2)? / em, line_gap: i16_at(d, lines + 4)? / em, cap, advance: 0.0,
+    }
+    font.data.push_bytes(d)
+    font.advance = font.advance_of(0x48)
+    font
+}
+
+/// The widest map of Unicode the font has: every character (format 12), else the first 65,536 (format 4).
+priv fn pick_map(d: [u8]) -> (scene.font.Table, bool) fails { std.Malformed } {
+    let t = needed(d, 0x636d6170, 4)?
+    let best: Option<scene.font.Table> = .None
+    for i in 0..u16_at(d, t.at + 2)? {
+        let at = t.at + 4 + 8 * i
+        let platform = u16_at(d, at)?
+        let encoding = u16_at(d, at + 2)?
+        let offset = u32_at(d, at + 4)?
+        if offset >= t.len { fail std.Malformed { at: at } }
+        let sub = Table { at: t.at + offset, len: t.len - offset }
+        let format = u16_at(d, sub.at)?
+        if format == 12 && ((platform == 3 && encoding == 10) || platform == 0) { return (sub, true) }
+        if format == 4 && ((platform == 3 && encoding == 1) || platform == 0) { best = .Some(sub) }
+    }
+    let .Some(sub) = best else { fail std.Malformed { at: t.at } }
+    (sub, false)
+}
+
+/// The glyph of a character in a format 12 map: groups of 12 bytes, in order.
+priv fn in_full_map(d: [u8], cp: u64) -> u64 fails { std.Malformed } {
+    let lo: u64 = 0
+    let hi: u64 = u32_at(d, 12)?
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let at = 16 + 12 * mid
+        // A count past the end of the table is a broken one.
+        if at + 12 > d.len() { hi = mid } else {
+            if cp > u32_at(d, at + 4)? { lo = mid + 1 } else {
+                let first = u32_at(d, at)?
+                if cp >= first { return u32_at(d, at + 8)? + (cp - first) }
+                hi = mid
+            }
+        }
+    }
+    0
+}
+
+/// The glyph of a character in a format 4 map: segments in order of their last character.
+priv fn in_short_map(d: [u8], cp: u64) -> u64 fails { std.Malformed } {
+    if cp > 0xffff { return 0 }
+    let count = u16_at(d, 6)? / 2
+    let lo: u64 = 0
+    let hi: u64 = count
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if u16_at(d, 14 + 2 * mid)? < cp { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == count { return 0 }
+    let first = u16_at(d, 16 + 2 * (count + lo))?
+    if cp < first { return 0 }
+    let delta = u16_at(d, 16 + 2 * (2 * count + lo))?
+    let slot = 16 + 2 * (3 * count + lo)
+    let offset = u16_at(d, slot)?
+    if offset == 0 { return (cp + delta) & 0xffff }
+    let glyph = u16_at(d, slot + offset + 2 * (cp - first))?
+    if glyph == 0 { 0 } else { (glyph + delta) & 0xffff }
+}
+
+/// The glyph of a character, 0 when the font has none.
+priv fn Font.glyph(font: scene.font.Font, cp: u32) -> u64 {
+    let d: [u8] = font.data[font.cmap.at..font.cmap.at + font.cmap.len]
+    let glyph = if font.full_map { in_full_map(d, cp.to_u64()) ?? 0 } else { in_short_map(d, cp.to_u64()) ?? 0 }
+    if glyph < font.glyphs { glyph } else { 0 }
+}
+
+/// Whether the font can draw a character. A space counts: it is drawn as nothing.
+pub fn Font.has(font: scene.font.Font, cp: u32) -> bool { font.glyph(cp) != 0 }
+
+/// How far a character moves the next one, in ems. Marks that sit on the letter before them have none.
+pub fn Font.advance_of(font: scene.font.Font, cp: u32) -> f64 {
+    let glyph = font.glyph(cp)
+    let slot = if glyph < font.widths { glyph } else { font.widths - 1 }
+    (u16_at(font.data, font.hmtx.at + 4 * slot) ?? 0).to_f64() / font.units
+}
+
+/// Adds a glyph's outline to `out`. `parts` counts the glyphs read for one character, so a font whose parts hold one another ends here.
+priv fn Font.trace(font: scene.font.Font, glyph: u64, depth: u32, mut parts: u32, mut out: scene.font.Outline) fails { std.Malformed } {
+    parts += 1
+    if glyph >= font.glyphs || depth > DEEPEST || parts > MOST_PARTS { fail std.Malformed { at: font.glyf.at } }
+    let data: [u8] = font.data
+    let from: u64 = 0
+    let to: u64 = 0
+    if font.long_loca {
+        from = u32_at(data, font.loca.at + 4 * glyph)?
+        to = u32_at(data, font.loca.at + 4 * glyph + 4)?
+    } else {
+        from = 2 * u16_at(data, font.loca.at + 2 * glyph)?
+        to = 2 * u16_at(data, font.loca.at + 2 * glyph + 2)?
+    }
+    if from == to { return }
+    if from > to || to > font.glyf.len { fail std.Malformed { at: font.loca.at } }
+    let d: [u8] = data[font.glyf.at + from..font.glyf.at + to]
+    let contours = u16_at(d, 0)?
+    if contours < 0x8000 { trace_simple(d, contours, mut out)? } else { font.trace_parts(d, depth, mut parts, mut out)? }
+}
+
+priv fn trace_simple(d: [u8], contours: u64, mut out: scene.font.Outline) fails { std.Malformed } {
+    if contours == 0 { return }
+    let base = out.points.len()
+    let count: u64 = 0
+    for c in 0..contours {
+        let end = u16_at(d, 10 + 2 * c)? + 1
+        if end < count || (c > 0 && end == count) { fail std.Malformed { at: 10 + 2 * c } }
+        count = end
+        out.ends.push(base + end)
+    }
+    let at = 10 + 2 * contours
+    at += 2 + u16_at(d, at)?
+    let flags: Vec<u8> = Vec.with_capacity<u8>(count)
+    while flags.len() < count {
+        let flag = u8_at(d, at)?
+        at += 1
+        let times: u64 = 1
+        if flag & 8 != 0 {
+            times += u8_at(d, at)?
+            at += 1
+        }
+        for _i in 0..times { if flags.len() < count { flags.push(flag.to_u8()) } }
+    }
+    let x: f64 = 0.0
+    for i in 0..count {
+        x += step(d, mut at, flags[i].to_u64(), 2, 16)?
+        out.points.push(Point { x, y: 0.0, on: flags[i] & 1 != 0 })
+    }
+    let y: f64 = 0.0
+    for i in 0..count {
+        y += step(d, mut at, flags[i].to_u64(), 4, 32)?
+        out.points[base + i].y = y
+    }
+}
+
+/// One coordinate's move from the point before: a byte whose sign is a flag, two bytes, or none at all.
+priv fn step(d: [u8], mut at: u64, flag: u64, short: u64, same: u64) -> f64 fails { std.Malformed } {
+    if flag & short != 0 {
+        let v = u8_at(d, at)?.to_f64()
+        at += 1
+        return if flag & same != 0 { v } else { -v }
+    }
+    if flag & same != 0 { return 0.0 }
+    let v = i16_at(d, at)?
+    at += 2
+    v
+}
+
+/// A glyph made of others, each moved and perhaps turned or scaled, such as a letter with its accent.
+priv fn Font.trace_parts(font: scene.font.Font, d: [u8], depth: u32, mut parts: u32, mut out: scene.font.Outline) fails { std.Malformed } {
+    let base = out.points.len()
+    let at: u64 = 10
+    loop {
+        let flags = u16_at(d, at)?
+        let glyph = u16_at(d, at + 2)?
+        at += 4
+        let wide = flags & 1 != 0
+        let first = if wide { u16_at(d, at)? } else { u8_at(d, at)? }
+        let second = if wide { u16_at(d, at + 2)? } else { u8_at(d, at + 1)? }
+        at += if wide { 4u64 } else { 2u64 }
+        let xx: f64 = 1.0
+        let xy: f64 = 0.0
+        let yx: f64 = 0.0
+        let yy: f64 = 1.0
+        if flags & 8 != 0 {
+            xx = i16_at(d, at)? / 16384.0
+            yy = xx
+            at += 2
+        } else if flags & 0x40 != 0 {
+            xx = i16_at(d, at)? / 16384.0
+            yy = i16_at(d, at + 2)? / 16384.0
+            at += 4
+        } else if flags & 0x80 != 0 {
+            xx = i16_at(d, at)? / 16384.0
+            xy = i16_at(d, at + 2)? / 16384.0
+            yx = i16_at(d, at + 4)? / 16384.0
+            yy = i16_at(d, at + 6)? / 16384.0
+            at += 8
+        }
+        let start = out.points.len()
+        font.trace(glyph, depth + 1, mut parts, mut out)?
+        for i in start..out.points.len() {
+            let p = out.points[i]
+            out.points[i].x = p.x * xx + p.y * yx
+            out.points[i].y = p.x * xy + p.y * yy
+        }
+        let dx: f64 = 0.0
+        let dy: f64 = 0.0
+        if flags & 2 != 0 {
+            let half: u64 = if wide { 0x8000 } else { 0x80 }
+            dx = signed(first, half)
+            dy = signed(second, half)
+            if flags & 0x800 != 0 {
+                dx *= xx.hypot(xy)
+                dy *= yx.hypot(yy)
+            }
+        } else {
+            // The part is moved so that one of its points lands on one of the glyph's so far.
+            if base + first >= start || start + second >= out.points.len() { fail std.Malformed { at: at } }
+            dx = out.points[base + first].x - out.points[start + second].x
+            dy = out.points[base + first].y - out.points[start + second].y
+        }
+        for i in start..out.points.len() {
+            out.points[i].x += dx
+            out.points[i].y += dy
+        }
+        if flags & 0x20 == 0 { return }
+    }
+}
+
+/// A character's outline, empty where the font has none or its glyph is broken.
+priv fn Font.outline(font: scene.font.Font, cp: u32) -> scene.font.Outline {
+    let out = Outline { points: [], ends: [] }
+    let glyph = font.glyph(cp)
+    if glyph == 0 { return out }
+    let parts: u32 = 0
+    let whole = try { font.trace(glyph, 0, mut parts, mut out)?; true } catch { std.Malformed { .. } => false }
+    if whole { out } else { Outline { points: [], ends: [] } }
+}
+
+/// The area under a glyph's edges, kept cell by cell: running along a row, the sum so far is the share of each pixel inside the outline.
+priv struct Area { sums: Vec<f64>, w: u64, h: u64 }
+
+/// Adds the part of an edge that lies in one row: `tall` of it (negative when it runs up), from `xa` to `xb`. Everything right of it gains that much.
+priv fn Area.add(mut a: scene.font.Area, row: u64, xa: f64, xb: f64, tall: f64) {
+    let right = a.w.to_f64()
+    let l = xa.min(xb)
+    let r = xa.max(xb)
+    if l >= right { return }
+    let start = row * a.w
+    if r <= 0.0 {
+        a.sums[start] += tall
+        return
+    }
+    let wide = r - l
+    // What lies left of the cell covers its rows from the first pixel on, and what lies right of it covers nothing.
+    if l < 0.0 { a.sums[start] += tall * (-l / wide) }
+    let x = l.max(0.0)
+    let end = r.min(right)
+    let col = x.floor().to_u64()
+    loop {
+        if col >= a.w { return }
+        let c = col.to_f64()
+        let stop = end.min(c + 1.0)
+        let part = if wide > 0.0 { tall * ((stop - x) / wide) } else { tall }
+        let beyond = (x + stop) / 2.0 - c
+        a.sums[start + col] += part * (1.0 - beyond)
+        if col + 1 < a.w { a.sums[start + col + 1] += part * beyond }
+        if stop >= end { return }
+        x = stop
+        col += 1
+    }
+}
+
+/// Adds a straight edge, cut to the cell's rows.
+priv fn Area.line(mut a: scene.font.Area, x0: f64, y0: f64, x1: f64, y1: f64) {
+    if y0 == y1 { return }
+    let down = y1 > y0
+    let (tx, ty) = if down { (x0, y0) } else { (x1, y1) }
+    let (bx, by) = if down { (x1, y1) } else { (x0, y0) }
+    let top = ty.max(0.0)
+    let end = by.min(a.h.to_f64())
+    if top >= end { return }
+    let slope = (bx - tx) / (by - ty)
+    let row = top.floor().to_u64()
+    let y = top
+    let x = tx + (top - ty) * slope
+    while row < a.h && y < end {
+        let stop = end.min(row.to_f64() + 1.0)
+        let tall = stop - y
+        let next = if stop >= by { bx } else { tx + (stop - ty) * slope }
+        a.add(row, x, next, if down { tall } else { -tall })
+        x = next
+        y = stop
+        row += 1
+    }
+}
+
+/// Adds a curve with one control point, as straight pieces too short to tell from it.
+priv fn Area.curve(mut a: scene.font.Area, x0: f64, y0: f64, cx: f64, cy: f64, x1: f64, y1: f64) {
+    let bend = (x0 - 2.0 * cx + x1).hypot(y0 - 2.0 * cy + y1)
+    let pieces = (bend / (4.0 * STRAY)).sqrt().ceil().max(1.0).min(MOST_PIECES)
+    let px = x0
+    let py = y0
+    for i in 1..pieces.to_u64() + 1 {
+        let t = i.to_f64() / pieces
+        let u = 1.0 - t
+        let qx = u * u * x0 + 2.0 * u * t * cx + t * t * x1
+        let qy = u * u * y0 + 2.0 * u * t * cy + t * t * y1
+        a.line(px, py, qx, qy)
+        px = qx
+        py = qy
+    }
+}
+
+/// Adds a closed contour. Between two control points in a row lies a point of the outline, halfway.
+priv fn Area.contour(mut a: scene.font.Area, p: [scene.font.Point]) {
+    let n = p.len()
+    if n < 2 { return }
+    let last = p[n - 1]
+    let start = if p[0].on { p[0] } else if last.on { last } else { Point { x: (p[0].x + last.x) / 2.0, y: (p[0].y + last.y) / 2.0, on: true } }
+    let at = start
+    let bend: Option<scene.font.Point> = .None
+    for q in p {
+        if bend is .Some(c) {
+            if q.on {
+                a.curve(at.x, at.y, c.x, c.y, q.x, q.y)
+                at = q
+                bend = .None
+            } else {
+                let mx = (c.x + q.x) / 2.0
+                let my = (c.y + q.y) / 2.0
+                a.curve(at.x, at.y, c.x, c.y, mx, my)
+                at = Point { x: mx, y: my, on: true }
+                bend = .Some(q)
+            }
+        } else if q.on {
+            a.line(at.x, at.y, q.x, q.y)
+            at = q
+        } else { bend = .Some(q) }
+    }
+    if bend is .Some(c) { a.curve(at.x, at.y, c.x, c.y, start.x, start.y) } else { a.line(at.x, at.y, start.x, start.y) }
+}
+
+/// A character's coverage, 0 to 255, in a cell of `cell_w` by `cell_h` pixels, row by row from the top: `px` pixels an em, its origin at `x`, its baseline
+/// `baseline` below the cell's top. What falls outside the cell is cut off. A character the font lacks gives an empty cell.
+pub fn Font.mask(font: scene.font.Font, cp: u32, px: f64, cell_w: u32, cell_h: u32, x: f64, baseline: f64) -> Vec<u8> {
+    font.mask_wide(cp, px, 1.0, cell_w, cell_h, x, baseline)
+}
+
+/// `mask` with the glyph `stretch` times as wide as the font draws it, for a cell narrower or wider than a letter's own advance.
+pub fn Font.mask_wide(font: scene.font.Font, cp: u32, px: f64, stretch: f64, cell_w: u32, cell_h: u32, x: f64, baseline: f64) -> Vec<u8> {
+    let w = cell_w.to_u64()
+    let h = cell_h.to_u64()
+    let out: Vec<u8> = Vec.filled(w * h, 0u8)
+    // A size that is not a number fails these too.
+    let fits = px > 0.0 && px <= LARGEST && stretch > 0.0 && stretch * px <= LARGEST && x.abs() <= FURTHEST && baseline.abs() <= FURTHEST
+    if !fits || w == 0 || h == 0 { return out }
+    let glyph = font.outline(cp)
+    if glyph.ends.len() == 0 { return out }
+    let sy = px / font.units
+    let sx = sy * stretch
+    for p in mut glyph.points {
+        p.x = x + p.x * sx
+        p.y = baseline - p.y * sy
+    }
+    let area = Area { sums: Vec.filled(w * h, 0.0f64), w, h }
+    let from: u64 = 0
+    for end in glyph.ends {
+        area.contour(glyph.points[from..end])
+        from = end
+    }
+    for row in 0..h {
+        let sum: f64 = 0.0
+        for col in 0..w {
+            sum += area.sums[row * w + col]
+            // Contours that run round the same way add up where they lie over one another, and stay covered once. The hair keeps a full pixel full.
+            out[row * w + col] = (sum.abs() * 256.0 + 0.000001).floor().min(255.0).to_u8()
+        }
+    }
+    out
+}
+
+/// The box a character's ink fills at `px` pixels an em. All zeros for a character that draws nothing.
+pub fn Font.ink(font: scene.font.Font, cp: u32, px: f64) -> scene.font.Ink {
+    let glyph = font.outline(cp)
+    let k = px / font.units
+    let box: Option<(f64, f64, f64, f64)> = .None
+    let from: u64 = 0
+    for end in glyph.ends {
+        let p = glyph.points[from..end]
+        let n = p.len()
+        for i in 0..n {
+            // The curve's own furthest points, not its control points, which stand outside it.
+            let here = p[i]
+            let before = p[(i + n - 1) % n]
+            let after = p[(i + 1) % n]
+            let (ax, bx) = reach(here.x, here.on, before.x, before.on, after.x, after.on)
+            let (ay, by) = reach(here.y, here.on, before.y, before.on, after.y, after.on)
+            box = if box is .Some((l, r, d, u)) { .Some((l.min(ax), r.max(bx), d.min(ay), u.max(by))) } else { .Some((ax, bx, ay, by)) }
+        }
+        from = end
+    }
+    let .Some((l, r, d, u)) = box else { return Ink { left: 0.0, right: 0.0, up: 0.0, down: 0.0 } }
+    Ink { left: -l * k, right: r * k, up: u * k, down: -d * k }
+}
+
+/// The lowest and highest value one coordinate takes over the stretch of outline a point shapes.
+priv fn reach(v: f64, on: bool, before: f64, before_on: bool, after: f64, after_on: bool) -> (f64, f64) {
+    if on { return (v, v) }
+    let a = if before_on { before } else { (before + v) / 2.0 }
+    let b = if after_on { after } else { (after + v) / 2.0 }
+    let lo = a.min(b)
+    let hi = a.max(b)
+    if v >= lo && v <= hi { return (lo, hi) }
+    let t = (a - v) / (a - 2.0 * v + b)
+    let most = (1.0 - t) * (1.0 - t) * a + 2.0 * (1.0 - t) * t * v + t * t * b
+    (lo.min(most), hi.max(most))
+}

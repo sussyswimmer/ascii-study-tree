@@ -1,0 +1,233 @@
+namespace scene.decor
+
+priv fn pin_of(l: Layout) -> str {
+    let text = ""
+    for p in l.places {
+        if text.len() > 0 { text.push("\n") }
+        text.push(p.id)
+        for x in [p.x, p.z, p.yaw] {
+            text.push(" ")
+            std.text.push_f64(mut text, x, 4)
+        }
+        text.push(" ${p.panels.len()}")
+    }
+    std.enc.hex_str(std.crypto.sha256(text))[0..16].clone()
+}
+
+test "decor: the places of three gardens are as pinned" {
+    std.test.assert_eq("garden 1", pin_of(Layout.of(1)), "a1cfe62b30d6797a")
+    std.test.assert_eq("garden 7", pin_of(Layout.of(7)), "154f076a859b374c")
+    std.test.assert_eq("garden 2026", pin_of(Layout.of(2026)), "b5be850884071fcb")
+}
+
+// ---- held to the garden's own modules (tools/vectors/decor.ts) ----
+
+@derive(std.Json)
+priv struct WantMesh { name: str, verts: u32, tris: u32, dots: u64, halo: u8, counts: Vec<f64>, colours: Vec<f64>, sums: Vec<f64>, bounds: Vec<f64>, at: Vec<Vec<f64>> }
+@derive(std.Json)
+priv struct WantPlace { id: str, form: str, at: Vec<f64>, feet: Vec<f64>, panels: Vec<f64> }
+@derive(std.Json)
+priv struct WantGarden { seed: u32, places: Vec<WantPlace>, grounded: Vec<str> }
+@derive(std.Json)
+priv struct WantBuilt { seed: u32, id: str, detail: u32, night: bool, mesh: WantMesh }
+@derive(std.Json)
+priv struct Want { points: Vec<f64>, gardens: Vec<WantGarden>, meshes: Vec<WantBuilt> }
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
+
+/// Every value weighted by its place in the list, so a swap shows.
+priv fn sum(list: [f64]) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..list.len() { s += list[i] * (i % 89 + 1).to_f64() }
+    s
+}
+priv fn sum32(list: [f32]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum8(list: [u8]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum_u32(list: [u32]) -> f64 { sum(list.map { x => x.to_f64() }) }
+
+/// The first and last colour of each ramp, since a ramp's number depends on what was built before.
+priv fn colours(pal: scene.Palette, ramps: [u16]) -> f64 {
+    let n = scene.TONES.to_u64()
+    let out: Vec<f64> = []
+    for r in ramps {
+        let at = r.to_u64() * n
+        for k in 0..3 { out.push(pal.rgb[(at + n - 1) * 3 + k] + 7.0 * pal.rgb[at * 3 + k]) }
+    }
+    sum(out)
+}
+
+/// Everything about a mesh in a few numbers, colours included.
+priv fn sums_of(pal: scene.Palette, m: scene.Mesh) -> Vec<f64> {
+    [sum32(m.pos), sum32(m.from), sum32(m.via), sum32(m.nrm), sum32(m.birth), sum32(m.span), sum32(m.ao), sum32(m.sway), sum32(m.tone), sum_u32(m.index), sum_u32(m.dots), sum8(m.gust), sum8(m.kind), colours(pal, m.ramp), colours(pal, m.dot_ramp)]
+}
+
+/// Notes each way a mesh is not the one wanted.
+priv fn same(mut wrong: Vec<str>, pal: scene.Palette, m: scene.Mesh, w: WantMesh) {
+    if m.verts != w.verts || m.tris != w.tris || m.dots.len() != w.dots {
+        wrong.push("${w.name}: ${m.verts} vertices, ${m.tris} triangles, ${m.dots.len()} dots")
+        return
+    }
+    let got = sums_of(pal, m)
+    // Each value may be a last place of an f32 off.
+    let slack = 1e-5 * m.verts.to_f64()
+    for i in 0..9 { if !near(got[i], w.sums[i], slack) { wrong.push("${w.name} list ${i}: ${got[i]} is not ${w.sums[i]}") } }
+    for i in 0..4 { if got[9 + i] != w.counts[i] { wrong.push("${w.name} count ${i}") } }
+    for i in 0..2 { if !near(got[13 + i], w.colours[i], 1e-9 * (1.0 + w.colours[i].abs())) { wrong.push("${w.name} colours ${i}") } }
+    let bounds = [m.top, m.floor, m.ball.x, m.ball.y, m.ball.z, m.ball.r]
+    for i in 0..6 { if !near(bounds[i], w.bounds[i], 1e-9) { wrong.push("${w.name} bound ${i}") } }
+    for row in w.at {
+        let v = row[0].to_u64()
+        for i in 0..3 {
+            if !near(m.pos[v * 3 + i].to_f64(), row[1 + i], 1e-5) { wrong.push("${w.name} pos ${v}") }
+            if !near(m.from[v * 3 + i].to_f64(), row[4 + i], 1e-5) { wrong.push("${w.name} from ${v}") }
+            if !near(m.via[v * 3 + i].to_f64(), row[7 + i], 1e-5) { wrong.push("${w.name} via ${v}") }
+            if !near(m.nrm[v * 3 + i].to_f64(), row[10 + i], 1e-5) { wrong.push("${w.name} nrm ${v}") }
+        }
+        let rest = [m.birth[v].to_f64(), m.span[v].to_f64(), m.ao[v].to_f64(), m.sway[v].to_f64(), m.tone[v].to_f64()]
+        for i in 0..5 { if !near(rest[i], row[13 + i], 1e-5) { wrong.push("${w.name} vertex ${v} value ${i}") } }
+    }
+}
+
+test "decor: every place, its feet and its panels are the garden's, and so is the land under them" {
+    provide { std.sys.Host } {
+        let wrong: Vec<str> = []
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/scene/vectors/decor.json")?)?
+        for g in want.gardens {
+            let l = Layout.of(g.seed)
+            assert l.places.len() == g.places.len()
+            for i in 0..l.places.len() {
+                let (p, w) = (l.places[i].clone(), g.places[i].clone())
+                assert p.id == w.id && "${p.form}".lower() == "form.${w.form}"
+                let got = [p.x, p.z, p.yaw, p.reach, p.tall, l.ground_under(p.x, p.z) ?? -99.0, if p.clear { 1.0 } else { 0.0 }, if p.brushed { 1.0 } else { 0.0 }]
+                for k in 0..8 { if !near(got[k], w.at[k], 1e-9) { wrong.push("${g.seed} ${p.id} ${k}: ${got[k]} is not ${w.at[k]}") } }
+                let feet: Vec<f64> = []
+                for c in p.feet { for v in [c.x, c.z, c.r] { feet.push(v) } }
+                let panels: Vec<f64> = []
+                for c in p.panels { for v in [c.x0, c.z0, c.x1, c.z1] { panels.push(v) } }
+                if p.feet.len().to_f64() != w.feet[0] || !near(sum(feet), w.feet[1], 1e-6) { wrong.push("${g.seed} ${p.id} feet") }
+                if p.panels.len().to_f64() != w.panels[0] || !near(sum(panels), w.panels[1], 1e-6) { wrong.push("${g.seed} ${p.id} panels") }
+            }
+            for n in 0..want.points.len() {
+                let stands = ""
+                for p in l.places { stands.push(if l.grounded(want.points[n], p) { "1" } else { "0" }) }
+                if stands != g.grounded[n] { wrong.push("${g.seed} at ${want.points[n]} points: ${stands}") }
+            }
+        }
+        std.test.assert_eq("places unlike the garden's", "${wrong}", "[]")
+    }
+}
+
+test "decor: every mesh, whole and far, by day and by night, is the garden's" {
+    provide { std.sys.Host } {
+        let wrong: Vec<str> = []
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/scene/vectors/decor.json")?)?
+        let pal = scene.mesh.palette()
+        let l = Layout.of(7)
+        for w in want.meshes {
+            if l.seed != w.seed { l = Layout.of(w.seed) }
+            let .Some(m) = build_decor(mut pal, l, w.id, if w.detail == 1 { .Far } else { .Whole }, w.night) else {
+                wrong.push("no ${w.id}")
+                continue
+            }
+            let .Some(at) = l.index_of(w.id) else {
+                wrong.push("no ${w.id}")
+                continue
+            }
+            same(mut wrong, pal, m, w.mesh)
+            let halo = if cut_out(l.places[at].form) { DECOR_HALO } else { 0 }
+            if halo != w.mesh.halo { wrong.push("${w.mesh.name} halo") }
+        }
+        std.test.assert_eq("decorations unlike the garden's", "${wrong}", "[]")
+        assert build_decor(mut pal, l, "gnome", .Whole, false) is .None
+    }
+}
+
+// ---- the catalogue and its places ----
+
+priv fn ids_of(from: u64, to: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let list = catalog()
+    for i in from..to { out.push(list[i].id.clone()) }
+    out
+}
+
+priv fn is_ramp(stops: [str]) -> bool {
+    if stops.is_empty() { return true }
+    if stops.len() < 2 { return false }
+    for c in stops {
+        if c.len() != 7 || !c.starts_with("#") { return false }
+        for i in 1..7 {
+            let b = c.byte(i)
+            if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) { return false }
+        }
+    }
+    true
+}
+
+test "decor: the catalogue is its 21 decorations with their hours, each with a look no brighter than a common plant" {
+    let want: [(str, f64); 6] = [("bench", 30.0), ("lantern", 50.0), ("fence", 60.0), ("pond", 70.0), ("birdbath", 80.0), ("beehive", 90.0)]
+    let list = catalog()
+    assert list.len() == 21
+    let lanterns: u64 = 0
+    for i in 0..21 {
+        let d = list[i].clone()
+        let (id, hours) = if i < 6 { (want[i].0.clone(), want[i].1) } else { ("lantern-${i - 4}", 50.0 + 10.0 * i.to_f64()) }
+        std.test.assert_eq("id", d.id, id)
+        assert d.hours == hours
+        // Each is drawn as what it is called.
+        let called = if i < 6 { id.clone() } else { "lantern" }
+        assert "${d.look.form}".lower() == "form.${called}"
+        assert !d.look.body.is_empty()
+        assert is_ramp(d.look.body) && is_ramp(d.look.trim) && is_ramp(d.look.accent) && is_ramp(d.look.detail) && is_ramp(d.look.dark) && is_ramp(d.look.glow)
+        assert d.look.bright > 0.5 && d.look.bright <= 1.0
+        assert d.look.tall > 0.0 && d.look.tall <= (if d.look.form == .Lantern { LANTERN_TALLEST } else { TALLEST })
+        if d.look.form == .Lantern { lanterns += 1 }
+    }
+    assert lanterns == RING
+    // A lantern lights its lamp and nothing else: no look asks for a pool of light on the ground.
+    assert !assets.DECORATIONS.contains("\"pool\"")
+    assert TALLEST == scene.plant_forms.height_band(.Legendary).1
+}
+
+/// Nothing but a lantern stands taller than the tallest plant; a lantern may reach this.
+const TALLEST: f64 = 1.15
+const LANTERN_TALLEST: f64 = 1.4
+
+priv fn spots(seed: u32, points: f64, ids: [str]) -> Vec<Spotted> {
+    let bed = DecorBed.new(seed)
+    let _ = bed.set_land(points)
+    let _ = bed.set(ids)
+    bed.places()
+}
+
+priv fn stands_as(wanted: [Spotted], p: Spotted) -> bool {
+    for w in wanted { if w.id == p.id { return w.x == p.x && w.y == p.y && w.z == p.z } }
+    false
+}
+
+test "decor: a place is fixed by the seed and the id, whatever else is earned or has grown" {
+    assert places_for(1) != places_for(7)
+    assert places_for(2026) == Layout.of(2026).places
+    assert Layout.of(7).index_of("gazebo") is .None
+    let all = ids_of(0, 21)
+    let whole = spots(7, FIRST_LAND, all)
+    assert whole.len() == 21
+    let back: Vec<str> = []
+    for i in 0..21 { back.push(all[20 - i].clone()) }
+    let some: [(Vec<str>, f64); 4] = [(["lantern-9"], FIRST_LAND), (["beehive", "bench"], 6000.0), (["lantern-16", "pond", "fence", "lantern"], 100000.0), (back, 15000.0)]
+    for (ids, points) in some {
+        let got = spots(7, points, ids)
+        assert got.len() == ids.len()
+        for p in got { assert stands_as(whole, p) }
+    }
+    // One by one, as they are earned: none ever moves.
+    let growing = DecorBed.new(7)
+    let _ = growing.set_land(FIRST_LAND)
+    for n in 1..22 {
+        assert growing.set(ids_of(0, n), .Some(n.to_f64() * 1000.0)) == 1
+        let _ = growing.set_land(FIRST_LAND + n.to_f64() * 600.0)
+        let now = growing.places()
+        assert now.len() == n
+        for p in now { assert stands_as(whole, p) }
+    }
+}

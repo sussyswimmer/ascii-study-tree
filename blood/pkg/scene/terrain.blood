@@ -1,0 +1,288 @@
+/// The grown world around the island: finds the plots a camera can see, builds their meshes when first needed, and keeps a bounded number of them.
+namespace scene.terrain
+
+/// Plots this close to the camera's target are built in full; out to MID they keep a quarter of their grass and plain shapes for trees, small things and
+/// flowers; further ones are bare ground, with each tree a stem and one shape so the skyline holds. World units.
+pub const NEAR: f64 = 10.0
+pub const MID: f64 = 24.0
+/// The world is looked up in square tiles this wide, so a plot is generated once and then found again.
+const TILE: f64 = 16.0
+/// The middle and the radius of a ball around a tile that holds everything any plot centred in the tile can show: half the tile's diagonal plus the
+/// furthest a tree reaches sideways, over the whole range of heights.
+const TILE_Y: f64 = (scene.world.TOP_MAX + scene.world.FLOOR) / 2.0
+const TILE_WIDE: f64 = TILE * 0.7071067811865476 + scene.world.REACH_MAX
+const TILE_HIGH: f64 = (scene.world.TOP_MAX - scene.world.FLOOR) / 2.0
+/// Most vertices kept in built meshes, and most tiles of plots. Older ones are dropped first; what the current frame shows is never dropped.
+pub const CAP_VERTS: u64 = 400000
+pub const CAP_TILES: u64 = 160
+/// Time a frame may spend looking up and building. Past it, plots wait for the next frame in a cheaper form. Bare ground gets a little longer, so new land shows at once.
+pub const BUILD_MS: f64 = 4.0
+pub const BARE_MS: f64 = 2.0
+/// The first build of a frame may start this long into the frame whatever it is expected to cost.
+const FIRST_BUILD_MS: f64 = 1.0
+/// Expected ms of one build at each detail before any has been timed.
+const FIRST_COST: [f64; 3] = [1.3, 0.4, 0.06]
+const CORNERS: [(f64, f64); 4] = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+
+/// Built details that may stand in for a wanted one while it waits, nearest first. A coarser one wins a tie: it is cheaper to draw.
+priv fn stand_ins(want: scene.scenery.Detail) -> [scene.scenery.Detail; 2] {
+    match want {
+        .Full => [.Light, .Bare]
+        .Light => [.Bare, .Full]
+        .Bare => [.Light, .Full]
+    }
+}
+
+/// A built mesh, its name, and when it was last shown.
+priv struct Piece { key: u64, mesh: scene.Mesh, used: u64 }
+/// The plots whose centres lie in one tile, in the order they grew, and when they were last looked at.
+priv struct Tile { plots: Vec<scene.world.Plot>, used: u64 }
+
+/// The land of one garden as the camera finds it.
+pub struct Terrain {
+    land: scene.world.Land
+    seed: u32
+    points: f64
+    count: u32
+    /// No plot's centre lies further than this from the tree.
+    edge: f64
+    /// Built meshes, in no order, and where each is among them by its name.
+    meshes: Vec<Piece>
+    at_key: Map<u64, u64>
+    /// Plots by the tile their centre lies in.
+    tiles: Map<u64, Tile>
+    /// Goes up with every use, so the smallest `used` is the oldest.
+    turn: u64
+    /// Vertices held in built meshes.
+    verts: u64
+    /// Plots shown in the last frame at each detail.
+    shown: [u32; 3]
+    /// True when the last frame ran out of time and showed some plots in another form, or not yet.
+    waiting: bool
+    /// Expected ms of one build at each detail, learned from the builds so far.
+    cost: [f64; 3]
+    /// Builds started in the current frame.
+    built: u32
+    /// When this frame's pick began and its budget, in ms, and the details a build was refused this frame for its cost.
+    began: f64
+    budget: f64
+    refused: [bool; 3]
+}
+
+pub fn Terrain.new(seed: u32, points: f64) -> scene.terrain.Terrain {
+    Terrain {
+        land: scene.world.Land.of(seed),
+        seed,
+        points,
+        count: scene.world.plot_count(points),
+        edge: edge_for(points),
+        meshes: [],
+        at_key: Map.new(),
+        tiles: Map.new(),
+        turn: 0,
+        verts: 0,
+        shown: [0, 0, 0],
+        waiting: false,
+        cost: FIRST_COST,
+        built: 0,
+        began: 0.0,
+        budget: BUILD_MS,
+        refused: [false, false, false],
+    }
+}
+
+/// The radius is the last finished ring; the ring being filled lies one spacing further, and a centre is nudged less than a spacing off its cell.
+priv fn edge_for(points: f64) -> f64 { scene.world.world_radius(points) + scene.world.SPACING * 2.5 }
+
+/// The world has grown to `points`. Growth only adds plots, and a plot's mesh depends only on the seed and its index, so every built mesh is kept; only
+/// the tiles' lists of plots are looked up again, and only when a plot was added.
+pub fn Terrain.grow(mut t: scene.terrain.Terrain, points: f64) {
+    let count = scene.world.plot_count(points)
+    t.points = points
+    if count == t.count { return }
+    t.count = count
+    t.edge = edge_for(points)
+    t.tiles.clear()
+}
+
+/// Plots in the world now, the island included.
+pub fn Terrain.plots(t: scene.terrain.Terrain) -> u32 { t.count }
+/// Meshes held.
+pub fn Terrain.pieces(t: scene.terrain.Terrain) -> u64 { t.meshes.len() }
+/// Tiles of plots held.
+pub fn Terrain.tiles_held(t: scene.terrain.Terrain) -> u64 { t.tiles.len() }
+
+/// A mesh's name: its plot and its detail.
+pub fn key_of(index: u32, detail: scene.scenery.Detail) -> u64 { index.to_u64() * 3 + detail.rank().to_u64() }
+
+/// A built mesh by its name. The names `pick` gives are good until the next pick.
+pub fn Terrain.mesh(t: scene.terrain.Terrain, key: u64) -> view scene.Mesh { t.meshes[t.at_key.lookup(key) ?? 0].mesh }
+
+/// The time in ms, from a clock that only goes forward.
+pub fn now_ms() -> f64 { std.perf.now_ns().to_f64() / 1000000.0 }
+
+/// The names of the meshes of every plot the camera can see, in the order to draw them. Cost follows what is in view, not the size of the garden.
+pub fn Terrain.pick(mut t: scene.terrain.Terrain, mut pal: scene.Palette, over: scene.land.Overhang, cam: scene.Camera, view_: scene.View, budget: f64 = BUILD_MS) -> Vec<u64> {
+    t.pick_by(mut pal, over, cam, view_, budget) { => now_ms() }
+}
+
+/// The same by a clock of the caller's, in ms. A clock that stands still never runs out of time.
+pub fn Terrain.pick_by(mut t: scene.terrain.Terrain, mut pal: scene.Palette, over: scene.land.Overhang, cam: scene.Camera, view_: scene.View, budget: f64, now: () -> f64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    t.waiting = false
+    t.built = 0
+    t.refused = [false, false, false]
+    t.shown = [0, 0, 0]
+    if t.count < 2 { return out }
+    t.began = now()
+    t.budget = budget
+    let deadline = t.began + budget
+    let used: u64 = 0
+
+    // Everything visible lies between the eye and the far corners of the view, so their box on the ground bounds the search.
+    let far = cam.far_from + cam.far_depth
+    let (tx, tz) = (cam.target.x, cam.target.z)
+    let (x0, z0) = (tx + view_.bx * cam.dist, tz + view_.bz * cam.dist)
+    let (x1, z1) = (x0, z0)
+    for c in CORNERS {
+        let (sx, sy) = c
+        let .Some((cx, cz)) = scene.camera.ground_under(cam, view_, sx * cam.half_w, sy * cam.half_h, far) else { continue }
+        x0 = x0.min(cx)
+        x1 = x1.max(cx)
+        z0 = z0.min(cz)
+        z1 = z1.max(cz)
+    }
+    let edge = t.edge
+    // A plot whose centre is outside the box can still have ground or a tree's crown in view.
+    let wide = scene.world.REACH_MAX
+    let ball = TILE_WIDE.hypot(TILE_HIGH)
+    for j in tile_at(z0 - wide, edge)..tile_at(z1 + wide, edge) + 1 {
+        for i in tile_at(x0 - wide, edge)..tile_at(x1 + wide, edge) + 1 {
+            if !scene.camera.sees(cam, view_, (i.to_f64() + 0.5) * TILE, TILE_Y, (j.to_f64() + 0.5) * TILE, ball) { continue }
+            let .Some(at) = t.tile(i, j, deadline, now) else { continue }
+            used += 1
+            // The tile lends its plots while they are shown, and gets them back.
+            let plots: Vec<scene.world.Plot> = []
+            t.tiles.with_value_mut(at) { held => std.mem.swap(mut held.plots, mut plots) }
+            for p in plots {
+                // The ball around the plot's own bounds: as wide as its furthest crown, from the lowest earth to its tallest tree.
+                let half = (p.top - scene.world.FLOOR) / 2.0
+                if !scene.camera.sees(cam, view_, p.x, scene.world.FLOOR + half, p.z, p.reach.hypot(half)) { continue }
+                let d = (p.x - tx).hypot(p.z - tz)
+                let want: scene.scenery.Detail = if d < NEAR { .Full } else if d < MID { .Light } else { .Bare }
+                if t.piece(mut pal, over, p, want, deadline, now) is .Some(key) { out.push(key) }
+            }
+            t.tiles.with_value_mut(at) { held => std.mem.swap(mut held.plots, mut plots) }
+        }
+    }
+    t.trim(out.len(), used)
+    out
+}
+
+/// The row or column of tiles a place lies in, kept to the world.
+priv fn tile_at(v: f64, edge: f64) -> i64 { (v.min(edge).max(-edge) / TILE).floor().to_i64() }
+
+/// Drops the oldest until the caps hold. The newest are this frame's own, so they stay: `shown` meshes and `seen` tiles.
+priv fn Terrain.trim(mut t: Terrain, shown: u64, seen: u64) {
+    if t.verts > CAP_VERTS && t.meshes.len() > shown {
+        let ages: Vec<(u64, u64)> = Vec.with_capacity(t.meshes.len())
+        for p in t.meshes { ages.push((p.used, p.key)) }
+        ages.sort()
+        let gone = ages.len() - shown
+        for i in 0..gone {
+            if t.verts <= CAP_VERTS { break }
+            let (_, key) = ages[i]
+            t.drop(key)
+        }
+    }
+    let keep = std.num.max(CAP_TILES, seen)
+    if t.tiles.len() > keep {
+        let ages: Vec<(u64, u64)> = Vec.with_capacity(t.tiles.len())
+        t.tiles.for_each { key, p => ages.push((p.used, key)) }
+        ages.sort()
+        for i in 0..ages.len() - keep { let _ = t.tiles.remove(ages[i].1) }
+    }
+}
+
+/// Lets go of a built mesh. The last one takes its place in the list.
+priv fn Terrain.drop(mut t: Terrain, key: u64) {
+    let .Some(at) = t.at_key.lookup(key) else { return }
+    let _ = t.at_key.remove(key)
+    let last = t.meshes.len() - 1
+    if at < last { t.meshes.swap(at, last) }
+    let .Some(old) = t.meshes.try_pop() else { return }
+    t.verts -= old.mesh.verts.to_u64()
+    if at < t.meshes.len() { let _ = t.at_key.put(t.meshes[at].key, at) }
+}
+
+/// Where the plots whose centres lie in tile (i, j) are held. Nothing comes back when the frame has no time left to look them up.
+priv fn Terrain.tile(mut t: Terrain, i: i64, j: i64, deadline: f64, now: () -> f64) -> Option<u64> {
+    // Tiles are numbered from a corner far outside any world, so one number names a tile.
+    let key = ((i + 0x8000) * 0x10000 + (j + 0x8000)).to_u64()
+    t.turn += 1
+    let turn = t.turn
+    if t.tiles.index_of_opt(key) is .Some(at) {
+        t.tiles.with_value_mut(at) { held => held.used = turn }
+        return .Some(at)
+    }
+    if now() > deadline {
+        t.waiting = true
+        return .None
+    }
+    let (x, z) = (i.to_f64() * TILE, j.to_f64() * TILE)
+    // Plot 0 is the island, which has a mesh of its own.
+    let plots = t.land.plots_in(t.points, x, z, x + TILE, z + TILE)
+    plots.retain { p => p.index > 0 && p.x >= x && p.x < x + TILE && p.z >= z && p.z < z + TILE }
+    .Some(t.tiles.put(key, .{ plots: move plots, used: turn }))
+}
+
+/// The mesh of a plot at the wanted detail, built now when it fits in what is left of the frame's time.
+/// When it does not, a mesh already built for the plot stands in, nearest detail first, so the plot shows and no build is wasted.
+/// Failing that, bare ground, which gets a little longer so new land shows at once. Nothing comes back when even that has to wait.
+priv fn Terrain.piece(mut t: Terrain, mut pal: scene.Palette, over: scene.land.Overhang, p: scene.world.Plot, want: scene.scenery.Detail, deadline: f64, now: () -> f64) -> Option<u64> {
+    if t.show(p.index, want) { return .Some(key_of(p.index, want)) }
+    if t.build(mut pal, over, p, want, deadline, now) { return .Some(key_of(p.index, want)) }
+    t.waiting = true
+    for detail in stand_ins(want) {
+        if t.show(p.index, detail) { return .Some(key_of(p.index, detail)) }
+    }
+    if want != .Bare && t.build(mut pal, over, p, .Bare, deadline, now) { return .Some(key_of(p.index, .Bare)) }
+    .None
+}
+
+/// Counts a plot's mesh as shown and newest, when it is held.
+priv fn Terrain.show(mut t: Terrain, index: u32, detail: scene.scenery.Detail) -> bool {
+    let .Some(at) = t.at_key.lookup(key_of(index, detail)) else { return false }
+    t.turn += 1
+    t.meshes[at].used = t.turn
+    t.shown[detail.rank().to_u64()] += 1
+    true
+}
+
+/// Builds a plot's mesh and shows it, when its expected cost still fits before the deadline. The expectation rises at once after a slow build and falls back slowly.
+/// The first build of a frame may start whatever its expected cost, so one slow build cannot lock a detail out for good, but only in the frame's first
+/// FIRST_BUILD_MS: lookups and then a slow build do not add up past the budget.
+priv fn Terrain.build(mut t: Terrain, mut pal: scene.Palette, over: scene.land.Overhang, p: scene.world.Plot, detail: scene.scenery.Detail, deadline: f64, now: () -> f64) -> bool {
+    let began = now()
+    let k = detail.rank().to_u64()
+    let end = deadline + if detail == .Bare { BARE_MS } else { 0.0 }
+    if began > end { return false }
+    if began + t.cost[k] > end && !(t.built == 0 && began - t.began <= FIRST_BUILD_MS) {
+        // Each frame a detail is refused for its cost with half the budget or more still left, the expectation eases a little, so a cost learned from one
+        // slow build cannot shut it out for good. Refused with less left, the time was short, not the estimate high, so a fair estimate is not pulled down.
+        if !t.refused[k] && end - began >= t.budget / 2.0 { t.cost[k] *= 0.95 }
+        t.refused[k] = true
+        return false
+    }
+    t.built += 1
+    let mesh = scene.land.build_plot(mut pal, t.land, p, detail, base.hash32(t.seed, p.index), over)
+    let took = now() - began
+    t.cost[k] += (took - t.cost[k]) * if took > t.cost[k] { 0.5 } else { 0.05 }
+    t.verts += mesh.verts.to_u64()
+    t.turn += 1
+    let key = key_of(p.index, detail)
+    let _ = t.at_key.put(key, t.meshes.len())
+    t.meshes.push(.{ key, mesh: move mesh, used: t.turn })
+    t.shown[k] += 1
+    true
+}

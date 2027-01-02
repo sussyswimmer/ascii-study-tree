@@ -1,0 +1,61 @@
+namespace store.settings
+
+const T0: i64 = 1800000000000
+
+// A garden in UTC. T0 is Friday 2027-01-15, 08:00.
+priv fn garden() -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } { store.schema.open_in_memory(base.zone.Zone.utc(), T0)? }
+
+priv fn said(mut s: store.Store, key: str, value: str) -> str needs { std.sys.Fs } {
+    set_setting(mut s, key, value, T0) catch { rules.names.Refused { message } => return message.clone() }
+    ""
+}
+
+test "settings round trip" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        set_setting(mut s, "motion", "paused", T0)?
+        set_setting(mut s, "motion", "on", T0 + 1)?
+        assert all(mut s)?.get_cloned_str("motion") == .Some("on")
+        assert all(mut s)?.contains_str(store.DEVICE_KEY)
+        for key: str in ["device_id", "Device_ID", " DEVICE_ID ", "", "hotkey.toggle", "widget.on", "close.told", "notify.streak.day", "titles.had"] {
+            assert said(mut s, key, "x") != ""
+        }
+        assert said(mut s, "k".repeat(65), "x") != ""
+    }
+}
+
+test "settings are capped" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        // The device id and `rules.seeded` are two of the 200.
+        assert all(mut s)?.len() == 2
+        for i: i64 in 2..store.SETTINGS_MAX { set_setting(mut s, "k${i}", "x", T0)? }
+        assert all(mut s)?.len().to_i64() == store.SETTINGS_MAX
+        assert said(mut s, "one-more", "x") == "Too many settings."
+        assert !all(mut s)?.contains_str("one-more")
+        // A key already kept can still change.
+        set_setting(mut s, "k2", "y", T0)?
+        assert value(mut s, "k2")? == .Some("y")
+    }
+}
+
+test "goals are checked" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        for v: str in ["1441", "-1", "+5", "abc", "", " 60", "60 ", "1.5", "99999999999999999999"] {
+            std.test.assert_eq(v, said(mut s, "goal.1", v), "A goal is 0 to 1440 minutes.")
+        }
+        assert !all(mut s)?.contains_str("goal.1")
+        set_setting(mut s, " goal.1 ", "060", T0)?
+        assert value(mut s, "goal.1")? == .Some("60")
+        set_setting(mut s, "goal.7", "1440", T0)?
+        set_setting(mut s, "goal.6", "0", T0)?
+        // Other keys are not goals.
+        set_setting(mut s, "goal.8", "lots", T0)?
+        set_setting(mut s, "goal.10", "lots", T0)?
+        assert store.read.get_garden(mut s, .None, T0)?.goals == [60, 120, 120, 120, 120, 0, 1440]
+    }
+}

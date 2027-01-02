@@ -1,0 +1,2 @@
+/// What every other package stands on: seeded numbers, vectors, colours and text helpers. No effects.
+Package { name: "base", version: "0.1.0" }

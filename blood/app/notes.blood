@@ -1,0 +1,355 @@
+/// The top line, the notes that stand in it one at a time, and what is said aloud (spec 2.4, 2.12).
+namespace app.notes
+
+/// How long a note shows, when within that it starts to fade, and in how many steps it fades: the window's own easing joins
+/// them into one.
+pub const SHOW_MS: i64 = 4500
+pub const FADE_MS: i64 = 3510
+pub const FADE_STEPS: i64 = 4
+
+pub struct State {
+    /// What went wrong last, in a plain sentence; "" when nothing did.
+    pub problem: str = ""
+    /// What a screen reader was last told, in the window's one quiet line of its own.
+    pub said: str = ""
+    /// The notes: the first shows, the rest wait their turn.
+    pub queue: Vec<rules.shell_collection.Note> = []
+    /// Counts every note ever queued.
+    pub count: i64 = 0
+    /// The note whose time is running, by its number; 0 when none is.
+    pub timed: i64 = 0
+    /// How many steps of its fade the note showing has taken.
+    pub faded: i64 = 0
+    /// Plants already announced: Stop here reports its plant, and the news of it comes too.
+    pub announced: Vec<str> = []
+    /// The unlocks of the last read; none before the first, when what is there is not news.
+    pub seen_unlocks: Option<Vec<rules.Unlock>> = .None
+    /// The lucky visitor of the last read; none before the first.
+    pub seen_visit: Option<Option<rules.Visit>> = .None
+    /// The note that says the what's-new card is waiting for room; "" when it is not.
+    pub waiting: str = ""
+    /// Whether this launch has said that the window titles were lost. Another garden does not make it be said again.
+    pub lost_told: bool = false
+    /// Where the pointer rests on the streak; none off it.
+    pub streak_at: Option<(f32, f32)> = .None
+    /// Counts the pointer's moves there: only the last one's rest brings the slip with the best streak.
+    pub streak_moves: i64 = 0
+    /// Whether that slip shows, until the pointer leaves the streak.
+    pub streak_tip: bool = false
+}
+
+pub fn State.new() -> State { State {} }
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// The note with this number has had its time.
+    Next(i64)
+    /// The note with this number takes a step of its fade.
+    Fade(i64)
+    /// The pointer is on the streak, there.
+    StreakOver { x: f32, y: f32 }
+    /// It left, or pressed.
+    StreakOut
+    /// It has rested since the move with this number.
+    StreakRest(i64)
+}
+
+// ---- what other screens ask of the notes ----
+
+/// Has a screen reader say something that is not otherwise on the page.
+pub fn say(mut s: app.State, text: str) { s.notes.said = text.clone() }
+
+/// A plant was planted: it is announced once, whoever reports it first. A plant luck had a hand in says so in place of the plain note.
+pub fn planted(mut s: app.State, p: rules.Planted, mut cmds: ui.Cmds<app.Msg>) {
+    if s.notes.announced.contains(p.id) { return }
+    s.notes.announced.push(p.id.clone())
+    let species = rules.plants.species_catalog()
+    let text = rules.lucky.lucky_plant_note(p.species, p.rarity, p.is_new, p.luck, species) ?? rules.shell_collection.plant_note(p.species, p.rarity, p.is_new, species)
+    push(mut s, text, rules.shell_collection.NoteKind { first: true }, mut cmds)
+}
+
+/// News whose card must wait for room says so under the top line, ahead of the notes that only wait their turn. With no text the card
+/// shows, and the note that said it was waiting goes.
+pub fn waiting(mut s: app.State, text: Option<str>, mut cmds: ui.Cmds<app.Msg>) {
+    match text {
+        .Some(words) => {
+            s.notes.waiting = words.clone()
+            push(mut s, words, rules.shell_collection.NoteKind { first: true }, mut cmds)
+        }
+        .None => {
+            let gone = s.notes.waiting.clone()
+            s.notes.waiting = ""
+            if gone == "" { return }
+            let kept: Vec<rules.shell_collection.Note> = []
+            for n in s.notes.queue { if n.text != gone { kept.push(n.clone()) } }
+            s.notes.queue = kept
+            s.owed = true
+            tend(mut s, mut cmds)
+        }
+    }
+}
+
+/// The note that shows now. None shows, or is said, while the garden opens, under onboarding, or with its window out of sight.
+pub fn head(s: app.State) -> Option<rules.shell_collection.Note> {
+    if !(s.opening is .Done) || !s.shown || s.onboarding.up || s.notes.queue.len() == 0 { return .None }
+    .Some(s.notes.queue[0].clone())
+}
+
+/// Whether anything stands at the top right: the top line, or a note alone in a garden with nothing to count yet.
+pub fn showing(s: app.State) -> bool { s.has_top_line() || head(s) is .Some(_) }
+
+// ---- the queue ----
+
+priv fn push(mut s: app.State, text: str, kind: rules.shell_collection.NoteKind, mut cmds: ui.Cmds<app.Msg>) {
+    s.notes.count += 1
+    s.notes.queue = rules.shell_collection.queue_note(s.notes.queue, text, s.notes.count, kind)
+    s.owed = true
+    tend(mut s, mut cmds)
+}
+
+/// Starts the time of the note that shows, if it is not running yet: a note queued behind it never cuts it short.
+pub fn tend(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(h) = head(s) else { return }
+    if s.notes.timed == h.n { return }
+    s.notes.timed = h.n
+    s.notes.faded = 0
+    // With motion paused it stands in its full light until it goes.
+    if !s.held_still() { for i in 0..FADE_STEPS { cmds.after(std.time.millis(fade_at(i)), app.Msg.Notes(.Fade(h.n))) } }
+    cmds.after(std.time.millis(SHOW_MS), app.Msg.Notes(.Next(h.n)))
+}
+
+/// When a step of the fade is taken, from the moment the words came up.
+priv fn fade_at(step: i64) -> i64 { FADE_MS + step * (SHOW_MS - FADE_MS) / FADE_STEPS }
+
+/// How much of its light is left after so many steps.
+priv fn light(steps: i64) -> f32 { 1.0 - std.num.min(steps, FADE_STEPS).to_f32() / FADE_STEPS.to_f32() }
+
+// ---- drawing ----
+
+/// The top line's own height and the room round its words.
+priv const LINE_H: f32 = 18.0
+priv const LINE_PAD_X: f32 = 8.0
+priv const LINE_PAD_Y: f32 = 3.0
+/// Where the top line stands from the window's top and right, and how far a note keeps from it.
+pub const LINE_TOP: f32 = 10.0
+pub const LINE_RIGHT: f32 = 14.0
+/// The light of words that are only said: too little to see, enough to be there.
+priv const UNSEEN: f32 = 0.002
+priv const NOTE_UNDER: f32 = 8.0
+priv const NOTE_BESIDE: f32 = 10.0
+
+/// The quiet top line at the top right: the streak, and today against its goal. A garden with no subjects has nothing to count yet.
+/// With it, unseen, what a screen reader hears.
+pub fn draw(s: app.State, mut v: ui.View<Msg>) {
+    let .Some(g) = s.read else { return }
+    if s.onboarding.up || s.opening is .Wait { return }
+    spoken(s, mut v, head(s))
+    draw_line(s, g, mut v, false)
+}
+
+/// The line itself. As a `ghost` it is the same line unseen and unsaid, to keep its room where a note stands beside it.
+priv fn draw_line(s: app.State, g: rules.Garden, mut v: ui.View<Msg>, ghost: bool) {
+    if !s.has_top_line() { return }
+    let line = rules.shell_onboard.top_line(g.today, g.streak)
+    let st = v.style(ui.Style { pad: ui.Insets.xy(LINE_PAD_X, LINE_PAD_Y), bg: if ghost { .None } else { .Some(app.theme.black()) }, opacity: if ghost { 0.0 } else { 1.0 } })
+    v.row("line", ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        if ghost { v.decorative() } else { v.describe_label("${line.streak}, ${line.best.lower()}, today ${line.day}") }
+        let font = ui.Font { line_height: LINE_H, trim_line_height: false, ..app.theme.mono(12.0) }
+        app.kit.text(mut v, "streak", line.streak, app.theme.text(font, app.theme.ink2()))
+        // Only the streak hears the pointer: the rest of the line lets it through to the garden.
+        if !ghost { v.on_input_masked(ui.InputMask.of(.Move).with(.Leave).with(.Down), streak_hover) }
+        let sep = v.style(ui.Style { pad: ui.Insets.xy(LINE_PAD_X, 0.0), color: .Some(app.theme.ink3()), font })
+        v.text("dot", "\u{00b7}", sep)
+        app.kit.text(mut v, "day", line.day, app.theme.text(font, app.theme.ink()))
+    }
+}
+
+priv fn streak_hover(move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Move => .Send(.StreakOver { x: e.rect.x + e.x, y: e.rect.y + e.y })
+        .Leave | .Down { button: _, clicks: _ } => .Send(.StreakOut)
+        _ => .Pass
+    }
+}
+
+/// How long the pointer rests on the streak before the best one shows, and how far under the pointer the slip stands.
+priv const TIP_MS: i64 = 500
+priv const TIP_UNDER: f32 = 18.0
+
+/// The best streak, in a slip by the pointer that rests on the streak. A screen reader has it from the line itself.
+priv fn draw_tip(s: app.State, g: rules.Garden, mut v: ui.View<Msg>) {
+    let .Some(at) = s.notes.streak_at else { return }
+    if !s.notes.streak_tip || !s.has_top_line() { return }
+    let words = rules.shell_onboard.top_line(g.today, g.streak).best
+    let font = ui.Font { line_height: 20.0, trim_line_height: false, ..app.theme.medium(app.theme.T_BODY) }
+    // Whole inside the window, with the room the top line keeps from its edge.
+    let wide = (app.faces.width(mut v, words, font) + 24.0).ceil()
+    let left = at.0.min(v.vp().w - LINE_RIGHT - wide).max(app.theme.RAIL).round()
+    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left, top: (at.1 + TIP_UNDER).round(), right: 0.0, bottom: 0.0 } })
+    v.col("streak-tip", ui.Box { style: place, w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        let slip = v.style(ui.Style { pad: ui.Insets.xy(11.0, 5.0), radius: app.theme.R_CTL, ..app.theme.card() })
+        v.row("slip", ui.Box { style: slip, w: .Hug, h: .Fixed(30.0), align: .Center }) { mut v =>
+            app.kit.text(mut v, "words", words, app.theme.text(font, app.theme.ink()))
+        }
+    }
+}
+
+/// What a screen reader hears, each in a quiet line of its own so that neither cuts the other off: what a screen said, and each note as
+/// it shows. Neither is seen: they share one point with next to no light, which is all a reader needs to find them.
+priv fn spoken(s: app.State, mut v: ui.View<Msg>, note: Option<rules.shell_collection.Note>) {
+    let unseen = v.style(ui.Style { opacity: UNSEEN, clip_children: true })
+    v.stack("spoken", ui.Box { style: unseen, w: .Fixed(1.0), h: .Fixed(1.0) }) { mut v =>
+        let face = v.style(app.theme.small())
+        if s.notes.said != "" {
+            v.text_box("said", s.notes.said, .Fixed(1.0), .Fixed(1.0), face)
+            v.describe_live_polite()
+        }
+        if note is .Some(n) {
+            v.stack_ix(n.n.to_u64(), ui.Box { w: .Fixed(1.0), h: .Fixed(1.0) }) { mut v =>
+                v.text_box("note", n.text, .Fixed(1.0), .Fixed(1.0), face)
+                v.describe_live_polite()
+            }
+        }
+    }
+}
+
+/// Over the garden and under the cards, where the pointer passes through: the note that shows, under the top line or, where a card
+/// leaves the line only a strip above it, to the line's left. `push` is how far a card beside the line pushes it left.
+pub fn draw_slips(s: app.State, mut v: ui.View<Msg>, push: f32) {
+    let .Some(g) = s.read else { return }
+    if s.onboarding.up || s.opening is .Wait { return }
+    let vp = v.vp()
+    draw_tip(s, g, mut v)
+    if head(s) is .Some(n) {
+        let shared = app.strip(s.beside(), vp.w)
+        let lined = s.has_top_line()
+        // A slip's hairline lies round its place, so it starts 1 sooner on every side. Beside the line it is a little taller than the
+        // line, and stands as much over it as under it.
+        let line_h = LINE_H + 2.0 * LINE_PAD_Y
+        let over = (std.f32.floor(app.theme.T_BODY * 1.45) + 2.0 * 3.0 - line_h) / 2.0
+        let top = if !lined { LINE_TOP } else if shared { LINE_TOP - over } else { LINE_TOP + line_h + NOTE_UNDER }
+        let room = vp.w - app.theme.RAIL - 28.0 - push
+        let place = v.style(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 14.0, top: top - 1.0, right: LINE_RIGHT + push - (if shared && lined { 0.0 } else { 1.0 }), bottom: 0.0 } })
+        v.col("note", ui.Box { style: place, w: .Fill, h: .Fill, align: .End }) { mut v =>
+            v.row("in", ui.Box { w: .Hug, h: .Hug, gap: NOTE_BESIDE - 1.0, align: .Center }) { mut v =>
+                v.stack_ix(n.n.to_u64(), ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    app.kit.slip(mut v, "note", n.text, app.kit.Slip { pad_y: if shared { 3.0 } else { 7.0 }, max_w: room, soft: !s.held_still(), light: light(s.notes.faded) })
+                }
+                if shared { draw_line(s, g, mut v, true) }
+            }
+        }
+    }
+}
+
+// ---- what happens ----
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    match move m {
+        .Next(n) => {
+            if s.notes.queue.len() > 0 && s.notes.queue[0].n == n {
+                let rest: Vec<rules.shell_collection.Note> = []
+                for i in 1..s.notes.queue.len() { rest.push(s.notes.queue[i].clone()) }
+                s.notes.queue = rest
+                s.owed = true
+            }
+            tend(mut s, mut cmds)
+        }
+        .Fade(n) => {
+            if s.notes.queue.len() > 0 && s.notes.queue[0].n == n {
+                s.notes.faded += 1
+                s.owed = true
+            }
+        }
+        .StreakOver { x, y } => {
+            // A slip that shows stays where it came up, as the pointer goes on over the words.
+            if s.notes.streak_tip { return }
+            s.notes.streak_at = .Some((x, y))
+            s.notes.streak_moves += 1
+            cmds.after(std.time.millis(TIP_MS), app.Msg.Notes(.StreakRest(s.notes.streak_moves)))
+        }
+        .StreakOut => {
+            s.notes.streak_at = .None
+            if s.notes.streak_tip { s.owed = true }
+            s.notes.streak_tip = false
+        }
+        .StreakRest(n) => {
+            if s.notes.streak_at is .Some(_) && n == s.notes.streak_moves && !s.notes.streak_tip {
+                s.notes.streak_tip = true
+                s.owed = true
+            }
+        }
+    }
+}
+
+/// What came of an Ask made with `s.ask(.Notes, tag, …)`. The notes ask for nothing.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = tag.len()
+    let _ = cmds.len()
+    if move a is .Bad(why) { s.notes.problem = why }
+}
+
+/// Something happened of its own accord.
+pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
+    match n {
+        .Read => read(mut s, mut cmds)
+        .Another => {
+            // Another garden took this one's place: nothing of the old one waits, and what the new one holds is not news. What was just said
+            // stands: it is how the change itself went.
+            s.notes = State { lost_told: s.notes.lost_told, count: s.notes.count, said: s.notes.said.clone() }
+            s.owed = true
+        }
+        .Goal(_) => {
+            // Today's goal reached: a short note shows under the top line and is said. The garden brings the rain itself.
+            push(mut s, rules.shell_onboard.GOAL_MET_TEXT, rules.shell_collection.NoteKind.plain(), mut cmds)
+        }
+        .Planted(p) => planted(mut s, p, mut cmds)
+        .Shown => {
+            lost(mut s, mut cmds)
+            tend(mut s, mut cmds)
+        }
+        .Opening => tend(mut s, mut cmds)
+        _ => {}
+    }
+}
+
+/// The garden was read: what came since the last read is news, and on the first read nothing is.
+priv fn read(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(g) = s.read else { return }
+    // Animals unlocked and decorations earned: one note for each kind, joining one already waiting.
+    let animals = rules.shell_collection.new_animals(s.notes.seen_unlocks, g.unlocks)
+    let decor = rules.shell_collection.new_decor(s.notes.seen_unlocks, g.unlocks)
+    s.notes.seen_unlocks = .Some(g.unlocks.clone())
+    if animals.len() > 0 {
+        s.notes.count += 1
+        s.notes.queue = rules.shell_collection.queue_animals(s.notes.queue, animals, s.notes.count, rules.plants.animal_catalog())
+        s.owed = true
+    }
+    if decor.len() > 0 {
+        s.notes.count += 1
+        s.notes.queue = rules.shell_collection.queue_decor(s.notes.queue, decor, s.notes.count, rules.plants.decor_catalog())
+        s.owed = true
+    }
+    // A lucky visitor come or gone. Its coming waits with the plants' notes, ahead of the others, and a visitor's note that still waits
+    // is dropped for this one.
+    let before = s.notes.seen_visit.clone()
+    s.notes.seen_visit = .Some(g.visit.clone())
+    for text in rules.lucky.visit_notes(before, g.visit, rules.visitors.visitor_catalog()) {
+        push(mut s, text, rules.shell_collection.NoteKind { first: g.visit is .Some(_), visit: true }, mut cmds)
+    }
+    lost(mut s, mut cmds)
+    tend(mut s, mut cmds)
+}
+
+/// macOS took back the permission to read window titles: said once a launch, when the garden is in sight to be read. A garden still in
+/// onboarding is asked there instead.
+priv fn lost(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(g) = s.read else { return }
+    if s.onboarding.up {
+        s.notes.lost_told = true
+        return
+    }
+    if !rules.mac.lost_note_due(g.tracker.titles, s.notes.lost_told) || !s.shown { return }
+    s.notes.lost_told = true
+    push(mut s, rules.mac.TITLES_LOST_NOTE, rules.shell_collection.NoteKind.plain(), mut cmds)
+}

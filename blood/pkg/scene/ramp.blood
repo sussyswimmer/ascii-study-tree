@@ -1,0 +1,157 @@
+/// The glyph ramp: which twelve glyphs of the font stand for light, lightest ink first. What was measured of each glyph goes in and the glyphs come out,
+/// so the choice can be checked against measurements of other engines' drawing.
+namespace scene.ramp
+
+/// The glyphs a ramp is picked from are printable ASCII without the space: glyph `i` is character `FIRST + i`.
+pub const GLYPHS: u64 = 94
+pub const FIRST: u32 = 33
+/// Steps in the glyph ramp, lightest ink to heaviest.
+pub const LEVELS: u64 = 12
+/// How much the ramp prefers a glyph whose ink is spread over the whole cell, against one a little closer in weight.
+const EVEN_PULL: f64 = 0.2
+/// How far from a level's share of ink a house glyph may weigh and still serve that level, in levels.
+const HOUSE_REACH: f64 = 2.0
+/// A letter's size against the cell's height. Capitals fill the cell: at its natural size the font leaves a good part of every row empty.
+pub const FILL: f64 = 1.25
+
+/// The house ramp, at every scale. The free choice turns on small differences in ink, and the same font weighs its glyphs differently at different scales:
+/// left to it, each screen builds the ground of other letters. So the choice starts from these glyphs and keeps each one that still serves its level.
+pub const HOUSE: str = "`'~/\\vCSQ%MW"
+
+/// Where text sits in a cell: capitals, `ascent` tall, centred top to bottom.
+pub fn baseline_for(cell_h: u32, ascent: f64) -> f64 { (cell_h.to_f64() + ascent) / 2.0 }
+
+/// A character as the garden's ramp draws it: capitals filling the cell, with the advance squeezed to the cell's width.
+pub fn glyph_mask(font: scene.font.Font, cp: u32, cell_w: u32, cell_h: u32) -> Vec<u8> {
+    let px = cell_h.to_f64() * FILL
+    let stretch = cell_w.to_f64() / (font.advance * px)
+    font.mask_wide(cp, px, stretch, cell_w, cell_h, 0.0, baseline_for(cell_h, font.ink(0x48, px).up))
+}
+
+/// What the ramp is picked by: a glyph's weight in its cell, and how evenly that ink is spread over the cell's rows and columns, 0 to 1. Glyphs that sit
+/// in two rows rule a surface with scanlines. The weight is 0 for a glyph that cannot serve. One whose ink lies in a single row is a lone dash, or was cut
+/// down to one by the cell: as the faintest glyph it would rule the dimmest surfaces with lines.
+pub fn measure(mask: [u8], cell_w: u32, cell_h: u32) -> (f64, f64) {
+    let w = cell_w.to_u64()
+    let h = cell_h.to_u64()
+    let rows: Vec<f64> = Vec.filled(h, 0.0f64)
+    let cols: Vec<f64> = Vec.filled(w, 0.0f64)
+    let sum: f64 = 0.0
+    for y in 0..h {
+        for x in 0..w {
+            let v = mask[y * w + x].to_f64()
+            rows[y] += v
+            cols[x] += v
+            sum += v
+        }
+    }
+    if sum == 0.0 { return (0.0, 0.0) }
+    let inked: u64 = 0
+    for v in rows { if v > 0.0 { inked += 1 } }
+    (if inked == 1 { 0.0 } else { sum }, spread(rows, sum) * spread(cols, sum))
+}
+
+/// 1 when the parts of a sum are all alike, less the more it gathers in a few.
+priv fn spread(parts: [f64], sum: f64) -> f64 {
+    let share = 1.0 / parts.len().to_f64()
+    let off: f64 = 0.0
+    for v in parts { off += (v / sum - share).abs() }
+    1.0 - off / 2.0
+}
+
+/// The ramp for one measurement of the glyphs: twelve of them, each with more ink than the one before (`/` and `\` may tie: they are mirror images, so
+/// they weigh alike where they are drawn alike). `ink` is a glyph's weight, 0 for one that cannot serve; `even` is how evenly its ink is spread.
+/// The levels share the span from the lightest glyph's ink to the heaviest's evenly, and each is filled by the first of these that serves:
+/// 1. the house glyph of that level, while its ink here lies within HOUSE_REACH levels of the level's share;
+/// 2. the free choice: the glyph nearest the level's share, pulled toward one that is spread evenly.
+/// A glyph serves one level only, or the pull would fold neighbouring levels into one mark, and none but a twin serves beside a glyph of exactly its ink,
+/// so once the picks are in order of ink every level is a step up. A font with fewer than twelve weights to give gets a shorter ramp.
+pub fn pick(ink: [f64], even: [f64]) -> Vec<u8> { pick_from(ink, even, HOUSE) }
+
+/// `pick` with another house ramp. With none it is the free choice alone.
+pub fn pick_from(ink: [f64], even: [f64], house: str) -> Vec<u8> {
+    let least: f64 = std.f64.INFINITY
+    let most: f64 = 0.0
+    for v in ink {
+        if v > 0.0 {
+            least = least.min(v)
+            most = most.max(v)
+        }
+    }
+    let out: Vec<u8> = []
+    if most == 0.0 { return out }
+    let span = if most > least { most - least } else { 1.0 }
+    let picked: Vec<Option<u64>> = [.None for _i in 0..LEVELS]
+    let letters: [u8] = house
+    for level in 0..LEVELS {
+        if level >= letters.len() { break }
+        let c = letters[level].to_u32()
+        if c < FIRST || c.to_u64() >= FIRST.to_u64() + GLYPHS { continue }
+        let g = (c - FIRST).to_u64()
+        if free(ink, picked, g) && off(ink[g], least, span, level) * (LEVELS - 1).to_f64() <= HOUSE_REACH { picked[level] = .Some(g) }
+    }
+    for level in 0..LEVELS {
+        if picked[level] is .Some(_) { continue }
+        let best: Option<u64> = .None
+        let cost: f64 = std.f64.INFINITY
+        for g in 0..GLYPHS {
+            let here = off(ink[g], least, span, level) - EVEN_PULL * even[g]
+            if here < cost && free(ink, picked, g) {
+                cost = here
+                best = .Some(g)
+            }
+        }
+        picked[level] = best
+    }
+    // In order of ink. Picks of one ink keep the order of their levels.
+    for p in picked {
+        if p is .Some(g) {
+            let at = out.len()
+            out.push(g.to_u8())
+            while at > 0 && ink[out[at - 1].to_u64()] > ink[g] {
+                out[at] = out[at - 1]
+                at -= 1
+            }
+            out[at] = g.to_u8()
+        }
+    }
+    out
+}
+
+/// How far a glyph's ink lies from a level's share, as a part of the whole span.
+priv fn off(weight: f64, least: f64, span: f64, level: u64) -> f64 {
+    (weight - (least + span * level.to_f64() / (LEVELS - 1).to_f64())).abs() / span
+}
+
+/// Whether a glyph can still serve: it has ink, no level has it yet, and none has another glyph of its ink but its twin.
+priv fn free(ink: [f64], picked: [Option<u64>], g: u64) -> bool {
+    if ink[g] <= 0.0 { return false }
+    for p in picked {
+        if p is .Some(other) {
+            if other == g || (ink[other] == ink[g] && !(twin(other) && twin(g))) { return false }
+        }
+    }
+    true
+}
+
+/// The one pair that may stand in a ramp at exactly the same ink: `/` and `\`.
+priv fn twin(g: u64) -> bool { g == 14 || g == 59 }
+
+/// The ramp a font gives in a cell of this size.
+pub fn of_font(font: scene.font.Font, cell_w: u32, cell_h: u32) -> Vec<u8> {
+    let ink: Vec<f64> = []
+    let even: Vec<f64> = []
+    for i in 0..GLYPHS {
+        let (weight, evenness) = measure(glyph_mask(font, FIRST + i.to_u32(), cell_w, cell_h), cell_w, cell_h)
+        ink.push(weight)
+        even.push(evenness)
+    }
+    pick(ink, even)
+}
+
+/// A ramp as text, lightest first.
+pub fn text(ramp: [u8]) -> str {
+    let out: Vec<u8> = []
+    for g in ramp { out.push((FIRST + g.to_u32()).to_u8()) }
+    std.text.from_utf8_lossy(out)
+}

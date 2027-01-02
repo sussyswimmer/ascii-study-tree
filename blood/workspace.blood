@@ -1,0 +1,4 @@
+/// Tilth in Blood. Each member is its own package, so one that does not compile never stops work on another.
+Workspace {
+    members: ["pkg/*", "app", "tools/embed"]
+}

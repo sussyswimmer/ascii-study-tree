@@ -1,0 +1,254 @@
+namespace rules.shell_onboard
+
+priv fn strs(all: Vec<str>) -> str { std.text.join(all, ",") }
+
+priv fn subject_names(d: Draft) -> str {
+    let out: Vec<str> = []
+    for s in d.subjects { out.push(s.name.clone()) }
+    strs(out)
+}
+
+priv fn section_names(d: Draft) -> str {
+    let out: Vec<str> = []
+    for s in d.sections { out.push(s.name.clone()) }
+    strs(out)
+}
+
+priv fn ordered(d: Draft) -> str {
+    let out: Vec<str> = []
+    for i in draft_order(d) { out.push(d.subjects[i].name.clone()) }
+    strs(out)
+}
+
+priv fn template(id: str, name: str, move subjects: Vec<str>) -> Template {
+    Template { id: id.clone(), name: name.clone(), sections: [TemplateSection { name: name.clone(), subjects }] }
+}
+
+priv fn said(problems: Map<i64, str>, key: i64) -> str { problems.lookup(key) ?? "-" }
+
+test "onboarding's draft" {
+    assert strs(split_rows("  Econ \n\n Math AA\r\nChinese B\r  \n")) == "Econ,Math AA,Chinese B"
+    assert split_rows("   ").len() == 0
+
+    let d = add_draft_subjects(Draft.empty(), ["Econ", " econ ", "Math", ""], .None)
+    assert subject_names(d) == "Econ,Math"
+    let (made, key) = add_draft_section(move d, " IB ")
+    assert made.sections[0].name == "IB"
+    let (again, same) = add_draft_section(move made, "ib")
+    assert same == key && again.sections.len() == 1
+    d = add_draft_subjects(move again, ["History"], .Some(key))
+
+    d = apply_template(move d, template("ib", "IB", ["Econ", "Physics"]))
+    assert d.sections.len() == 1
+    assert subject_names(d) == "Econ,Math,History,Physics"
+    d = apply_template(move d, template("sat", "SAT", ["Reading", "Math"]))
+    assert section_names(d) == "IB,SAT"
+    assert subject_names(d) == "Econ,Math,History,Physics,Reading"
+    let keys: Set<i64> = []
+    let rows: u64 = 0
+    for s in d.sections {
+        assert keys.insert(s.key) && s.key < d.next
+        rows += 1
+    }
+    for s in d.subjects {
+        assert keys.insert(s.key) && s.key < d.next
+        rows += 1
+    }
+    assert rows == 7
+
+    assert ordered(d) == "History,Physics,Reading,Econ,Math"
+    assert draft_problems(d).len() == 0
+    d.sections.push(DraftSection { key: 93, name: "sat" })
+    assert said(draft_problems(d), 93) == "This name is already in the list."
+    d.sections.pop()?
+    d.subjects.push(DraftSubject { key: 90, name: "   ", section: .None })
+    d.subjects.push(DraftSubject { key: 91, name: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", section: .None })
+    d.subjects.push(DraftSubject { key: 92, name: "PHYSICS ", section: .None })
+    let problems = draft_problems(d)
+    assert said(problems, 90) == "A name is needed."
+    assert said(problems, 91) == "Names need 1 to 40 characters."
+    assert said(problems, 92) == "This name is already in the list."
+    assert problems.len() == 3
+    d.subjects.pop()?
+    d.subjects.pop()?
+    d.subjects.pop()?
+
+    let sat_key = d.sections[1].key
+    let without = remove_draft_section(move d, sat_key)
+    assert section_names(without) == "IB"
+    for s in without.subjects {
+        if s.name == "Reading" { assert s.section is .None }
+    }
+    assert ordered(without) == "History,Physics,Econ,Math,Reading"
+}
+
+test "the starter templates" {
+    let all = templates()
+    let listed: Vec<str> = []
+    for t in all { listed.push(t.name.clone()) }
+    assert strs(listed) == "IB,AP,A-Levels,SAT/ACT,University,Languages"
+    let ids: Set<str> = []
+    for t in all {
+        let b: [u8] = t.id
+        assert b.len() > 0
+        for c in b { assert (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' }
+        assert ids.insert(t.id.clone())
+        assert t.sections.len() > 0
+        let d = apply_template(Draft.empty(), t)
+        assert draft_problems(d).len() == 0
+        let wanted: u64 = 0
+        let named: Vec<str> = [t.name.clone()]
+        for s in t.sections {
+            wanted += s.subjects.len()
+            named.push(s.name.clone())
+            for x in s.subjects { named.push(x.clone()) }
+        }
+        assert d.subjects.len() == wanted
+        for name in named {
+            try { assert rules.names.clean_name(name)? == name } catch { _ => assert false }
+            for c in name.chars() {
+                let u: u32 = c
+                assert u < 0x2014 || (u > 0x2014 && u < 0x2e80)
+            }
+        }
+    }
+}
+
+priv fn typed(text: str) -> str {
+    match parse_goal(text) {
+        .Ok(m) => "$m",
+        .Err(e) => e.clone(),
+    }
+}
+
+test "the daily goal's text and typed values" {
+    assert WEEKDAYS_SHORT.len() == 7
+    let short: Vec<str> = []
+    for i in 0..7 { short.push(WEEKDAYS_SHORT[i].clone()) }
+    assert strs(short) == "Mon,Tue,Wed,Thu,Fri,Sat,Sun"
+    assert WEEKDAYS_LONG[6] == "Sunday"
+    assert hm_text(0) == "0:00"
+    assert hm_text(45) == "0:45"
+    assert hm_text(120) == "2:00"
+    assert hm_text(1440) == "24:00"
+    assert hm_text(-5) == "0:00"
+    assert goal_text(0) == "Rest day"
+    assert goal_text(90) == "1:30"
+
+    let cases: Vec<(str, str)> = [
+        ("1:30", "90"), (" 2:00 ", "120"), ("0:45", "45"), ("24:00", "1440"), ("90", "90"), ("060", "60"), ("45m", "45"), ("45 min", "45"),
+        ("2h", "120"), ("1h30", "90"), ("1H 30M", "90"), ("0", "0"), ("Rest day", "0"), ("rest", "0"), ("25:00", "1500"),
+    ]
+    for (text, want) in cases { assert "$text=${typed(text)}" == "$text=$want" }
+    for m in [0i64, 1, 15, 59, 60, 61, 125, 1439, 1440] { assert typed(goal_text(m)) == "$m" }
+    for bad in ["", "  ", "abc", "1:75", "1:5", "-30", "1.5", "1,5", "1h75", ":30", "2:", "1:30:00", "\u{661}\u{662}", "99999h"] {
+        assert "$bad=${typed(bad)}" == "$bad=$GOAL_TYPED_ERROR"
+    }
+    assert rules.streak.parse_goal("1500") is .None
+    for text in ["1:30", "90", "2h", "rest", "24:00", "0"] {
+        let m = match parse_goal(text) {
+            .Ok(x) => x,
+            .Err(_) => -1,
+        }
+        assert m >= 0 && rules.streak.parse_goal("$m") == .Some(m)
+    }
+}
+
+test "the goal's steppers" {
+    assert GOAL_STEP == 15
+    assert step_goal(120, 1) == 135
+    assert step_goal(120, -1) == 105
+    assert step_goal(50, 1) == 60
+    assert step_goal(50, -1) == 45
+    assert step_goal(0, -1) == 0
+    assert step_goal(15, -1) == 0
+    assert step_goal(1440, 1) == 1440
+    assert step_goal(1430, 1) == 1440
+    assert step_goal(5000, -1) == 1425
+    assert step_goal(-30, 1) == 15
+    assert !can_step(0, -1) && can_step(0, 1)
+    assert can_step(1440, -1) && !can_step(1440, 1)
+    assert can_step(1439, 1)
+    let m: i64 = 0
+    while m <= 1440 {
+        for d in [-1i64, 1] {
+            let next = step_goal(m, d)
+            assert next >= 0 && next <= 1440 && next % GOAL_STEP == 0
+            if can_step(m, d) {
+                assert if d > 0 { next > m } else { next < m }
+                assert step_press(m, d) == .Some(next)
+            } else {
+                assert next == m
+                assert step_press(m, d) is .None
+            }
+        }
+        m += 1
+    }
+    assert step_press(1425, 1) == .Some(1440)
+    assert step_press(1440, 1) is .None
+    assert step_press(15, -1) == .Some(0)
+    assert step_press(0, -1) is .None
+}
+
+priv fn line(focused_s: i64, goal_s: i64, met: bool, current: i64, best: i64) -> TopLine {
+    top_line(rules.Today { date: "2026-12-21", focused_s, goal_s, streak_day: met }, rules.Streak { current, best, freeze_left: 1 })
+}
+
+test "the top line, the freeze and the day turning over" {
+    let l = line(72 * 60 + 30, 7200, false, 6, 9)
+    assert l.streak == "streak 6" && l.best == "Best streak 9" && l.day == "1:12 / 2:00"
+    assert line(0, 7200, false, 6, 9).day == "0:00 / 2:00"
+    assert line(7300, 7200, true, 6, 9).day == "goal met"
+    assert line(4350, 0, false, 6, 9).day == "rest day"
+    assert line(9000, 0, false, 6, 9).day == "rest day"
+    assert line(4350, 7200, false, 0, 0).streak == "streak 0"
+    assert freeze_text(1) == "One streak freeze a week. 1 left this week."
+    assert freeze_text(0) == "One streak freeze a week. 0 left this week."
+    assert GOAL_MET_TEXT == "Goal met for today."
+
+    let w = DayWatch.new("2026-12-21")
+    assert !w.turned("2026-12-21")
+    assert w.turned("2026-12-22")
+    assert !w.turned("2026-12-22")
+    assert w.turned("2026-12-21")
+}
+
+priv fn labels(all: Vec<rules.Rule>, places: Vec<u64>) -> str {
+    let out: Vec<str> = []
+    for i in places { out.push(all[i].label.clone()) }
+    strs(out)
+}
+
+priv fn seeded_rule(i: u64, r: rules.RuleInput) -> rules.Rule {
+    rules.Rule { id: "r${i + 100}", kind: r.kind, match_on: r.match_on, pattern: r.pattern.clone(), label: r.label.clone(), subject_id: .None, enabled: true, flag: r.flag, sort: i.to_i64() }
+}
+
+test "onboarding's apps" {
+    try {
+        let seeds = rules.engine.seed_rules()?
+        let all: Vec<rules.Rule> = []
+        let allow: Vec<str> = []
+        let block: Vec<str> = []
+        for i in 0..seeds.len() {
+            let r = seeded_rule(i, seeds[i])
+            if r.kind == .Allow { allow.push(r.label.clone()) } else { block.push(r.label.clone()) }
+            if r.flag is .Some(_) { assert rules.shell_detect.flag_text(r.kind, r.flag) != "" }
+            all.push(r)
+        }
+        let n = all.len()
+        all.push(rules.Rule { id: "m", kind: .Map, match_on: .Title, pattern: "x", label: "x", subject_id: .Some("s"), enabled: true, flag: .None, sort: n.to_i64() })
+        let c = app_choices(all)
+        assert labels(all, c.allow) == strs(allow)
+        assert labels(all, c.block) == strs(block)
+        let checked: Map<str, bool> = []
+        checked.insert(all[c.allow[5]].id.clone(), false)
+        checked.insert(all[c.block[0]].id.clone(), true)
+        checked.insert(all[c.block[1]].id.clone(), false)
+        let changed = choice_changes(all, checked)
+        assert changed.len() == 2
+        assert changed[0].id == all[c.allow[5]].id && !changed[0].enabled
+        assert changed[1].id == all[c.block[1]].id && !changed[1].enabled
+        let none: Map<str, bool> = []
+        assert choice_changes(all, none).len() == 0
+    } catch { _ => assert false }
+}

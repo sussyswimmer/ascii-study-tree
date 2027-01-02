@@ -1,0 +1,44 @@
+namespace scene.sky
+
+@derive(std.Json)
+priv struct VCase { hour: f64, cols: i32, rows: i32, cw: f64, ch: f64, size: f64, cells: Vec<u32> }
+@derive(std.Json)
+priv struct Vectors { hours: Vec<f64>, night: Vec<bool>, cases: Vec<VCase> }
+
+/// Every lit cell as its place, its level and its colour.
+priv fn lit_cells(sky: scene.Backdrop) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    for i in 0..sky.level.len() {
+        if sky.level[i] > 0 || sky.rgb[i] > 0 {
+            out.push(i.to_u32())
+            out.push(sky.level[i].to_u32())
+            out.push(sky.rgb[i])
+        }
+    }
+    out
+}
+
+test "every cell of the sky matches the original" {
+    provide { std.sys.Host } {
+        let v = std.json.decode<Vectors>(std.sys.Fs.read_text("pkg/scene/vectors/sky.json")?)?
+        for i in 0..v.hours.len() { assert is_night(v.hours[i]) == v.night[i] }
+        let seen: u64 = 0
+        for n in 0..v.cases.len() {
+            let sky = build_sky(v.cases[n].hour, v.cases[n].cols, v.cases[n].rows, v.cases[n].cw, v.cases[n].ch, v.cases[n].size)
+            let size = (if v.cases[n].cols > 0 && v.cases[n].rows > 0 { v.cases[n].cols * v.cases[n].rows } else { 0 }).to_u64()
+            assert sky.level.len() == size && sky.rgb.len() == size
+            let got = lit_cells(sky)
+            let want = v.cases[n].cells.clone()
+            assert "case $n ${got}" == "case $n ${want}"
+            seen = seen + got.len() / 3
+        }
+        assert v.cases.len() > 15 && seen > 1000
+    }
+}
+
+test "an hour that is no number leaves the disc out" {
+    // By day nothing is drawn; by night the stars still stand.
+    assert lit_cells(build_sky(std.f64.NAN, 100, 50, 7.0, 10.0, 500.0)).len() == 0
+    let stars = lit_cells(build_sky(std.f64.INFINITY, 100, 50, 7.0, 10.0, 500.0))
+    assert stars.len() > 0 && stars.len() <= 19 * 3
+}

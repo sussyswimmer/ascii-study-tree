@@ -1,0 +1,524 @@
+namespace app.subject
+
+// The Subject panel drawn in the garden's window over the sample, pressed and typed at as a user does.
+
+struct Rig { s: app.State, world: app.sample.World }
+
+fn rig_draw(r: Rig, mut v: ui.View<app.Msg>) { app.draw(.Garden, r.s, mut v) }
+
+/// One message, then everything it asked of the store answered and told, as the loop does, with what it asks of the window kept.
+fn rig_on(mut r: Rig, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.on(mut r.s, move m, mut cmds)
+    let news: Vec<app.News> = []
+    for _ in 0..16 {
+        for a in move r.s.take_asks() {
+            let answer = r.world.carry(mut r.s, a.ask, mut news)
+            if !(a.who is .Shell) { app.on(mut r.s, .Answered { who: a.who, tag: a.tag, answer: move answer }, mut cmds) }
+        }
+        for n in move std.mem.take(mut news) { app.on(mut r.s, .News(move n), mut cmds) }
+        if r.s.out.is_empty() { break }
+    }
+    move cmds
+}
+
+struct Desk { w: ui.Scene<app.Msg>, sh: ui.FakeShell }
+
+fn rig(panel: app.Panel, moment: str) -> Rig {
+    let (s, world) = app.sample.stage(.None)
+    if moment != "" {
+        world.at_moment(moment, mut s)
+        world.show(mut s)
+    }
+    let r = Rig { s, world }
+    if !(panel is .None) { let _ = rig_on(mut r, .Open(panel.clone()), ui.Cmds.new<app.Msg>()) }
+    r
+}
+
+fn Desk.show(mut d: Desk, mut r: Rig) {
+    d.w.invalidate()
+    let _ = d.w.step_with(r, mut d.sh, ui.OutlineText {}, rig_draw)
+    // What the window does after each turn: the cards follow, and what moved is drawn.
+    for _ in 0..4 {
+        if !r.s.follow_focus(mut d.w, 0) { break }
+        d.w.invalidate()
+        let _ = d.w.step_with(r, mut d.sh, ui.OutlineText {}, rig_draw)
+    }
+}
+
+fn desk(mut r: Rig, w: f32, h: f32) -> Desk {
+    r.s.room = app.Room { w, h }
+    r.s.garden.resize(w, h, 1.0, app.theme.COMPOSER_PX)
+    let d = Desk { w: ui.Scene.open<app.Msg>(4096, w, h), sh: ui.FakeShell {} }
+    d.w.prefer(.Instant)
+    d.show(mut r)
+    d
+}
+
+fn Desk.key(mut d: Desk, mut r: Rig, key: ui.KeyIn) {
+    d.w.input_with(mut r, .Key { key }, rig_draw, rig_on)
+    d.show(mut r)
+}
+
+fn Desk.press(mut d: Desk, mut r: Rig, id: ui.Id) {
+    let .Some(b) = d.w.rect_of(id) else { assert false; return }
+    d.w.input_with(mut r, .Down { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }, rig_draw, rig_on)
+    d.w.input_with(mut r, .Up { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }, rig_draw, rig_on)
+    d.show(mut r)
+}
+
+fn Desk.send(mut d: Desk, mut r: Rig, move m: app.Msg) {
+    let cmds = rig_on(mut r, move m, ui.Cmds.new<app.Msg>())
+    // A message the screen sends on to the shell is carried as the window carries it.
+    let later: Vec<app.Msg> = []
+    cmds.drain({ (move e: ui.Effect<app.Msg>) -> () => if move e is .Send { msg } { later.push(move msg) } })
+    for next in move later { let _ = rig_on(mut r, move next, ui.Cmds.new<app.Msg>()) }
+    d.show(mut r)
+}
+
+fn Desk.focus(mut d: Desk, mut r: Rig, id: ui.Id) {
+    d.w.input_with(mut r, .Focus { id }, rig_draw, rig_on)
+    d.show(mut r)
+}
+
+fn Desk.type_in(mut d: Desk, mut r: Rig, text: str) {
+    d.w.input_with(mut r, .Commit { text: text.clone() }, rig_draw, rig_on)
+    d.show(mut r)
+}
+
+/// Empties the field that has the keyboard.
+fn Desk.clear(mut d: Desk, mut r: Rig, letters: u64) {
+    for _ in 0..letters { d.w.input_with(mut r, .Key { key: .Backspace }, rig_draw, rig_on) }
+    d.show(mut r)
+}
+
+fn at(name: str) -> ui.Id { card_id().child("body").child("in").child(name) }
+fn close() -> ui.Id { card_id().child("head").child("close").child("action") }
+fn the(r: Rig) -> rules.Subject { subject_of(r.s) ?? rules.Subject { id: "", section_id: .None, name: "", color: "", sort: 0, archived: false, points: 0, minutes7d: 0, last_studied_at: .None, week: [] } }
+
+test "the card names its subject and says where it is kept, its hours, its week and when it was last studied" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let x = the(r)
+    assert x.name == "Economics"
+    assert d.w.a11y.speak(card_id()) == "Economics details, dialog"
+    assert d.w.a11y.speak(card_id().child("head").child("title").child("name")) == "Economics, heading"
+    assert d.w.a11y.speak(close()) == "Close Economics details, button"
+    assert sub_line(r.s, x) == "Sciences"
+    assert d.w.a11y.speak(at("sub").child("words")) == "Sciences, text"
+    // The figures are the garden's own: the branch label's hours of its points and of its week, and the sidebar's "ago".
+    assert d.w.a11y.speak(at("hours").child("row").child("name")) == "Hours studied, text"
+    assert d.w.a11y.speak(at("hours").child("row").child("value")) == "${scene.labels.hours_text(x.points.to_f64())}, text"
+    assert d.w.a11y.speak(at("week").child("row").child("value")) == "${scene.labels.hours_text(x.minutes7d.to_f64())}, text"
+    assert d.w.a11y.speak(at("last").child("row").child("value")) == "${rules.shell.ago_text(x.last_studied_at, r.s.wall_ms, r.s.zone)}, text"
+    assert d.w.a11y.speak(start_id()) == "Start, button"
+    assert d.w.a11y.speak(action_id("rename")) == "Rename, button"
+    assert d.w.a11y.speak(action_id("colour")) == "Colour, button, collapsed"
+    assert d.w.a11y.speak(action_id("archive")) == "Archive, button"
+    assert d.w.a11y.speak(action_id("delete")) == "Delete, button"
+    // Nothing is said of a session while none runs, and nothing is wrong.
+    assert d.w.rect_of(at("held")) is .None && d.w.rect_of(at("runs")) is .None && d.w.rect_of(at("problem")) is .None
+}
+
+test "a subject in no section says so, and one that was never studied says not yet" {
+    let r = rig(.Subject("sub-7"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let x = the(r)
+    assert x.section_id is .None && sub_line(r.s, x) == "No section"
+    assert d.w.a11y.speak(at("hours").child("row").child("value")) == "${scene.labels.hours_text(0.0)}, text"
+    assert d.w.a11y.speak(at("last").child("row").child("value")) == "${rules.shell.ago_text(.None, r.s.wall_ms, r.s.zone)}, text"
+    // It has no keyword rule: the part is there with its sentence and no row.
+    assert d.w.a11y.speak(words_id().child("kw").child("heading")) == "Keyword rules, heading"
+    assert r.s.subject.words.mine("sub-7").is_empty()
+}
+
+test "Start starts a session on the subject, and while it runs the card holds back what cannot be done" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, start_id())
+    let .Some(open) = running(r.s) else { assert false; return }
+    assert open.subject_id == .Some("sub-1") && open.source is .Manual
+    assert sub_line(r.s, the(r)) == "Sciences \u{b7} studying now"
+    assert d.w.a11y.speak(start_id()) == "Start, button, dimmed"
+    assert d.w.a11y.speak(action_id("archive")) == "Archive, button, dimmed"
+    assert d.w.a11y.speak(action_id("delete")) == "Delete, button, dimmed"
+    assert d.w.a11y.speak(action_id("rename")) == "Rename, button"
+    assert d.w.a11y.speak(at("runs").child("words")) == "Stop the session to archive or delete it., text"
+    assert d.w.rect_of(at("held")) is .None
+    // Pressed all the same, they do nothing.
+    d.press(mut r, start_id())
+    d.press(mut r, action_id("archive"))
+    d.press(mut r, action_id("delete"))
+    assert !the(r).archived && r.s.subject.mode is .Main && r.s.out.is_empty()
+
+    // Another subject's card says a session is running, and cannot start one; it can still be archived or deleted.
+    let r2 = rig(.Subject("sub-2"), "session")
+    let d2 = desk(mut r2, 1100.0, 720.0)
+    assert d2.w.a11y.speak(start_id()) == "Start, button, dimmed"
+    assert d2.w.a11y.speak(at("held").child("words")) == "A session is running. Stop it to start this one., text"
+    assert d2.w.rect_of(at("runs")) is .None
+    assert d2.w.a11y.speak(action_id("archive")) == "Archive, button"
+    assert d2.w.a11y.speak(action_id("delete")) == "Delete, button"
+    d2.press(mut r2, start_id())
+    let .Some(still) = running(r2.s) else { assert false; return }
+    assert still.subject_id == .Some("sub-1")
+}
+
+test "a tracked session holds nothing back: it is not one the user started" {
+    let r = rig(.Subject("sub-1"), "tracked")
+    let d = desk(mut r, 1100.0, 720.0)
+    assert running(r.s) is .None
+    assert sub_line(r.s, the(r)) == "Sciences"
+    assert d.w.a11y.speak(start_id()) == "Start, button"
+    assert d.w.a11y.speak(action_id("archive")) == "Archive, button"
+    assert d.w.a11y.speak(action_id("delete")) == "Delete, button"
+    assert d.w.rect_of(at("held")) is .None && d.w.rect_of(at("runs")) is .None
+    d.press(mut r, start_id())
+    let .Some(open) = running(r.s) else { assert false; return }
+    assert open.source is .Manual
+}
+
+test "Rename turns the name into a field: Enter saves, and the keyboard goes back to Rename" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, action_id("rename"))
+    assert r.s.subject.mode is .Rename && r.s.subject.name == "Economics"
+    assert d.w.focused() == name_id()
+    assert d.w.a11y.speak(name_id()) == "New name for Economics, text field, Economics"
+    assert d.w.rect_of(card_id().child("head").child("title")) is .None
+    // The name is marked whole, so typing replaces it.
+    d.type_in(mut r, "Kinh t\u{1ebf} h\u{1ecd}c")
+    assert r.s.subject.name == "Kinh t\u{1ebf} h\u{1ecd}c"
+    d.key(mut r, .Enter)
+    assert the(r).name == "Kinh t\u{1ebf} h\u{1ecd}c"
+    assert r.s.subject.mode is .Main && !r.s.subject.busy
+    assert d.w.focused() == action_id("rename")
+    assert d.w.a11y.speak(card_id()) == "Kinh t\u{1ebf} h\u{1ecd}c details, dialog"
+    assert d.w.a11y.speak(card_id().child("head").child("title").child("name")) == "Kinh t\u{1ebf} h\u{1ecd}c, heading"
+}
+
+test "a name left empty or as it was is put away, by Enter, by Escape, by Rename again and by leaving the field" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    // Enter on the name as it was.
+    d.press(mut r, action_id("rename"))
+    d.key(mut r, .Enter)
+    assert r.s.subject.mode is .Main && the(r).name == "Economics" && d.w.focused() == action_id("rename")
+    // Enter on nothing but spaces.
+    d.key(mut r, .Enter)
+    assert r.s.subject.mode is .Rename && d.w.focused() == name_id()
+    d.clear(mut r, 9)
+    d.type_in(mut r, "   ")
+    d.key(mut r, .Enter)
+    assert r.s.subject.mode is .Main && the(r).name == "Economics"
+    // Escape puts the field away and leaves the card open, with what was typed dropped.
+    d.press(mut r, action_id("rename"))
+    d.type_in(mut r, " and more")
+    d.key(mut r, .Escape)
+    assert r.s.subject.mode is .Main && r.s.panel is .Subject(_) && the(r).name == "Economics"
+    assert d.w.focused() == action_id("rename")
+    // Rename pressed again.
+    d.press(mut r, action_id("rename"))
+    assert r.s.subject.mode is .Rename
+    d.press(mut r, action_id("rename"))
+    assert r.s.subject.mode is .Main
+    // Leaving the field as it was puts it away; leaving it changed keeps it.
+    d.press(mut r, action_id("rename"))
+    assert d.w.focused() == name_id() && r.s.subject.name_held
+    d.focus(mut r, start_id())
+    assert r.s.subject.mode is .Main
+    d.press(mut r, action_id("rename"))
+    d.type_in(mut r, "Economicss")
+    d.focus(mut r, start_id())
+    assert r.s.subject.mode is .Rename && r.s.subject.name == "Economicss"
+}
+
+test "a name the store refuses is said by the field, which keeps the keyboard and what was typed" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, action_id("rename"))
+    d.type_in(mut r, " and a great deal more than forty letters long")
+    assert r.s.subject.name.len() > 40
+    d.key(mut r, .Enter)
+    assert r.s.subject.mode is .Rename && !r.s.subject.busy
+    assert r.s.subject.name_problem != "" && the(r).name == "Economics"
+    assert d.w.a11y.speak(name_problem_id().child("body").child("words")) == "${r.s.subject.name_problem}, text"
+    assert d.w.focused() == name_id()
+    // Typing again takes the complaint away.
+    d.key(mut r, .Backspace)
+    assert r.s.subject.name_problem == "" && d.w.rect_of(name_problem_id()) is .None
+    // The field takes 80 letters and no more.
+    let long = ""
+    for _ in 0..30 { long.push("abcdefghij") }
+    d.type_in(mut r, long)
+    let n: u64 = 0
+    for _ in r.s.subject.name.chars() { n += 1 }
+    assert n == NAME_MOST
+}
+
+test "Colour shows the eight pigments by name; picking one recolours the subject and puts them away" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let per = swatches_per(app.kit.panel_room(1100.0, false))
+    assert per == 8
+    assert d.w.rect_of(at("colour")) is .None
+    d.press(mut r, action_id("colour"))
+    assert r.s.subject.mode is .Colour
+    assert d.w.a11y.speak(action_id("colour")) == "Colour, button, expanded"
+    for i in 0..8 {
+        let words = d.w.a11y.speak(swatch_id(i, per))
+        // The subject's own pigment is the one that is picked.
+        if rules.classify.lower(scene.theme.PIGMENTS[i]) == rules.classify.lower(the(r).color) {
+            assert words == "${scene.theme.PIGMENT_NAMES[i]}, button, selected"
+        } else {
+            assert words == "${scene.theme.PIGMENT_NAMES[i]}, button"
+        }
+    }
+    assert the(r).color == "#A63A2B"
+    d.press(mut r, swatch_id(2, per))
+    assert the(r).color == scene.theme.PIGMENTS[2]
+    assert r.s.subject.mode is .Main && d.w.rect_of(at("colour")) is .None
+    assert d.w.focused() == action_id("colour")
+    // Colour again puts them away without a pick; and from the keyboard.
+    d.key(mut r, .Enter)
+    assert r.s.subject.mode is .Colour
+    d.key(mut r, .Space)
+    assert r.s.subject.mode is .Main
+    d.key(mut r, .Enter)
+    d.focus(mut r, swatch_id(5, per))
+    d.key(mut r, .Enter)
+    assert the(r).color == scene.theme.PIGMENTS[5] && r.s.subject.mode is .Main
+    // In a card too narrow for eight they stand in rows.
+    assert swatches_per(142.0) == 4 && swatches_per(141.0) == 3 && swatches_per(20.0) == 1 && swatches_per(1000.0) == 8
+}
+
+test "Archive stops the branch growing and takes Start away; Unarchive brings it back" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, action_id("archive"))
+    assert the(r).archived
+    assert sub_line(r.s, the(r)) == "Archived. Its branch stays on the tree and stops growing."
+    assert d.w.rect_of(start_id()) is .None
+    assert d.w.a11y.speak(action_id("archive")) == "Unarchive, button"
+    d.press(mut r, action_id("archive"))
+    assert !the(r).archived && d.w.rect_of(start_id()) is .Some(_)
+    assert d.w.a11y.speak(action_id("archive")) == "Archive, button"
+    // An archived subject that a session still runs on can be brought back, and is not started.
+    let r2 = rig(.Subject("sub-8"), "session")
+    let d2 = desk(mut r2, 1100.0, 720.0)
+    assert the(r2).archived && d2.w.rect_of(start_id()) is .None && d2.w.rect_of(at("held")) is .None
+    d2.press(mut r2, action_id("archive"))
+    assert !the(r2).archived
+}
+
+test "Delete asks first; Cancel and Escape go back, and Delete takes the subject and the card away" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, action_id("delete"))
+    assert r.s.subject.mode is .Delete
+    assert d.w.a11y.speak(at("confirm").child("ask")) == "Delete Economics? Its wood stays on the tree. You can restore it from Settings., heading"
+    assert d.w.a11y.speak(confirm_id("delete")) == "Delete, button"
+    assert d.w.a11y.speak(confirm_id("cancel")) == "Cancel, button"
+    // The other actions and the keyword rules are not there while it asks.
+    assert d.w.rect_of(start_id()) is .None && d.w.rect_of(action_id("rename")) is .None && d.w.rect_of(at("keywords")) is .None
+    // The keyboard is on the question: a stray Enter deletes nothing, and Tab goes on to Delete.
+    assert d.w.focused() == ask_id()
+    d.key(mut r, .Enter)
+    assert r.s.subject.mode is .Delete && the(r).name == "Economics"
+    d.key(mut r, .Tab)
+    assert d.w.focused() == confirm_id("delete")
+    // Escape goes back to the card, which stays open.
+    d.key(mut r, .Escape)
+    assert r.s.subject.mode is .Main && r.s.panel is .Subject(_)
+    assert d.w.focused() == action_id("delete")
+    d.key(mut r, .Enter)
+    assert r.s.subject.mode is .Delete
+    d.press(mut r, confirm_id("cancel"))
+    assert r.s.subject.mode is .Main && the(r).name == "Economics" && d.w.focused() == action_id("delete")
+    // Delete.
+    let before = r.world.trash.subjects.len()
+    d.press(mut r, action_id("delete"))
+    d.press(mut r, confirm_id("delete"))
+    assert r.s.panel is .None
+    let .Some(g) = r.s.read else { assert false; return }
+    for x in g.subjects { assert x.id != "sub-1" }
+    assert r.world.trash.subjects.len() == before + 1
+}
+
+test "what the store refuses is said in the card, and the next thing done takes it away" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    for tag in ["start", "color", "archive", "delete"] {
+        let cmds = ui.Cmds.new<app.Msg>()
+        answer(mut r.s, tag, .Bad("The garden is not open."), mut cmds)
+        assert r.s.subject.problem == "The garden is not open." && cmds.is_empty()
+        d.show(mut r)
+        assert d.w.a11y.speak(at("problem").child("body").child("words")) == "The garden is not open., text"
+        assert r.s.panel is .Subject(_)
+        d.press(mut r, action_id("archive"))
+        assert r.s.subject.problem == "" && d.w.rect_of(at("problem")) is .None
+        d.press(mut r, action_id("archive"))
+    }
+    // Rules that could not be read leave the card as it is.
+    let cmds = ui.Cmds.new<app.Msg>()
+    answer(mut r.s, "kw-rules", .Bad("The garden is not open."), mut cmds)
+    assert r.s.subject.problem == "" && r.s.subject.words.mine("sub-1").len() > 0
+}
+
+test "the subject's keyword rules stand at the card's foot, and can be turned off, edited, added to and deleted there" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let mine = r.s.subject.words.mine("sub-1")
+    assert mine.len() == 1
+    let id = mine[0].id.clone()
+    assert d.w.a11y.speak(words_id().child("kw").child("heading")) == "Keyword rules, heading"
+    d.press(mut r, app.keywords.on_at(words_id(), id))
+    assert !r.s.subject.words.mine("sub-1")[0].enabled
+    // Its words, edited in place: the field has the keyboard at once.
+    d.press(mut r, app.keywords.edit_at(words_id(), id))
+    assert d.w.focused() == app.keywords.words_at(words_id(), id)
+    d.send(mut r, .Subject(.Words(.EditText("macro, trade"))))
+    d.send(mut r, .Subject(.Words(.EditSave)))
+    assert rules.shell_detect.keyword_text(r.s.subject.words.mine("sub-1")[0].pattern) == "macro, trade"
+    // Words are added as a rule of their own, named after the subject.
+    d.send(mut r, .Subject(.Words(.Text("elasticity"))))
+    d.press(mut r, app.keywords.add_button_at(words_id()))
+    let two = r.s.subject.words.mine("sub-1")
+    assert two.len() == 2 && two[1].label == the(r).name && two[1].pattern == "elasticity"
+    d.press(mut r, app.keywords.del_at(words_id(), id))
+    let one = r.s.subject.words.mine("sub-1")
+    assert one.len() == 1 && one[0].pattern == "elasticity"
+    assert d.w.focused() == app.keywords.on_at(words_id(), one[0].id)
+}
+
+test "another subject's card starts clean, and a subject that is gone takes its card with it" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, action_id("delete"))
+    assert r.s.subject.mode is .Delete && r.s.subject.of == "sub-1"
+    let first = r.s.subject.words.mine("sub-1")[0].id.clone()
+    d.send(mut r, .Open(.Subject("sub-4")))
+    assert r.s.panel == .Subject("sub-4") && r.s.subject.mode is .Main && r.s.subject.of == "sub-4"
+    assert d.w.a11y.speak(card_id()) == "${the(r).name} details, dialog"
+    // Its own keyword rule shows, not the other's.
+    let mine = r.s.subject.words.mine("sub-4")
+    assert mine.len() == 1 && d.w.rect_of(app.keywords.on_at(words_id(), mine[0].id)) is .Some(_)
+    assert d.w.rect_of(app.keywords.on_at(words_id(), first)) is .None
+    // Deleted from somewhere else: the garden is read again and the card goes.
+    let gone: Vec<app.News> = []
+    let _ = r.world.carry(mut r.s, .DeleteSubject { id: "sub-4" }, mut gone)
+    for n in move gone { d.send(mut r, .News(move n)) }
+    assert r.s.panel is .None
+    // With no garden the card draws nothing and takes no press.
+    let r2 = rig(.Subject("nobody"), "")
+    let d2 = desk(mut r2, 1100.0, 720.0)
+    assert d2.w.rect_of(card_id()) is .None
+    d2.send(mut r2, .Subject(.Start))
+    assert r2.s.out.is_empty()
+}
+
+test "the whole card works from the keyboard: Tab goes through it in order, Escape closes it, and the arrows stay the garden's" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.focus(mut r, close())
+    let order = [start_id(), action_id("rename"), action_id("colour"), action_id("archive"), action_id("delete")]
+    for id in order {
+        d.key(mut r, .Tab)
+        assert d.w.focused() == id
+    }
+    // The arrows move the garden, as they do with no card: the card has no list of its own.
+    // With motion paused the view is there at once.
+    r.s.garden.still(true)
+    let view = r.s.garden.view()
+    d.key(mut r, .Right)
+    assert r.s.garden.view() != view
+    // Space on Archive archives; Enter on Rename opens the field.
+    d.focus(mut r, action_id("archive"))
+    d.key(mut r, .Space)
+    assert the(r).archived
+    d.focus(mut r, action_id("rename"))
+    d.key(mut r, .Enter)
+    assert r.s.subject.mode is .Rename && d.w.focused() == name_id()
+    d.key(mut r, .Escape)
+    assert r.s.panel is .Subject(_)
+    d.key(mut r, .Escape)
+    assert r.s.panel is .None
+}
+
+test "a long name in any script is cut to the head, and the card holds in the smallest window and in one too small for it" {
+    let sizes: [(f32, f32); 5] = [(760.0, 520.0), (1600.0, 1000.0), (420.0, 300.0), (200.0, 140.0), (90.0, 60.0)]
+    for size in sizes {
+        let r = rig(.Subject("sub-1"), "session")
+        for i in 0..r.world.garden.subjects.len() {
+            if r.world.garden.subjects[i].id == "sub-1" { r.world.garden.subjects[i].name = "Kinh t\u{1ebf} h\u{1ecd}c v\u{0129} m\u{00f4} v\u{00e0} vi m\u{00f4} n\u{00e2}ng cao 2026" }
+        }
+        r.world.show(mut r.s)
+        let d = desk(mut r, size.0, size.1)
+        if size.0 >= 760.0 {
+            let .Some(c) = d.w.rect_of(card_id()) else { assert false; return }
+            assert c.x >= 0.0 && c.x + c.w <= size.0 && c.y + c.h <= size.1 - 88.0 + 1.5
+            // The name is cut inside the head, left of the close button.
+            let .Some(name) = d.w.rect_of(card_id().child("head").child("title").child("name")) else { assert false; return }
+            let .Some(x) = d.w.rect_of(close()) else { assert false; return }
+            assert name.x >= c.x && name.x + name.w <= x.x
+            // The four small buttons share the card's width.
+            let .Some(first) = d.w.rect_of(action_id("rename")) else { assert false; return }
+            let .Some(last) = d.w.rect_of(action_id("delete")) else { assert false; return }
+            assert first.x >= c.x + 16.0 && last.x + last.w <= c.x + c.w - 16.0 && (first.w - last.w).abs() <= 1.0
+        }
+        assert d.w.a11y.speak(card_id()) == "${the(r).name} details, dialog"
+        d.send(mut r, .Subject(.Rename))
+        d.send(mut r, .Subject(.Unname))
+        d.send(mut r, .Subject(.Colour))
+        d.send(mut r, .Subject(.Colour))
+        d.send(mut r, .Subject(.AskDelete))
+        d.send(mut r, .Subject(.Keep))
+        d.key(mut r, .Escape)
+        assert r.s.panel is .None
+    }
+}
+
+test "the card's first line takes 31 points, so what stands under it is on whole points" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let .Some(sub) = d.w.rect_of(at("sub")) else { assert false; return }
+    assert (sub.h - 31.0).abs() <= 0.05
+}
+
+test "the pointer leaves no ring on the question Delete asks, and a key leaves one" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, action_id("delete"))
+    assert d.w.focused() == ask_id() && d.w.eph.pointer_focus
+    d.key(mut r, .Escape)
+    assert d.w.focused() == action_id("delete")
+    // Asked from the keyboard, the question shows where the keyboard is.
+    d.key(mut r, .Enter)
+    assert d.w.focused() == ask_id() && !d.w.eph.pointer_focus
+}
+
+test "the pointer leaves no ring on Colour, on Rename or on the next keyword rule, and a key leaves one" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, action_id("colour"))
+    d.press(mut r, swatch_id(3, 8))
+    assert d.w.focused() == action_id("colour") && !d.w.focus_visible()
+    // The same by keys: Enter opens the pigments, Tab goes to the first, Enter picks it.
+    d.key(mut r, .Enter)
+    d.key(mut r, .Tab)
+    while d.w.focused() != swatch_id(0, 8) { d.key(mut r, .Tab) }
+    d.key(mut r, .Enter)
+    assert d.w.focused() == action_id("colour") && d.w.focus_visible()
+    // Rename pressed again puts the field away; Escape in the field does it with a ring.
+    d.press(mut r, action_id("rename"))
+    d.press(mut r, action_id("rename"))
+    assert r.s.subject.mode is .Main
+    assert d.w.focused() == action_id("rename") && !d.w.focus_visible()
+    d.press(mut r, action_id("rename"))
+    d.key(mut r, .Escape)
+    assert d.w.focused() == action_id("rename") && d.w.focus_visible()
+    d.send(mut r, .Subject(.Words(.Text("elasticity"))))
+    d.press(mut r, app.keywords.add_button_at(words_id()))
+    let two = r.s.subject.words.mine("sub-1")
+    d.press(mut r, app.keywords.del_at(words_id(), two[0].id))
+    assert d.w.focused() == app.keywords.on_at(words_id(), two[1].id) && !d.w.focus_visible()
+}

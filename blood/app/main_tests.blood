@@ -1,0 +1,591 @@
+namespace app
+
+fn garden_draw(s: State, mut v: ui.View<Msg>) { app.draw(.Garden, s, mut v) }
+fn widget_draw(s: State, mut v: ui.View<Msg>) { app.draw(.Widget, s, mut v) }
+fn overlay_draw(s: State, mut v: ui.View<Msg>) { app.draw(.Overlay, s, mut v) }
+
+fn drive(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    app.on(mut s, move m, mut cmds)
+    move cmds
+}
+
+struct Desk { w: ui.Scene<Msg>, sh: ui.FakeShell }
+
+fn open(s: State) -> Desk {
+    let w = ui.Scene.open<Msg>(4096, WINDOW_W, WINDOW_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, garden_draw)
+    Desk { w, sh }
+}
+
+fn fresh() -> State {
+    let s = State.new()
+    s.garden.resize(WINDOW_W, WINDOW_H, 1.0, app.theme.COMPOSER_PX)
+    s
+}
+
+fn Desk.show(mut d: Desk, s: State) { let _ = d.w.step_with(s, mut d.sh, ui.OutlineText {}, garden_draw) }
+
+fn Desk.click(mut d: Desk, mut s: State, x: f32, y: f32) {
+    d.w.input_with(mut s, .Down { x, y }, garden_draw, drive)
+    d.w.input_with(mut s, .Up { x, y }, garden_draw, drive)
+    d.show(s)
+}
+
+fn Desk.press(mut d: Desk, mut s: State, id: ui.Id) {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return }
+    d.click(mut s, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn Desk.key(mut d: Desk, mut s: State, key: ui.KeyIn) {
+    d.w.input_with(mut s, .Key { key }, garden_draw, drive)
+    d.show(s)
+}
+
+fn rail_id(name: str) -> ui.Id { ui.key("root").child("left").child("nav").child("rail").child("in").child(name).child("box").child("b").child("action") }
+
+fn kit_id() -> ui.Id { card_at("gallery").child("card") }
+fn composer_id() -> ui.Id { ui.key("root").child("foot").child("composer").child("bar") }
+
+fn sample(subjects: u64, inbox: i64) -> rules.Garden {
+    let list: Vec<rules.Subject> = []
+    for i in 0..subjects {
+        list.push(rules.Subject { id: "s$i", section_id: .None, name: "Subject $i", color: "#2F4A8A", sort: i.to_i64(), archived: false, points: 0, minutes7d: 0, last_studied_at: .None, week: [] })
+    }
+    rules.Garden {
+        seed: 7u32
+        total_points: 0
+        sections: []
+        subjects: move list
+        open_session: .None
+        start_subject_id: .None
+        settings: Map.new()
+        today: rules.Today { date: "2026-12-24", focused_s: 72 * 60, goal_s: 120 * 60, streak_day: false }
+        streak: rules.Streak { current: 6, best: 9, freeze_left: 1 }
+        goals: [120, 120, 120, 120, 120, 60, 60]
+        plants: []
+        unlocks: []
+        animals_max: 3
+        visit: .None
+        stretch_s: 0
+        inbox_count: inbox
+        tracker: rules.Tracker { on: true, available: true, titles: .On }
+    }
+}
+
+test "a press on the shell stays on the shell, and a press beside it reaches the garden" {
+    let s = fresh()
+    s.panel = .Settings
+    let d = open(s)
+    let .Some(r) = d.w.rect_of(ui.key("root").child("left").child("nav").child("rail")) else { assert false; return }
+    assert r.x == 0.0 && r.w == app.theme.RAIL && r.h == WINDOW_H
+    // The rail's own ground, between two of its entries.
+    d.click(mut s, 26.0, 430.0)
+    assert s.garden.heard() == 0
+    // A card's ground, beside its words.
+    let .Some(c) = d.w.rect_of(s.card_id()) else { assert false; return }
+    d.click(mut s, c.x + c.w - 30.0, c.y + c.h - 8.0)
+    assert s.garden.heard() == 0 && s.panel == Panel.Settings
+    // The composer's bar.
+    let .Some(b) = d.w.rect_of(composer_id()) else { assert false; return }
+    d.click(mut s, b.x + b.w - 40.0, b.y + b.h / 2.0)
+    assert s.garden.heard() == 0
+    // The garden beside them: left of the card, right of the rail, over the composer.
+    d.click(mut s, c.x - 60.0, c.y + 40.0)
+    assert s.garden.heard() == 1
+    d.click(mut s, app.theme.RAIL + 8.0, 430.0)
+    assert s.garden.heard() == 2
+    d.click(mut s, b.x - 20.0, b.y + b.h / 2.0)
+    assert s.garden.heard() == 3
+    d.click(mut s, b.x + 40.0, b.y + b.h + 8.0)
+    assert s.garden.heard() == 4
+}
+
+test "the shell stands where the original's does: rail 52 wide, the card 16 from the top and right, the composer 16 from the foot" {
+    let s = fresh()
+    s.panel = .Settings
+    let d = open(s)
+    // The card's hairline lies outside its place, 16 from the top and the right.
+    let .Some(c) = d.w.rect_of(s.card_id()) else { assert false; return }
+    assert c.y == 15.0 && c.x + c.w == WINDOW_W - 15.0 && c.w == app.theme.PANEL_W + 2.0
+    let .Some(b) = d.w.rect_of(composer_id()) else { assert false; return }
+    // The bar's hairline lies outside its box, as the card's does.
+    assert b.h == app.theme.COMPOSER_H + 2.0 && b.y + b.h == WINDOW_H - app.theme.COMPOSER_GAP + 1.0
+    assert b.w == app.theme.COMPOSER_W + 2.0 && (b.x + b.w / 2.0 - WINDOW_W / 2.0).abs() <= 0.5
+    assert app.composer.composer_w(1100.0) == 680.0 && app.composer.composer_w(760.0) == 760.0 - 104.0 - 32.0
+    let .Some(p) = d.w.rect_of(ui.key("root").child("picture")) else { assert false; return }
+    assert p.x == 0.0 && p.y == 0.0 && p.w == WINDOW_W && p.h == WINDOW_H
+    let .Some(e) = d.w.rect_of(rail_id("stats")) else { assert false; return }
+    assert e.x == 4.0 && e.w == 44.0 && e.h == app.theme.NAV_H
+    // The open card's entry carries a mark at the rail's own edge.
+    let .Some(m) = d.w.rect_of(ui.key("root").child("left").child("nav").child("rail").child("in").child("settings").child("mark").child("bar")) else { assert false; return }
+    assert m.x == 0.0 && m.w == 2.0 && m.h == 18.0
+}
+
+test "a click goes to the place, a drag turns the view and is no click, and a long press is neither" {
+    let s = fresh()
+    let d = open(s)
+    d.w.input_with(mut s, .Down { x: 400.0, y: 300.0 }, garden_draw, drive)
+    assert s.press is .Some(_)
+    // Within the click's slack the view holds still.
+    d.w.input_with(mut s, .Move { x: 403.0, y: 302.0 }, garden_draw, drive)
+    let (_, _, yaw0, _) = s.garden.view()
+    assert yaw0 == 0.0 && s.garden.heard() == 0
+    d.w.input_with(mut s, .Move { x: 450.0, y: 300.0 }, garden_draw, drive)
+    let (_, _, yaw1, _) = s.garden.view()
+    assert (yaw1 + 50.0 * 0.008).abs() < 0.000001
+    d.w.input_with(mut s, .Move { x: 460.0, y: 300.0 }, garden_draw, drive)
+    let (x, y, yaw2, _) = s.garden.view()
+    assert (yaw2 + 60.0 * 0.008).abs() < 0.000001
+    d.w.input_with(mut s, .Up { x: 460.0, y: 300.0 }, garden_draw, drive)
+    let (x1, y1, _, _) = s.garden.view()
+    assert s.press is .None && x1 == x && y1 == y && s.garden.heard() == 2
+
+    // A press let go after 0.4 s is no click.
+    let cmds = ui.Cmds.new<Msg>()
+    app.on(mut s, .Hand(.Press { x: 300.0, y: 300.0, at_ns: 1000 }), mut cmds)
+    app.on(mut s, .Hand(.Release { x: 300.0, y: 300.0, at_ns: 1000 + CLICK_NS + 1 }), mut cmds)
+    assert s.garden.heard() == 2
+    app.on(mut s, .Hand(.Press { x: 300.0, y: 300.0, at_ns: 1000 }), mut cmds)
+    app.on(mut s, .Hand(.Release { x: 300.0, y: 300.0, at_ns: 1000 + CLICK_NS }), mut cmds)
+    assert s.garden.heard() == 3 && s.owed
+    // A press the window took away is forgotten, and so is a release with no press.
+    app.on(mut s, .Hand(.Press { x: 300.0, y: 300.0, at_ns: 1 }), mut cmds)
+    app.on(mut s, .Hand(.Cancel), mut cmds)
+    app.on(mut s, .Hand(.Release { x: 300.0, y: 300.0, at_ns: 2 }), mut cmds)
+    assert s.garden.heard() == 3
+    // The wheel turned during a press: the click would land off, so there is none.
+    app.on(mut s, .Hand(.Press { x: 300.0, y: 300.0, at_ns: 1 }), mut cmds)
+    app.on(mut s, .Hand(.Wheel { dy: 120.0, notch: true, pinch: false }), mut cmds)
+    app.on(mut s, .Hand(.Release { x: 300.0, y: 300.0, at_ns: 2 }), mut cmds)
+    assert s.garden.heard() == 4
+}
+
+test "the wheel zooms the garden beside the shell, scrolls a card over it and does nothing on the rail" {
+    let s = fresh()
+    s.gallery_on = true
+    let d = open(s)
+    let body = kit_id().child("body")
+    d.w.input_with(mut s, .Wheel { x: 900.0, y: 400.0, dy: 120.0, dx: 0.0 }, garden_draw, drive)
+    d.show(s)
+    let (_, _, _, d1) = s.garden.view()
+    assert d.w.scroll_of(body) == 120.0 && d1 == 1.0
+    d.w.input_with(mut s, .Wheel { x: 900.0, y: 40.0, dy: 120.0, dx: 0.0 }, garden_draw, drive)
+    d.w.input_with(mut s, .Wheel { x: 20.0, y: 500.0, dy: 120.0, dx: 0.0 }, garden_draw, drive)
+    let (_, _, _, d2) = s.garden.view()
+    assert d2 == 1.0 && s.garden.heard() == 0
+    // One notch of a wheel is the 100 a page gets: the distance is multiplied by e to the 0.1.
+    d.w.input_with(mut s, .Wheel { x: 300.0, y: 300.0, dy: 120.0, dx: 0.0 }, garden_draw, drive)
+    let (_, _, _, d3) = s.garden.view()
+    assert (d3 - 1.1051709180756477).abs() < 0.0000001
+    d.w.input_with(mut s, .Wheel { x: 300.0, y: 300.0, dy: -120.0, dx: 0.0 }, garden_draw, drive)
+    let (_, _, _, d4) = s.garden.view()
+    assert (d4 - 1.0).abs() < 0.0000001
+    // A trackpad gives exact points, and a pinch arrives as the wheel with Ctrl: both zoom by their own size.
+    let cmds = ui.Cmds.new<Msg>()
+    app.on(mut s, .Hand(.Wheel { dy: -50.0, notch: false, pinch: true }), mut cmds)
+    let (_, _, _, d5) = s.garden.view()
+    assert (d5 - 0.951229424500714).abs() < 0.0000001
+}
+
+test "the arrow keys and Home reach the garden, but not while something is typed" {
+    let s = fresh()
+    // A garden to move about in, and paused, so the view is where it is going at once.
+    s.garden.show(sample(1, 0), s.wall_ms)
+    s.still = true
+    s.garden.still(true)
+    s.gallery_on = true
+    let d = open(s)
+    d.key(mut s, .Right)
+    let (x, y, _, _) = s.garden.view()
+    assert x > 0.5 && y.abs() < x
+    d.key(mut s, .Up)
+    let (_, y1, _, _) = s.garden.view()
+    assert y1 < y - 0.5
+    d.key(mut s, .Down)
+    d.key(mut s, .Left)
+    d.key(mut s, .Left)
+    let (x2, y2, _, _) = s.garden.view()
+    assert (x2 + x).abs() < 0.000001 && (y2 + y).abs() < 0.000001
+    d.key(mut s, .Home)
+    let (x3, y3, _, _) = s.garden.view()
+    assert x3 == 0.0 && y3 == 0.0 && s.garden.heard() == 6
+    // With focus on a button of a card the arrows still pan.
+    d.w.input_with(mut s, .Focus { id: kit_id().child("head").child("close").child("action") }, garden_draw, drive)
+    d.key(mut s, .Right)
+    assert s.garden.heard() == 7
+    // In a field they move the caret.
+    let field = kit_id().child("body").child("in").child("parts").child("add").child("name").child("in")
+    for _ in 0..4 { d.w.input_with(mut s, .Wheel { x: 900.0, y: 400.0, dy: 120.0, dx: 0.0 }, garden_draw, drive) }
+    d.show(s)
+    d.press(mut s, field)
+    assert d.w.focused() == field && s.garden.heard() == 7
+    d.w.input_with(mut s, .Commit { text: "ab" }, garden_draw, drive)
+    d.show(s)
+    assert s.gallery.name == "ab"
+    d.key(mut s, .Left)
+    d.key(mut s, .Home)
+    assert s.garden.heard() == 7
+}
+
+test "Escape closes the open card first, and reaches the garden when none is open" {
+    let s = fresh()
+    s.panel = .Stats
+    let d = open(s)
+    d.key(mut s, .Escape)
+    assert s.panel == Panel.None && s.garden.heard() == 0
+    d.key(mut s, .Escape)
+    assert s.garden.heard() == 1
+}
+
+test "the rail's entries say what they open, open it, and close it when pressed again" {
+    let s = fresh()
+    s.read = .Some(sample(2, 3))
+    let d = open(s)
+    assert d.w.a11y.speak(rail_id("home")) == "Back to the tree, button"
+    assert d.w.a11y.speak(ui.key("root").child("left").child("nav").child("rail").child("in").child("inbox-slot").child("inbox").child("box").child("b").child("action")) == "Inbox, 3 to review, button"
+    assert d.w.a11y.speak(rail_id("stats")) == "Stats, button"
+    assert d.w.a11y.speak(rail_id("collection")) == "Collection, button"
+    assert d.w.a11y.speak(rail_id("rules")) == "Rules, button"
+    assert d.w.a11y.speak(rail_id("settings")) == "Settings, button"
+    d.press(mut s, rail_id("stats"))
+    assert s.panel == Panel.Stats && s.garden.heard() == 0
+    let .Some(n) = d.w.a11y.node(rail_id("stats")) else { assert false; return }
+    assert (n.flags & ui.SELECTED) != 0u8
+    let .Some(c) = d.w.a11y.node(s.card_id()) else { assert false; return }
+    assert c.role is .Dialog
+    assert d.w.a11y.speak(s.card_id().child("head").child("close").child("action")) == "Close Stats, button"
+    d.press(mut s, rail_id("rules"))
+    assert s.panel == Panel.Rules
+    d.press(mut s, rail_id("rules"))
+    assert s.panel == Panel.None
+    // From the keyboard.
+    d.w.input_with(mut s, .Focus { id: rail_id("settings") }, garden_draw, drive)
+    d.show(s)
+    assert d.w.focus_visible()
+    d.key(mut s, .Enter)
+    assert s.panel == Panel.Settings
+    d.press(mut s, s.card_id().child("head").child("close").child("action"))
+    assert s.panel == Panel.None
+    // Back to the tree.
+    let cmds = ui.Cmds.new<Msg>()
+    app.on(mut s, .Hand(.Pan { right: 1.0, ahead: 0.0 }), mut cmds)
+    d.press(mut s, rail_id("home"))
+    let (x, _, _, _) = s.garden.view()
+    assert x == 0.0
+}
+
+test "the top line says the streak and today against the goal, and moves left of a card or into a strip above it" {
+    let s = fresh()
+    let d = open(s)
+    let line = ui.key("root").child("line").child("notes").child("line")
+    assert d.w.rect_of(line) is .None && !s.has_top_line()
+    s.read = .Some(sample(0, 0))
+    let d0 = open(s)
+    assert d0.w.rect_of(line) is .None
+    s.read = .Some(sample(2, 0))
+    let d1 = open(s)
+    let .Some(r) = d1.w.rect_of(line) else { assert false; return }
+    assert r.y == 10.0 && (r.x + r.w - (WINDOW_W - 14.0)).abs() <= 0.5
+    assert d1.w.a11y.speak(line).starts_with("streak 6, best streak 9, today 1:12 / 2:00")
+    // The streak keeps the pointer, for its slip. A press on the rest of the line goes through it to the garden.
+    d1.click(mut s, r.x + 10.0, r.y + 8.0)
+    assert s.garden.heard() == 0
+    d1.click(mut s, r.x + r.w - 12.0, r.y + 8.0)
+    assert s.garden.heard() == 1
+    // Beside a card it stands the card's width and 16 further left.
+    s.panel = .Settings
+    let d2 = open(s)
+    let .Some(r2) = d2.w.rect_of(line) else { assert false; return }
+    assert (r2.x + r2.w - (WINDOW_W - 14.0 - 340.0 - 16.0)).abs() <= 0.5 && s.card_top() == 16.0
+    s.panel = .Rules
+    let d3 = open(s)
+    let .Some(r3) = d3.w.rect_of(line) else { assert false; return }
+    assert (r3.x + r3.w - (WINDOW_W - 14.0 - 384.0 - 16.0)).abs() <= 0.5
+    assert s.beside() == Beside.Wide && beside_w(.Wide, WINDOW_W) == 384.0 && beside_w(.Stats(false), WINDOW_W) == 840.0 && beside_w(.Stats(true), WINDOW_W) == WINDOW_W - app.theme.SIDE - 32.0
+    // In a narrow window the line keeps its strip and the card starts under it.
+    assert !strip(.Panel, 861.0) && strip(.Panel, 860.0) && strip(.Stats(false), 1200.0) && !strip(.Stats(false), 1201.0) && strip(.Stats(true), 1360.0) && !strip(.Stats(true), 1361.0) && !strip(.None, 100.0)
+    let cmds = ui.Cmds.new<Msg>()
+    app.on(mut s, .Room(.Garden, Room { w: 800.0, h: 600.0 }), mut cmds)
+    assert s.card_top() == 42.0
+    let n = ui.Scene.open<Msg>(4096, 800.0, 600.0)
+    n.prefer(.Instant)
+    let nsh = ui.FakeShell {}
+    let _ = n.step_with(s, mut nsh, ui.OutlineText {}, garden_draw)
+    let .Some(r4) = n.rect_of(line) else { assert false; return }
+    let .Some(c4) = n.rect_of(s.card_id()) else { assert false; return }
+    assert (r4.x + r4.w - (800.0 - 14.0)).abs() <= 0.5 && c4.y == 41.0 && r4.y + r4.h <= c4.y
+    // With no line to keep clear of, the card stays at the top.
+    s.read = .None
+    assert s.card_top() == 16.0
+}
+
+test "an open card lies over the hint of a new garden, and the list of subjects lies over the card" {
+    let s = fresh()
+    s.read = .Some(sample(2, 0))
+    s.panel = .Collection
+    let d = open(s)
+    assert !app.composer.over_card(s)
+    // What is drawn later lies over what is drawn before it.
+    let .Some(card) = d.w.slab.v.decl.find(s.card_id()) else { assert false; return }
+    let .Some(bar) = d.w.slab.v.decl.find(composer_id()) else { assert false; return }
+    assert bar.to_u64() < card.to_u64()
+    s.composer.link_open = true
+    s.composer.link_panel = .Collection
+    assert app.composer.over_card(s)
+    s.composer.link_open = false
+    s.composer.list_open = true
+    assert app.composer.over_card(s)
+    let e = open(s)
+    let .Some(below) = e.w.slab.v.decl.find(s.card_id()) else { assert false; return }
+    let .Some(above) = e.w.slab.v.decl.find(composer_id()) else { assert false; return }
+    assert below.to_u64() < above.to_u64()
+}
+
+test "a control the keyboard moves to is scrolled into sight in its card, so Tab reaches the last one, and a wheel afterwards is left alone" {
+    let s = fresh()
+    s.gallery_on = true
+    let d = open(s)
+    let body = kit_id().child("body")
+    let .Some(b) = d.w.rect_of(body) else { assert false; return }
+    let lead = app.kit.reveal_lead(b.h)
+    assert lead == 160.0 && app.kit.reveal_lead(300.0) == 100.0
+    assert app.kit.reveal_to(ui.Rect { x: 0.0, y: 700.0, w: 10.0, h: 30.0 }, b, 0.0) == 700.0 + 30.0 - (b.y + b.h - lead)
+    assert app.kit.reveal_to(ui.Rect { x: 0.0, y: b.y + 100.0, w: 10.0, h: 30.0 }, b, 200.0) == 200.0 - 60.0
+    assert app.kit.reveal_to(ui.Rect { x: 0.0, y: b.y - 400.0, w: 10.0, h: 30.0 }, b, 100.0) == 0.0
+    assert app.kit.reveal_to(ui.Rect { x: 0.0, y: b.y + 200.0, w: 10.0, h: 30.0 }, b, 100.0) == 100.0
+    // The rail and the card's own head are not the body's: nothing moves for them.
+    d.w.input_with(mut s, .Focus { id: rail_id("stats") }, garden_draw, drive)
+    // The rail owes a frame for the name it shows beside the button the keyboard is on.
+    let _ = s.follow_focus(mut d.w, 0)
+    assert d.w.scroll_of(body) == 0.0
+    let close = kit_id().child("head").child("close").child("action")
+    d.w.input_with(mut s, .Focus { id: close }, garden_draw, drive)
+    assert app.kit.inside(d.w, close, kit_id()) && !app.kit.inside(d.w, rail_id("stats"), kit_id())
+    let _ = s.follow_focus(mut d.w, 0)
+    assert d.w.scroll_of(body) == 0.0
+    // Tab goes on through the card's controls, down to the last row of the list at its foot. Each is whole in sight once the app has looked.
+    let moved: u64 = 0
+    let last = false
+    for _ in 0..60 {
+        d.w.input_with(mut s, .Key { key: .Tab }, garden_draw, drive)
+        let at = d.w.focused()
+        if !app.kit.inside(d.w, at, kit_id()) { break }
+        if s.follow_focus(mut d.w, 0) { moved += 1 }
+        d.show(s)
+        let .Some(f) = d.w.rect_of(at) else { assert false; return }
+        assert f.y >= b.y - 0.5 && f.y + f.h <= b.y + b.h + 0.5
+        if d.w.a11y.speak(at).starts_with("Numbers") { last = true }
+    }
+    assert moved > 0 && last && d.w.scroll_of(body) > 0.0
+    // The last Tab left the card, which the app is told once. The focus has not moved since: the body stays where the wheel puts it.
+    let _ = s.follow_focus(mut d.w, 0)
+    let was = d.w.scroll_of(body)
+    d.w.input_with(mut s, .Wheel { x: b.x + 40.0, y: b.y + 40.0, dy: -240.0, dx: 0.0 }, garden_draw, drive)
+    assert d.w.scroll_of(body) < was
+    let after = d.w.scroll_of(body)
+    assert !s.follow_focus(mut d.w, 0) && d.w.scroll_of(body) == after
+    // A press gives the keyboard to a control that stands in sight near an edge. The button pressed is seen with the keyboard first,
+    // and the card keeps still all the same.
+    d.show(s)
+    let near = ui.Id.none()
+    let from = ui.Id.none()
+    for _ in 0..60 {
+        d.w.input_with(mut s, .Key { key: .Tab }, garden_draw, drive)
+        let at = d.w.focused()
+        if !app.kit.inside(d.w, at, body) { continue }
+        let .Some(f) = d.w.rect_of(at) else { continue }
+        if f.y >= b.y && f.y < b.y + lead - 1.0 { near = at } else if f.y > b.y + lead && f.y + f.h < b.y + b.h - lead { from = at }
+    }
+    assert !near.is_none() && !from.is_none()
+    let _ = s.follow_focus(mut d.w, 0)
+    let _ = d.w.set_host_scroll(body, after, .Settled, 0)
+    d.show(s)
+    s.focus_given = near
+    d.w.input_with(mut s, .Focus { id: from }, garden_draw, drive)
+    let _ = s.follow_focus(mut d.w, 0)
+    d.w.input_with(mut s, .Focus { id: near }, garden_draw, drive)
+    let _ = s.follow_focus(mut d.w, 0)
+    assert d.w.scroll_of(body) == after
+}
+
+test "a frame is painted only while the window is up, and with motion paused only when one is owed" {
+    let s = fresh()
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.ticking()
+    s.garden.show(app.sample.World.new(0, base.zone.Zone.utc()).garden.clone(), 0)
+    s.now_ns = 1000000000
+    app.on(mut s, .Frame, mut cmds)
+    assert s.paint && !s.owed
+    s.paint = false
+    s.garden.paint()
+    // Motion on: every tick owes a frame.
+    s.now_ns = 1033000000
+    app.on(mut s, .Frame, mut cmds)
+    assert s.paint && s.ticking()
+    s.paint = false
+    s.garden.paint()
+    // Paused: the timer stops once nothing is owed, and a tick that slips through paints nothing.
+    app.on(mut s, .Still(true), mut cmds)
+    assert s.ticking()
+    // The land is built a few milliseconds a frame, so the finished garden takes some frames.
+    for _ in 0..200 {
+        if !s.ticking() { break }
+        s.now_ns += 33000000
+        app.on(mut s, .Frame, mut cmds)
+        if s.paint { s.garden.paint() }
+        s.paint = false
+    }
+    assert !s.ticking()
+    app.on(mut s, .Frame, mut cmds)
+    assert !s.paint
+    // A hand owes a frame again.
+    app.on(mut s, .Hand(.Home), mut cmds)
+    assert s.ticking()
+    app.on(mut s, .Frame, mut cmds)
+    assert s.paint && !s.ticking()
+    s.paint = false
+    // Hidden: no timer and no frame, whatever is owed.
+    app.on(mut s, .Still(false), mut cmds)
+    s.shown = false
+    assert !s.ticking()
+    app.on(mut s, .Frame, mut cmds)
+    assert !s.paint
+}
+
+test "the loop rests between its turns only when nothing is to come" {
+    let s = fresh()
+    let cmds = ui.Cmds.new<Msg>()
+    // The garden moves.
+    assert !s.at_rest()
+    s.shown = false
+    assert s.at_rest()
+    // What the system's own timers bring is no hand on the app; a press is.
+    app.on(mut s, .Due(.System), mut cmds)
+    assert s.at_rest()
+    app.on(mut s, .Widget(true), mut cmds)
+    assert !s.at_rest()
+    s.wait.stirred = false
+    s.wait.poll = true
+    assert !s.at_rest()
+}
+
+test "a new size or scale gives the picture new room and owes a frame" {
+    let s = fresh()
+    let cmds = ui.Cmds.new<Msg>()
+    s.owed = false
+    app.on(mut s, .Room(.Garden, Room { w: 800.0, h: 600.0, scale: 2.0, focused: true }), mut cmds)
+    assert s.garden.width() == 1600u32 && s.garden.height() == 1200u32 && s.garden.scale() == 2.0
+    assert s.room.w == 800.0 && s.room.scale == 2.0 && s.owed
+    app.on(mut s, .Room(.Widget, Room { w: 240.0, h: 200.0 }), mut cmds)
+    assert s.garden.width() == 1600u32 && s.room.w == 800.0
+}
+
+test "closing the garden's window quits, or hides it where a tray icon is up; the overlay stays" {
+    let s = fresh()
+    let cmds = ui.Cmds.new<Msg>()
+    s.widget_on = true
+    s.overlay_on = true
+    app.on(mut s, .Closed(.Widget), mut cmds)
+    app.on(mut s, .Closed(.Overlay), mut cmds)
+    // The widget's own close is a setting, so the work turns it off.
+    assert s.take_asks()[0].ask == Ask.SetWidget { on: false }
+    assert s.overlay_on && !s.quit && cmds.is_empty()
+    s.close_hides = true
+    app.on(mut s, .Closed(.Garden), mut cmds)
+    assert !s.shown && !s.quit && cmds.is_empty() && !s.ticking()
+    // A window with a screen of its own leaves that first, and is hidden after.
+    s.shown = true
+    s.stand.full = true
+    app.on(mut s, .Closed(.Garden), mut cmds)
+    assert s.shown && !s.quit && s.stand.leaving is .Some(_)
+    s.stand.full = false
+    s.close_hides = false
+    s.shown = true
+    app.on(mut s, .Closed(.Garden), mut cmds)
+    assert s.quit && cmds.len() == 1
+}
+
+test "a screen's messages come back to it through the app: the gallery's switch, stepper and close button" {
+    let s = fresh()
+    s.with_flag("--gallery")
+    assert s.gallery_on && s.card_open()
+    let d = open(s)
+    let parts = kit_id().child("body").child("in").child("parts")
+    assert s.gallery.sound
+    d.press(mut s, parts.child("sound").child("ctl").child("switch").child("action"))
+    assert !s.gallery.sound && s.garden.heard() == 0
+    d.press(mut s, parts.child("buttons").child("primary").child("action"))
+    assert s.gallery.pressed == 1
+    d.press(mut s, parts.child("icon-buttons").child("more").child("action"))
+    assert s.gallery.menu.open
+    let first = over_at("gallery-over").child("menu").child("frame").child("panel").index(0).child("item")
+    assert d.w.a11y.speak(first).starts_with("Rename, button")
+    d.key(mut s, .Enter)
+    assert !s.gallery.menu.open && s.gallery.chosen == "Rename"
+    d.press(mut s, kit_id().child("head").child("close").child("action"))
+    assert !s.gallery_on && !s.card_open()
+}
+
+test "the command line's flags" {
+    let s = State.new()
+    s.with_flag("--still")
+    s.with_flag("--widget")
+    s.with_flag("--overlay")
+    s.with_flag("--nothing")
+    assert s.still && s.widget_on && s.overlay_on && !s.gallery_on
+}
+
+test "the widget and the overlay are windows of their own with named controls" {
+    let s = fresh()
+    s.widget_on = true
+    s.overlay_on = true
+    let w = ui.Scene.open<Msg>(1024, WIDGET_W, WIDGET_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, widget_draw)
+    let close = ui.key("page").child("widget").child("page").child("picture").child("corner").child("tools").child("close").child("action")
+    assert w.a11y.speak(close) == "Close widget, button"
+    w.input_with(mut s, .Activate { id: close }, widget_draw, drive)
+    // The desktop is asked to put the widget away, and its window goes once that is done.
+    assert s.out.len() == 1 && s.out[0].who is .Widget && s.out[0].ask is .SetWidget { on } && !on
+    let _ = s.take_asks()
+    assert s.widget_on
+    done_for(mut s, .Widget, "close")
+    assert s.out.len() == 0
+    // A press on the picture is a hand on the window, until it is let go.
+    w.input_with(mut s, .Down { x: 120.0, y: 110.0 }, widget_draw, drive)
+    assert s.stand.held
+    w.input_with(mut s, .Up { x: 120.0, y: 110.0 }, widget_draw, drive)
+    assert !s.stand.held
+
+    let o = ui.Scene.open<Msg>(1024, 560.0, 300.0)
+    o.prefer(.Instant)
+    let osh = ui.FakeShell {}
+    let _ = o.step_with(s, mut osh, ui.OutlineText {}, overlay_draw)
+    let sheet = ui.key("page").child("overlay").child("page").child("sheet")
+    let .Some(title) = o.a11y.node(sheet.child("title")) else { assert false; return }
+    assert title.role is .Heading
+    let back = sheet.child("actions").child("back").child("action")
+    assert back == app.overlay.back_id()
+    assert o.a11y.speak(back) == "Back to work, button"
+    assert o.a11y.speak(sheet.child("actions").child("allow").child("action")) == "Allow 5 min, button"
+    o.input_with(mut s, .Activate { id: back }, overlay_draw, drive)
+    // The desktop is asked to take the user back, and the overlay's window goes once that is done.
+    assert s.out.len() == 1 && s.out[0].who is .Overlay && s.out[0].ask is .Lockin { response } && response is .Back
+    let _ = s.take_asks()
+    assert s.overlay_on
+    done_for(mut s, .Overlay, "back")
+    assert !s.overlay_on
+}
+
+/// Tells a page of its own window that what it asked for is done, and does what it then sends.
+fn done_for(mut s: State, who: For, tag: str) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Answered { who, tag: tag.clone(), answer: .Good(.Done) }, mut cmds)
+    let due: Vec<Msg> = []
+    cmds.drain({ move e => if e is .Send { msg } { due.push(move msg) } })
+    let next = ui.Cmds.new<Msg>()
+    for m in move due { on(mut s, move m, mut next) }
+}

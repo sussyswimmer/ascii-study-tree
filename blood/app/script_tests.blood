@@ -1,0 +1,46 @@
+/// Asks read from a file: their form, their order and their waits.
+namespace app.script
+
+test "script: empty lines and notes are left out" {
+    let c = Script.of("# a note\n\n  stop  \nwait ; 2\n")
+    std.test.assert_eq("lines", c.lines.len(), 2)
+    std.test.assert_eq("trimmed", c.lines[0], "stop")
+    std.test.assert_eq("goes on", c.goes_on(), true)
+}
+
+test "script: one ask at a time, and waits by the clock" {
+    provide { std.sys.Host } {
+        let s = app.State.new()
+        let c = Script.of("section ; School\nwait-min ; 2\nstop")
+        c.step(mut s)
+        c.step(mut s)
+        let first = s.take_asks()
+        std.test.assert_eq("one ask", first.len(), 1)
+        std.test.assert_eq("which", first[0].ask == app.Ask.CreateSection { name: "School" }, true)
+        std.test.assert_eq("its tag", first[0].tag, TAG)
+        c.hear("other", .Good(.Done))
+        std.test.assert_eq("someone else's answer", c.asked.is_some(), true)
+        c.hear(TAG, .Good(.Done))
+        c.step(mut s)
+        std.test.assert_eq("waiting", s.take_asks().len(), 0)
+        s.mono_ms = 120_000
+        c.step(mut s)
+        std.test.assert_eq("stop", s.take_asks()[0].ask == app.Ask.Stop, true)
+        c.hear(TAG, .Good(.Done))
+        std.test.assert_eq("over", c.goes_on(), false)
+    }
+}
+
+test "script: what is not understood is passed over" {
+    provide { std.sys.Host } {
+        let s = app.State.new()
+        let c = Script.of("dance\nrule ; allow ; sound ; x\nstop")
+        c.step(mut s)
+        std.test.assert_eq("the next one", s.take_asks()[0].ask == app.Ask.Stop, true)
+    }
+}
+
+test "script: a list of apps is only counted" {
+    std.test.assert_eq("apps", told(.Good(.Apps([rules.App { name: "Writer", key: "writer" }]))), "1 apps")
+    std.test.assert_eq("refused", told(.Bad("No.")), "refused: No.")
+}

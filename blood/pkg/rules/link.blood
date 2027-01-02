@@ -1,0 +1,645 @@
+/// The link lock without the system: what is read as a link, what counts as being on it, and the lock itself. Pure. `Lock` is told what the browser's extension
+/// says, which app is in front and what the user presses, and answers with what is to be done, in order.
+///
+/// What counts as the link:
+/// - A page counts when it is the link's own page or one below it on the same site. http and https are alike, and so are a site with "www." and without.
+/// - A link to a site's front page stands for the whole site, since every page is below it.
+/// - What follows "#" never matters. What follows "?" matters only where it names the page itself, as v does on YouTube.
+/// - Google's files, a form's pages and Notion's pages go by their id: what else is in the address changes while the same one stays open.
+/// - With `whole` any page of the link's site counts, and of the sites under it (help.example.com under example.com).
+///
+/// The lock:
+/// - It waits until the link shows (it is being opened, or it led somewhere else, such as to a sign-in), then it is on. It is unlocked while the user has let go
+///   with the hotkey, and off without a locked session.
+/// - Away is any app in front but the browser and Tilth's own windows. A locked screen is nowhere. After `GRACE_MS` away the browser is brought back once. If the
+///   user is still away `GIVE_UP_MS` later, the overlay covers that app until they come back, unlock or stop. The browser itself in front without the link (a file
+///   picker, another profile's window) is sent back to it, and never covered.
+/// - It ends with the session. When the browser goes, the session goes on and the lock waits for the browser to come back.
+///
+/// The link is in the lock's memory, for as long as the session, and in what it tells the extension. It is in no state, no error and no other answer.
+namespace rules.link
+
+/// The longest link taken: in UTF-16 units where it is pasted, in bytes where a session is started.
+pub const LINK_MAX: u64 = 4000
+
+// What a space is where a link is pasted: a web page's own rule, which counts a byte order mark and not U+0085.
+priv fn is_space(c: u32) -> bool {
+    if c == 0xfeffu32 { return true }
+    if c == 0x85u32 { return false }
+    std.text.is_whitespace(std.text.Char.check(c) ?? ' ')
+}
+
+priv fn trim(s: str) -> str {
+    let from: u64 = 0
+    let to = s.len()
+    while from < to {
+        let d = std.text.decode_char(s, from)
+        if !is_space(d.c) { break }
+        from = from + d.len
+    }
+    while to > from {
+        let at = to - 1
+        let bytes: [u8] = s
+        while at > from && bytes[at] & 0xc0u8 == 0x80u8 { at = at - 1 }
+        if !is_space(std.text.decode_char(s, at).c) { break }
+        to = at
+    }
+    s[from..to].clone()
+}
+
+// The host an address typed without its scheme begins with: a host, maybe a port, and what follows. "mailto:a@b.com" is not one.
+priv fn bare_host(typed: str) -> Option<str> {
+    let b: [u8] = typed
+    let n = b.len()
+    let at: u64 = 0
+    while at < n && !is_mark(b[at]) && b[at] != ':' && b[at] != '@' { at = at + 1 }
+    if at == 0 { return .None }
+    let end = at
+    if at < n && b[at] == ':' {
+        at = at + 1
+        let digits = at
+        while at < n && std.text.is_ascii_digit(b[at]) { at = at + 1 }
+        if at == digits { return .None }
+    }
+    if at < n && !is_mark(b[at]) { return .None }
+    .Some(typed[0..end].clone())
+}
+priv fn is_mark(c: u8) -> bool { c == '/' || c == '?' || c == '#' }
+
+// An address of the web, or none.
+priv fn web(text: str) -> Option<std.url.Url> {
+    let .Some(url) = (try std.url.parse(text)).ok() else { return .None }
+    if url.scheme == "https" || url.scheme == "http" { .Some(url) } else { .None }
+}
+
+/// The link in what was pasted, as a full address, or none when there is none to lock to. "docs.example.com/essay" is taken as https. A sign-in kept in the
+/// address is left out, and a short youtu.be link becomes the page it leads to.
+pub fn read_link(text: str) -> Option<str> {
+    let typed = trim(text)
+    let units: u64 = 0
+    for c: u32 in typed.chars() {
+        if is_space(c) { return .None }
+        units = units + (if c > 0xffffu32 { 2u64 } else { 1u64 })
+    }
+    if units == 0 || units > LINK_MAX { return .None }
+    let full = if bare_host(typed) is .Some(host) { "${if host == "localhost" { "http" } else { "https" }}://$typed" } else { typed.clone() }
+    let .Some(url) = web(full) else { return .None }
+    if !(url.host.contains(".") || url.host == "localhost") || url.host.ends_with(".") { return .None }
+    if url.host == "youtu.be" && is_id(url.path) { return .Some("https://www.youtube.com/watch?v=${url.path[1..url.path.len()]}") }
+    if url.userinfo == "" { return .Some(url.text.clone()) }
+    let from = url.scheme.len() + 3
+    .Some("${url.text[0..from]}${url.text[from + url.userinfo.len() + 1..url.text.len()]}")
+}
+
+// "/" and one word of letters, digits, "_" and "-".
+priv fn is_id(path: str) -> bool {
+    let b: [u8] = path
+    if b.len() < 2 || b[0] != '/' { return false }
+    for i in 1..b.len() {
+        let c = b[i]
+        let word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || std.text.is_ascii_digit(c) || c == '_' || c == '-'
+        if !word { return false }
+    }
+    true
+}
+
+// The site, with its port where it has one of its own.
+priv fn site_of(url: std.url.Url) -> str {
+    let name: str = if url.host.starts_with("www.") { url.host[4..url.host.len()].clone() } else { url.host.clone() }
+    if url.port is .Some(port) { "$name:$port" } else { name }
+}
+
+// Whether a host is a site or one under it.
+priv fn is_under(host: str, site: str) -> bool { host == site || host.ends_with(".$site") }
+
+// The parts after "?" that name a page rather than say how to show it.
+priv fn names(url: std.url.Url) -> Vec<str> {
+    if is_under(url.host, "youtube.com") || is_under(url.host, "youtube-nocookie.com") { ["v"] } else { ["id", "page_id", "docid"] }
+}
+
+// The page's path with no slash at its end, and for a Google file the file alone: no /edit, no /u/1, and any page of a form.
+priv fn page_of(url: std.url.Url) -> str {
+    let end = url.path.len()
+    let b: [u8] = url.path
+    while end > 0 && b[end - 1] == '/' { end = end - 1 }
+    let at: str = url.path[0..end].clone()
+    // Google's editors name a document in the path and then what is done with it, which changes while the same document stays open.
+    match url.host {
+        "docs.google.com" | "drive.google.com" | "sheets.google.com" | "slides.google.com" => file_of(without_account(at)),
+        // Notion puts a page's title before its id, and the title may be what is being written.
+        _ => if is_under(url.host, "notion.so") || is_under(url.host, "notion.site") || is_under(url.host, "notion.com") { notion_page(at) } else { at },
+    }
+}
+
+// Without the first "/u/<digits>" that is a part of its own.
+priv fn without_account(path: str) -> str {
+    let b: [u8] = path
+    let n = b.len()
+    for i in 0..n {
+        if !path[i..n].starts_with("/u/") { continue }
+        let end = i + 3
+        while end < n && std.text.is_ascii_digit(b[end]) { end = end + 1 }
+        if end > i + 3 && (end == n || b[end] == '/') { return "${path[0..i]}${path[end..n]}" }
+    }
+    path.clone()
+}
+
+// "/document/d/<id>", "/file/d/<id>" or "/forms/d/e/<id>" without what comes after it.
+priv fn file_of(path: str) -> str {
+    let b: [u8] = path
+    let n = b.len()
+    let at: u64 = 1
+    while at < n && b[at] >= 'a' && b[at] <= 'z' { at = at + 1 }
+    if at > 1 && path[at..n].starts_with("/d/") && !path[at..n].starts_with("/d/e/") {
+        if part_end(path, at + 3) is .Some(end) { return path[0..end].clone() }
+    }
+    for lead in ["/file/d/", "/forms/d/e/"] {
+        if path.starts_with(lead) { if part_end(path, lead.len()) is .Some(end) { return path[0..end].clone() } }
+    }
+    path.clone()
+}
+
+// Where the path's part that begins at `from` ends, when it is not empty and a slash follows it.
+priv fn part_end(path: str, from: u64) -> Option<u64> {
+    let b: [u8] = path
+    let at = from
+    while at < b.len() && b[at] != '/' { at = at + 1 }
+    if at > from && at < b.len() { .Some(at) } else { .None }
+}
+
+priv fn notion_page(path: str) -> str {
+    let b: [u8] = path
+    let n = b.len()
+    if n < 32 { return path.clone() }
+    for i in n - 32..n { if !(std.text.is_ascii_digit(b[i]) || (b[i] >= 'a' && b[i] <= 'f')) { return path.clone() } }
+    "/${path[n - 32..n]}"
+}
+
+// A part of the query as a form reads it: "+" is a space, "%20" a byte, and what is no UTF-8 is shown as U+FFFD.
+priv fn decoded(raw: str) -> str {
+    let b: [u8] = raw
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < b.len() {
+        if b[at] == '%' && at + 2 < b.len() && std.text.is_ascii_hexdigit(b[at + 1]) && std.text.is_ascii_hexdigit(b[at + 2]) {
+            out.push(hex(b[at + 1]) * 16 + hex(b[at + 2]))
+            at = at + 3
+        } else {
+            out.push(if b[at] == '+' { ' ' } else { b[at] })
+            at = at + 1
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+priv fn hex(c: u8) -> u8 { if c <= '9' { c - '0' } else if c <= 'F' { c - 'A' + 10 } else { c - 'a' + 10 } }
+
+// The first value with this name after "?", or none.
+priv fn param(url: std.url.Url, name: str) -> Option<str> {
+    let .Some(query) = url.query.clone() else { return .None }
+    for part in query.split("&") {
+        if part == "" { continue }
+        let eq = std.text.find_sub_in(part, 0, part.len(), "=") ?? part.len()
+        if decoded(part[0..eq]) == name { return .Some(if eq < part.len() { decoded(part[eq + 1..part.len()]) } else { "" }) }
+    }
+    .None
+}
+
+/// Whether a tab showing `address` is on `link`.
+pub fn on_link(address: str, link: str, whole: bool) -> bool {
+    let .Some(at) = web(address) else { return false }
+    let .Some(to) = web(link) else { return false }
+    let here = site_of(at)
+    let site = site_of(to)
+    if whole { return is_under(here, site) }
+    if here != site { return false }
+    let page = page_of(to)
+    let shown = page_of(at)
+    if shown != page && !shown.starts_with("$page/") { return false }
+    for name in names(to) {
+        if param(to, name) is .Some(wanted) { if param(at, name) != .Some(wanted) { return false } }
+    }
+    true
+}
+
+/// Away this long before the browser is brought back: a click past the window, or a window still on its way to the front, is no leaving.
+pub const GRACE_MS: i64 = 700
+/// Still away this long after that, and the overlay comes.
+pub const GIVE_UP_MS: i64 = 1200
+/// Times brought back within this of each other are one.
+pub const ONCE_MS: i64 = 2000
+/// How often the app in front is looked at while the user is away, and whether the session is still open while they are not.
+pub const AWAY_EVERY_MS: i64 = 250
+pub const OPEN_EVERY_MS: i64 = 1000
+
+pub const NOT_READY: str = "Tilth's extension is not in the browser yet."
+pub const NOT_A_LINK: str = "That is not a link."
+pub const NO_LOCK: str = "No session is locked to a link."
+
+/// What the browser's side says.
+@derive(Eq)
+pub enum Said {
+    /// The browser's process, from the program the browser started.
+    Host { pid: i64 },
+    Hello { browser: str, version: str },
+    /// The browser came to the front.
+    Seen,
+    /// The extension brought the user back by itself.
+    Returned,
+    State { phase: rules.LinkPhase, here: bool, stuck: bool },
+}
+
+@derive(std.Json)
+@std.Json(tag: "is", rename_all: "lowercase")
+priv enum Line {
+    Host { pid: i64 },
+    Hello { browser: str, version: str },
+    Seen,
+    Returned,
+    State { phase: str, here: bool, stuck: bool },
+}
+
+/// Reads one message of the extension's. None when it is not one.
+pub fn read_said(text: str) -> Option<Said> {
+    let .Some(line) = (try std.json.decode<Line>(text)).ok() else { return .None }
+    .Some(match move line {
+        .Host { pid } => .Host { pid },
+        .Hello { browser, version } => .Hello { browser, version },
+        .Seen => .Seen,
+        .Returned => .Returned,
+        .State { phase, here, stuck } => {
+            let .Some(p) = rules.parse_link_phase(phase) else { return .None }
+            .State { phase: p, here, stuck }
+        },
+    })
+}
+
+/// Something to do about it, in order.
+@derive(Eq)
+pub enum Do {
+    /// Send this to the browser with this connection. It may hold the link, so it is never logged.
+    Tell(u64, str),
+    /// Bring the browser to the front (its process, 0 when it is not known).
+    Raise(i64),
+    /// Put the overlay up or take it down.
+    Cover(bool),
+    /// The lock came to be, or is over: the hotkey and the widget follow.
+    Locked(bool),
+}
+
+@derive(std.Json)
+priv struct Order { @std.Json(rename: "do") what: str }
+@derive(std.Json)
+priv struct LockOrder { @std.Json(rename: "do") what: str, link: str, whole: bool }
+
+priv fn order(what: str) -> str { std.json.encode(Order { what: what.clone() }) }
+
+/// A browser with the extension.
+priv struct Browser {
+    id: u64
+    pid: i64 = 0
+    /// None until its hello.
+    name: Option<str> = .None
+    /// When it last had the front, as a count.
+    seen: u64 = 0
+}
+priv struct Target { address: str, whole: bool }
+
+/// Where the user is, by the app in front.
+@derive(Copy, Eq, Show)
+pub enum Place {
+    /// The garden or the widget.
+    Tilth,
+    /// Tilth's own overlay, where a click brings it to the front.
+    Overlay,
+    Browser,
+    /// A locked screen, or no window at all.
+    Nowhere,
+    Elsewhere,
+}
+
+/// The app in front. `app` is its name as `rules.classify.normalize_app` gives it.
+@derive(Eq, Show)
+pub enum Front { Nobody, Own, Other { pid: i64, app: str } }
+
+/// The lock. Times are ms of a clock nobody can set.
+pub struct Lock {
+    browsers: Vec<Browser> = []
+    seen: u64 = 0
+    /// The connection the lock is held through.
+    through: Option<u64> = .None
+    link: Option<Target> = .None
+    phase: rules.LinkPhase = .Off
+    stuck: bool = false
+    /// The extension says that the user has the link in front.
+    here: bool = false
+    /// Since when another app has been in front, and when the browser was brought back from it.
+    away_since: Option<i64> = .None
+    raised_at: Option<i64> = .None
+    /// Brought back while the browser itself was in front, without the link.
+    from_browser: bool = false
+    covered: bool = false
+    returns: i64 = 0
+    returned_at: Option<i64> = .None
+    keys: str = ""
+    session: str = ""
+    /// The extension was told to take its newer files.
+    renewed: bool = false
+}
+
+pub fn Lock.new() -> Lock { Lock { } }
+
+/// What the screens may know.
+pub fn Lock.state(l: Lock) -> rules.LinkState {
+    let by = if l.through.is_some() { l.through } else { l.newest() }
+    let name: Option<str> = .None
+    if by is .Some(id) { if l.find(id) is .Some(i) { name = l.browsers[i].name.clone() } }
+    rules.LinkState { phase: l.phase, browser: name, away: l.covered, stuck: l.stuck, lost: l.phase != .Off && l.through is .None, returns: l.returns, keys: l.keys.clone() }
+}
+
+/// The locked session's id, or none.
+pub fn Lock.session_id(l: Lock) -> Option<str> { if l.phase == .Off { .None } else { .Some(l.session.clone()) } }
+
+/// Another hotkey unlocks from now on.
+pub fn Lock.keys_changed(mut l: Lock, keys: str) { l.keys = keys.clone() }
+
+priv fn Lock.find(l: Lock, id: u64) -> Option<u64> {
+    for i in 0..l.browsers.len() { if l.browsers[i].id == id { return .Some(i) } }
+    .None
+}
+
+// The browser used last, of those that said hello.
+priv fn Lock.newest(l: Lock) -> Option<u64> {
+    let best: Option<u64> = .None
+    let top: u64 = 0
+    for b in l.browsers {
+        if b.name.is_some() && b.seen >= top {
+            best = .Some(b.id)
+            top = b.seen
+        }
+    }
+    best
+}
+
+priv fn Lock.pid(l: Lock) -> i64 {
+    let .Some(id) = l.through else { return 0 }
+    if l.find(id) is .Some(i) { l.browsers[i].pid } else { 0 }
+}
+
+priv fn Lock.tell(l: Lock, what: str, mut out: Vec<Do>) { if l.through is .Some(id) { out.push(.Tell(id, order(what))) } }
+
+// Has the browser used last open the link and lock to it.
+priv fn Lock.hold(mut l: Lock, mut out: Vec<Do>) {
+    l.through = l.newest()
+    let .Some(id) = l.through else { return }
+    let text = if l.link is .Some(to) { std.json.encode(LockOrder { what: "lock", link: to.address.clone(), whole: to.whole }) } else { return }
+    out.push(.Tell(id, text))
+    out.push(.Raise(l.pid()))
+}
+
+/// A link as a session may be locked to it: an address of the web with no space in it. The composer has read it by `read_link`; this keeps out what is none.
+pub fn clean_link(address: str) -> str fails { rules.names.Refused } {
+    let text = rules.classify.trim(address)
+    let good = (text.starts_with("https://") || text.starts_with("http://")) && text.len() <= LINK_MAX
+    if !good { fail rules.names.Refused { message: NOT_A_LINK } }
+    for c: u32 in text.chars() { if std.text.is_whitespace(std.text.Char.check(c) ?? ' ') { fail rules.names.Refused { message: NOT_A_LINK } } }
+    text.clone()
+}
+
+/// Whether a session can be locked now: a browser has to answer.
+pub fn Lock.check_ready(l: Lock) fails { rules.names.Refused } { if l.state().browser is .None { fail rules.names.Refused { message: NOT_READY } } }
+
+/// Locks a session that has just started. `keys` is the hotkey that unlocks it.
+pub fn Lock.begin(mut l: Lock, session: str, address: str, whole: bool, keys: str) -> Vec<Do> {
+    let out = l.end()
+    l.session = session.clone()
+    l.link = .Some(Target { address: address.clone(), whole })
+    l.phase = .Waiting
+    l.keys = keys.clone()
+    l.returns = 0
+    l.returned_at = .None
+    out.push(.Locked(true))
+    l.hold(mut out)
+    out
+}
+
+/// The session is over, and the link forgotten.
+pub fn Lock.end(mut l: Lock) -> Vec<Do> {
+    let out: Vec<Do> = []
+    if l.phase == .Off { return out }
+    l.tell("end", mut out)
+    l.settle(mut out)
+    l.phase = .Off
+    l.link = .None
+    l.through = .None
+    l.here = false
+    l.stuck = false
+    out.push(.Locked(false))
+    out
+}
+
+// The user is back, or no longer held: whatever was under way about their being away is over.
+priv fn Lock.settle(mut l: Lock, mut out: Vec<Do>) {
+    l.away_since = .None
+    l.raised_at = .None
+    l.from_browser = false
+    if l.covered {
+        l.covered = false
+        out.push(.Cover(false))
+    }
+}
+
+/// The hotkey: lets go, or takes hold again.
+pub fn Lock.turn(mut l: Lock) -> Vec<Do> {
+    let out: Vec<Do> = []
+    match l.phase {
+        .Off => {},
+        .Waiting | .On => {
+            l.phase = .Unlocked
+            l.here = false
+            l.stuck = false
+            l.tell("unlock", mut out)
+            l.settle(mut out)
+        },
+        .Unlocked => {
+            l.phase = .Waiting
+            if l.through is .None { l.hold(mut out) } else {
+                l.tell("relock", mut out)
+                out.push(.Raise(l.pid()))
+            }
+        },
+    }
+    out
+}
+
+/// "Back to your link", on the overlay or in the composer.
+pub fn Lock.back(mut l: Lock, now: i64) -> Vec<Do> {
+    let out: Vec<Do> = []
+    if l.phase == .Waiting || l.phase == .On {
+        if l.raised_at.is_some() { l.raised_at = .Some(now) }
+        out.push(.Raise(l.pid()))
+        l.tell("back", mut out)
+    }
+    out
+}
+
+/// "Lock this page": the page in front in the browser is the link from now on.
+pub fn Lock.take_page(mut l: Lock) -> Vec<Do> {
+    let out: Vec<Do> = []
+    if l.phase == .Waiting {
+        l.tell("here", mut out)
+        out.push(.Raise(l.pid()))
+    }
+    out
+}
+
+/// What a button on a screen asks for.
+pub fn Lock.act(mut l: Lock, action: rules.LinkAction, now: i64) -> Vec<Do> fails { rules.names.Refused } {
+    if l.phase == .Off { fail rules.names.Refused { message: NO_LOCK } }
+    match action {
+        .Relock => if l.phase == .Unlocked { l.turn() } else { [] },
+        .Back => l.back(now),
+        .Here => l.take_page(),
+    }
+}
+
+/// A browser's side connected. It is a browser once it says hello.
+pub fn Lock.opened(mut l: Lock, id: u64) { l.browsers.push(Browser { id }) }
+
+/// It went, with its browser or without.
+pub fn Lock.closed(mut l: Lock, id: u64) -> Vec<Do> {
+    let out: Vec<Do> = []
+    l.browsers.retain({ b => b.id != id })
+    if l.through != .Some(id) { return out }
+    l.through = .None
+    l.here = false
+    l.stuck = false
+    if l.phase == .On { l.phase = .Waiting }
+    l.settle(mut out)
+    out
+}
+
+// A browser's name as it is shown.
+priv fn shown_name(name: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c: u32 in name.chars() {
+        if n == 40 { break }
+        if c < 0x20u32 || (c >= 0x7fu32 && c <= 0x9fu32) { continue }
+        std.text.push_scalar(mut out, c)
+        n = n + 1
+    }
+    out
+}
+
+/// A browser's side said something. `version` is the version of the extension's files that this Tilth carries.
+pub fn Lock.heard(mut l: Lock, id: u64, said: Said, version: str, now: i64) -> Vec<Do> {
+    let out: Vec<Do> = []
+    l.seen = l.seen + 1
+    let .Some(i) = l.find(id) else { return out }
+    let ours = l.through == .Some(id)
+    match said {
+        .Host { pid } => l.browsers[i].pid = pid,
+        .Seen => l.browsers[i].seen = l.seen,
+        .Hello { browser, version: has } => {
+            l.browsers[i].seen = l.seen
+            l.browsers[i].name = .Some(shown_name(browser))
+            // Once: a copy of the extension somewhere else would never change.
+            if has != version && !l.renewed {
+                l.renewed = true
+                out.push(.Tell(id, order("reload")))
+            } else if l.phase == .Waiting && l.through is .None { l.hold(mut out) }
+        },
+        .Returned => if ours && l.phase == .On { l.count(now) },
+        .State { phase, here, stuck } => if ours { l.told(phase, here, stuck, now, mut out) },
+    }
+    out
+}
+
+priv fn Lock.told(mut l: Lock, phase: rules.LinkPhase, here: bool, stuck: bool, now: i64, mut out: Vec<Do>) {
+    // What it said before it heard of an unlock, or of a lock taken up again, is late.
+    if l.phase == .Off || l.phase == .Unlocked || phase == .Unlocked { return }
+    l.phase = phase
+    l.stuck = stuck
+    l.here = here && phase == .On
+    if l.here {
+        if l.raised_at.is_some() { l.count(now) }
+        l.settle(mut out)
+    } else if phase == .Waiting { l.settle(mut out) } else if l.away_since is .None { l.away_since = .Some(now) }
+}
+
+priv fn Lock.count(mut l: Lock, now: i64) {
+    let again = if l.returned_at is .Some(at) { now - at >= ONCE_MS } else { true }
+    if again { l.returns = l.returns + 1 }
+    l.returned_at = .Some(now)
+}
+
+/// Whether the app in front has to be looked at.
+pub fn Lock.away(l: Lock) -> bool { l.phase == .On && !l.here }
+
+/// How long until the next look, or none with no session locked.
+pub fn Lock.look_every(l: Lock) -> Option<i64> { if l.phase == .Off { .None } else if l.away() { .Some(AWAY_EVERY_MS) } else { .Some(OPEN_EVERY_MS) } }
+
+/// One look at the app in front, while the user is not on the link.
+pub fn Lock.look(mut l: Lock, front: Place, now: i64) -> Vec<Do> {
+    let out: Vec<Do> = []
+    if !l.away() { return out }
+    if front == .Tilth {
+        l.settle(mut out)
+        return out
+    }
+    if front == .Nowhere {
+        // Behind a locked screen the clock of being away starts over.
+        if l.raised_at is .None { l.away_since = .None }
+        return out
+    }
+    if front == .Overlay && !l.covered { return out }
+    let since = l.away_since ?? now
+    l.away_since = .Some(since)
+    let in_browser = front == .Browser
+    let late = if l.raised_at is .Some(at) { now - at >= GIVE_UP_MS } else { false }
+    // Out of another app into a window of the browser without the link, such as an incognito one, which the extension cannot see: once more, from there.
+    let bring = if l.raised_at is .None { now - since >= GRACE_MS } else { in_browser && !l.from_browser && late }
+    if bring {
+        l.raised_at = .Some(now)
+        l.from_browser = in_browser
+        out.push(.Raise(l.pid()))
+        l.tell("back", mut out)
+    } else if late && !l.covered && front == .Elsewhere {
+        l.covered = true
+        out.push(.Cover(true))
+    }
+    out
+}
+
+/// Whether the user is on the link, as far as the tracker counts: none when the lock has no say. A look past it that Tilth has not had to end yet is still time on
+/// it, so that no rule covers an app the user is about to be brought back from.
+pub fn Lock.where_is(l: Lock) -> Option<bool> {
+    if l.phase != .On { return .None }
+    if l.here { return .Some(true) }
+    if l.away_since is .None { .None } else { .Some(l.raised_at is .None) }
+}
+
+/// The browser an app in front would have to be: its process, 0 when it is not known, and its name.
+pub fn Lock.browser(l: Lock) -> (i64, str) { (l.pid(), l.state().browser ?? "") }
+
+/// Where the app in front puts the user. `overlay` is whether the overlay has the front among Tilth's own windows. The browser is known by its process, and by its
+/// program's name where that is not known, as on Windows, where a shell starts the extension's host.
+pub fn place(front: Front, overlay: bool, pid: i64, browser: str) -> Place {
+    match front {
+        .Nobody => .Nowhere,
+        .Own => if overlay { .Overlay } else { .Tilth },
+        .Other { pid: at, app } => {
+            let same = if pid != 0 { at == pid } else if program(browser) is .Some(name) { app == name } else { false }
+            if same { .Browser } else { .Elsewhere }
+        },
+    }
+}
+
+priv fn program(browser: str) -> Option<str> {
+    match browser {
+        "Google Chrome" | "Chromium" => .Some("chrome"),
+        "Microsoft Edge" => .Some("msedge"),
+        "Brave" => .Some("brave"),
+        _ => .None,
+    }
+}

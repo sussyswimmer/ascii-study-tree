@@ -1,0 +1,204 @@
+/// A frame shared out over several cores.
+///
+/// The meshes are drawn in turn, each hand taking a run of them into a layer of its own, and the layers are laid together as `draw` would have left them:
+/// the nearer sample wins, and the earlier mesh where two are level. The passes over the picture are cut into bands of rows. So however many hands there are,
+/// the picture is the same to the pixel.
+namespace scene.raster
+
+/// Bands a pass over the picture is cut into for each hand, so one that is held up leaves its share to the others.
+const BANDS: u64 = 3
+/// A frame with less to draw than this (vertices and triangles) is not worth sharing.
+const WORTH: u64 = 6000
+
+/// What the meshes of a frame are drawn with: the camera, the wind and the opening's light.
+pub struct Stage {
+    priv cols: u64 = 0
+    priv rows: u64 = 0
+    priv eye: Option<Eye> = .None
+    priv wave: Vec<f32> = []
+    priv grow: f64 = 1.0
+    priv glint: f64 = 0.0
+    /// The wake of this frame, if one is still spreading.
+    priv wake: Option<scene.Wake> = .None
+}
+
+/// What was drawn into a layer: triangles in the window, meshes, and the triangles and vertices of those meshes.
+@derive(Copy)
+priv struct Counts { drawn: u32 = 0, shown: u32 = 0, tris: u32 = 0, verts: u32 = 0, haloed: bool = false }
+
+/// The nearest of the meshes drawn into it, sample by sample.
+pub struct Layer {
+    /// Per depth sample, and `SPILL` more at the end.
+    priv zs: Vec<f32>
+    priv hits: Vec<u64>
+    /// Per vertex of the mesh being drawn. It grows to the largest mesh seen.
+    priv spots: Vec<Spot> = []
+    /// Per vertex, while a wake crosses its mesh: 1 when it lies outside the wake.
+    priv dark: Vec<u8> = []
+    priv counts: scene.raster.Counts = scene.raster.Counts {}
+}
+
+fn Layer.sized(samples: u64) -> scene.raster.Layer { Layer { zs: Vec.filled(samples + SPILL, FAR), hits: Vec.filled(samples + SPILL, 0u64) } }
+
+/// The frame's counts so far.
+fn Raster.tally(mut r: scene.raster.Raster) {
+    let all = Counts {}
+    for l in r.layers {
+        all.drawn += l.counts.drawn
+        all.shown += l.counts.shown
+        all.tris += l.counts.tris
+        all.verts += l.counts.verts
+    }
+    r.drawn = all.drawn
+    r.shown = all.shown
+    r.tris = all.tris
+    r.verts = all.verts
+}
+
+/// Whether this frame drew any halo mesh, so paint can skip the outline pass.
+fn Raster.haloed(r: scene.raster.Raster) -> bool {
+    for l in r.layers { if l.counts.haloed { return true } }
+    false
+}
+
+/// Adds one mesh to the layer, if it can be seen.
+pub fn Layer.draw(mut r: scene.raster.Layer, stage: scene.raster.Stage, mesh: scene.Mesh, how: scene.Showing) {
+    let .Some(eye) = stage.eye else { return }
+    let ball = how.ball ?? mesh.ball
+    // What the wake has not reached is not drawn at all; what it is crossing is cut triangle by triangle, and then cell by cell in paint.
+    let cut: f64 = 0.0
+    let wake = stage.wake ?? scene.Wake { x: 0.0, y: 0.0, z: 0.0, r: 0.0, crest: 0.0 }
+    let lit = stage.wake is .Some(_)
+    // Before the wake has begun to spread nothing is lit at all.
+    if lit && wake.r <= 0.0 { return }
+    if !scene.camera.sees(eye.cam, eye.view, ball.x, ball.y, ball.z, ball.r) { return }
+    if lit {
+        let d = apart(ball.x - wake.x, ball.y - wake.y, ball.z - wake.z)
+        if d - ball.r >= wake.r { return }
+        if d + ball.r > wake.r { cut = wake.r * wake.r }
+    }
+    let n = mesh.verts.to_u64()
+    if n > r.spots.len() {
+        r.spots = Vec.filled(n, Spot { x: 0.0, y: 0.0, z: 0.0, l: 0.0 })
+        r.dark = Vec.filled(n, 0u8)
+    }
+    if how.halo > 0 && how.halo < OUTLINE { r.counts.haloed = true }
+    let halo = if how.halo < OUTLINE { how.halo } else { 0u8 }
+    place(mut r.spots, mesh, eye, stage.wave, how.grow ?? stage.grow, how.glint, how.pose)
+    if how.dim != 1.0 { dim(mut r.spots, n, how.dim) }
+    if stage.glint > 0.0 && mesh.fresh.len() > 0 { lighten(mut r.spots, mesh.fresh, n, stage.glint) }
+    if cut > 0.0 { shroud(mut r.dark, mesh, stage.wave, how.grow ?? stage.grow, how.pose, wake, cut) }
+    let sw = stage.cols * SSX
+    let sh = stage.rows * SSY
+    r.counts.drawn += fill(mut r.zs, mut r.hits, r.spots, r.dark, mesh, sw, sh, halo, cut > 0.0)
+    dot(mut r.zs, mut r.hits, r.spots, mesh, sw, sh, halo)
+    r.counts.shown += 1
+    r.counts.tris += mesh.tris
+    r.counts.verts += mesh.verts
+}
+
+/// Works every cell out from its samples: the rows `cells` has room for, of which the first is row `first` of the layers.
+priv fn resolve(mut cells: [Cell], layers: [scene.raster.Layer], cols: u64, first: u64) {
+    if cols == 0 || layers.len() == 0 { return }
+    let wide = cols * SSX * SSY
+    // Where there is more than one layer, a row's samples are laid together here.
+    let apart = layers.len() > 1
+    let zs: Vec<f32> = Vec.filled(if apart { wide } else { 0 }, FAR)
+    let hits: Vec<u64> = Vec.filled(if apart { wide } else { 0 }, 0u64)
+    for row in 0..cells.len() / cols {
+        let from = (first + row) * wide
+        let to = from + wide
+        if !apart {
+            resolve_row(mut cells[row * cols..(row + 1) * cols], layers[0].zs[from..to], layers[0].hits[from..to])
+            continue
+        }
+        fill_all(mut zs, FAR)
+        for l in layers { merge(mut zs, mut hits, l.zs[from..to], l.hits[from..to]) }
+        resolve_row(mut cells[row * cols..(row + 1) * cols], zs, hits)
+    }
+}
+
+/// Lays a later layer's samples over the earlier ones', as if its meshes had been drawn after theirs.
+priv fn merge(mut zs: [f32], mut hits: [u64], near: [f32], what: [u64]) {
+    for i in 0..zs.len() {
+        if near[i] < zs[i] || (near[i] == zs[i] && what[i] & RAISED != 0) {
+            zs[i] = near[i]
+            hits[i] = what[i]
+        }
+    }
+}
+
+/// A mesh and how it is shown.
+pub struct Shown { pub mesh: view scene.Mesh, pub how: scene.Showing }
+
+fn Shown.weight(p: scene.raster.Shown) -> u64 { p.mesh.verts.to_u64() + p.mesh.tris.to_u64() }
+
+/// Adds the meshes to the frame as `draw` would one after the other, on up to `hands` cores.
+pub fn Raster.share_all(mut r: scene.raster.Raster, hands: u32, pal: scene.Palette, pieces: [scene.raster.Shown]) needs { std.tasks.Tasks } {
+    let total: u64 = 0
+    for p in pieces { total += p.weight() }
+    if r.layers.len() == 0 || hands <= 1 || total < WORTH {
+        for p in pieces { r.draw(pal, p.mesh, p.how) }
+        return
+    }
+    r.know(pal)
+    // Each hand's run ends with the mesh that brings it to its share.
+    let share = total / hands.to_u64() + 1
+    let ends: Vec<u64> = []
+    let sum: u64 = 0
+    for i in 0..pieces.len() {
+        let own = pieces[i].weight()
+        if sum + own / 2 >= share * (ends.len() + 1) && ends.len() + 1 < hands.to_u64() { ends.push(i) }
+        sum += own
+    }
+    ends.push(pieces.len())
+    let first = r.used - 1
+    while r.layers.len() < first + ends.len() { r.layers.push(Layer.sized(r.cells.len() * SSX * SSY)) }
+    r.used = first + ends.len()
+    let stage = r.stage
+    std.tasks.par_for_chunks_mut(mut r.layers[first..r.used], 1, |n, mut mine| {
+        // The first hand goes on in the layer being drawn into, over what this frame has already put there; the others begin one afresh.
+        if n > 0 { fill_all(mut mine[0].zs, FAR) }
+        for i in (if n == 0 { 0 } else { ends[n - 1] })..ends[n] { mine[0].draw(stage, pieces[i].mesh, pieces[i].how) }
+    })
+    r.tally()
+}
+
+/// `paint` on up to `hands` cores.
+pub fn Raster.share_paint(
+    mut r: scene.raster.Raster, hands: u32, mut out: [u8], sky: Option<scene.Backdrop>, ripple: Option<scene.Ripple>, labels: [scene.Label],
+    rain: [scene.Drop], veil: Option<scene.Veil>,
+) needs { std.tasks.Tasks } {
+    if hands <= 1 || r.cols == 0 || r.rows == 0 || r.stage.eye is .None {
+        r.paint(mut out, sky, ripple, labels, rain, veil)
+        return
+    }
+    let parts = hands.to_u64() * BANDS
+    let cols = r.cols.to_u64()
+    let band = r.rows.to_u64() / parts + 1
+    let layers = r.layers[0..r.used]
+    std.tasks.par_for_chunks_mut(mut r.cells, band * cols, |n, mut to| { resolve(mut to, layers, cols, n * band) })
+    r.light(sky, ripple, veil)
+    let sheet = r.sheet()
+    let (level, ink, masks) = (r.level[..], r.ink[..], r.masks[..])
+    std.tasks.par_for_chunks_mut(mut r.pixels[sheet.from..sheet.to], band * sheet.ch * sheet.width, |n, mut to| { blit(mut to, level, ink, masks, sheet, n * band) })
+    r.lay_over(labels, rain, veil)
+
+    let (tint, width) = (r.tint(), r.width.to_u64())
+    let pixels = r.pixels[..]
+    let wash = r.soft.wash(r.glow, tint)
+    let (from, to) = r.soft.inside()
+    let (step, reach, row) = (r.soft.step, r.soft.reach(), r.soft.row())
+    let weights = r.soft.weights[..]
+    let some = r.soft.h / parts + 1
+    std.tasks.par_for_chunks_mut(mut r.soft.a[from..to], some * row, |n, mut to| { shrink(mut to, pixels, width, step, reach, row, wash, n * some) })
+    let small = r.soft.a[..]
+    std.tasks.par_for_chunks_mut(mut r.soft.b[from..to], some * row, |n, mut to| { blur_down(mut to, small, weights, row, n * some) })
+    let tall = r.soft.b[..]
+    std.tasks.par_for_chunks_mut(mut r.soft.a[from..to], some * row, |n, mut to| { blur_across(mut to, tall, weights, row, n * some) })
+    let soft = r.soft
+    std.tasks.par_for_chunks_mut(mut out[0..r.height.to_u64() * width * 4], some * step * width * 4, |n, mut to| {
+        let held = Stretched.sized(soft.w * soft.step + 8)
+        lay_rows(mut held, mut to, soft, pixels, width, n * some * step)
+    })
+}

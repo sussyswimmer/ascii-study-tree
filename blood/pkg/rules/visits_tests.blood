@@ -1,0 +1,625 @@
+namespace rules.visits
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WantPlant { species: str, rarity: str, is_new: bool }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WantBranch { subject_id: str, name: str, color: str, from: i64, to: i64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WantNews {
+    since: i64
+    plants: Vec<WantPlant>
+    branches: Vec<WantBranch>
+    animals: Vec<str>
+    decor: Vec<str>
+    freezes_used: i64
+    streak_ended: Option<i64>
+    inbox: i64
+}
+@derive(std.Json)
+priv struct WantWeeks { a: Option<Vec<i64>>, b: Option<Vec<i64>>, c: Option<Vec<i64>> }
+@derive(std.Json)
+priv struct WantView {
+    input: u64
+    cap: i64
+    week: u64
+    units: f64
+    since: str
+    more: i64
+    inbox: str
+    lines: Vec<str>
+    said: str
+    waiting: str
+}
+@derive(std.Json)
+priv struct WantSince { at: i64, utc: str }
+@derive(std.Json)
+priv struct WantPlace {
+    room: Vec<f64>
+    size: Vec<f64>
+    target: Vec<f64>
+    keep: Vec<Vec<f64>>
+    gap: f64
+    held: Vec<f64>
+    corners: Vec<f64>
+    beside: Vec<f64>
+    placed: Vec<f64>
+    fit: Vec<f64>
+    around: Vec<f64>
+    near: bool
+    shape: str
+}
+@derive(std.Json)
+priv struct WantSteps { running: bool, pinned: bool, steps: Vec<str>, said: Vec<str> }
+@derive(std.Json)
+priv struct WantRecovery { kind: str, reason: str, backup: Option<str>, title: str, notes: Vec<str>, choices: Vec<str>, opened: Vec<str> }
+@derive(std.Json)
+priv struct WantCells { t: f64, n: i64, run: i64, lit: Vec<i64> }
+@derive(std.Json)
+priv struct Want {
+    now: i64
+    since: Vec<WantSince>
+    lengths: Vec<Vec<f64>>
+    inputs: Vec<WantNews>
+    weeks: Vec<WantWeeks>
+    news: Vec<WantView>
+    places: Vec<WantPlace>
+    steps: Vec<WantSteps>
+    moves: Vec<str>
+    recovery: Vec<WantRecovery>
+    working: Vec<str>
+    cells: Vec<WantCells>
+}
+
+priv fn length_of(table: [(f64, f64)], points: f64) -> f64 {
+    for row in table {
+        let (p, len) = row
+        if p == points { return len }
+    }
+    -1000.0
+}
+
+priv fn whats_new(n: WantNews) -> rules.WhatsNew {
+    let plants: Vec<rules.NewPlant> = []
+    for p in n.plants {
+        plants.push(rules.NewPlant { species: p.species.clone(), rarity: rules.parse_rarity(p.rarity) ?? .Common, is_new: p.is_new })
+    }
+    let branches: Vec<rules.GrownBranch> = []
+    for b in n.branches {
+        branches.push(rules.GrownBranch { subject_id: b.subject_id.clone(), name: b.name.clone(), color: b.color.clone(), from: b.from, to: b.to })
+    }
+    let animals: Vec<str> = []
+    for a in n.animals { animals.push(a.clone()) }
+    let decor: Vec<str> = []
+    for d in n.decor { decor.push(d.clone()) }
+    rules.WhatsNew {
+        since: n.since, plants, branches, animals, decor, freezes_used: n.freezes_used, streak_ended: n.streak_ended, inbox: n.inbox,
+    }
+}
+
+priv fn subject(id: str, week: Vec<i64>) -> rules.Subject {
+    rules.Subject {
+        id: id.clone(), section_id: .None, name: id.clone(), color: "#3A6EA5", sort: 0, archived: false, points: 0, minutes7d: 0,
+        last_studied_at: .None, week: week.clone(),
+    }
+}
+
+priv fn subjects_of(w: WantWeeks) -> Vec<rules.Subject> {
+    let out: Vec<rules.Subject> = []
+    if w.a is .Some(week) { out.push(subject("a", week.clone())) }
+    if w.b is .Some(week) { out.push(subject("b", week.clone())) }
+    if w.c is .Some(week) { out.push(subject("c", week.clone())) }
+    out
+}
+
+priv fn kind_word(k: NewsKind) -> str {
+    match k { .Plant => "plant", .Branch => "branch", .Animals => "animals", .Decor => "decor", .Freeze => "freeze", .Streak => "streak" }
+}
+
+priv fn line_said(l: NewsLine) -> str { "${kind_word(l.kind)}|${l.text}|${l.fresh}|${l.color}" }
+
+priv fn box_of(v: [f64]) -> Box { Box { x: v[0], y: v[1], w: v[2], h: v[3] } }
+
+priv fn flat(places: Vec<At>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for p in places {
+        out.push(p.x)
+        out.push(p.y)
+    }
+    out
+}
+
+priv fn nums(v: [f64]) -> str {
+    let out: Vec<str> = []
+    for x in v { out.push("$x") }
+    std.text.join(out, " ")
+}
+
+priv fn box_nums(b: Option<Box>) -> str {
+    match b {
+        .Some(x) => nums([x.x, x.y, x.w, x.h]),
+        .None => "",
+    }
+}
+
+priv fn target_word(t: TourTarget) -> str {
+    match t { .Tree => "tree", .Composer => "composer", .Rail => "rail", .Plants => "plants" }
+}
+
+priv fn action_word(a: Option<rules.Recover>) -> str {
+    match a { .Some(r) => r.word(), .None => "quit" }
+}
+
+priv fn choice_said(c: RecoveryChoice) -> str {
+    let confirm = match c.confirm { .Some(q) => "${q.title}|${q.text}|${q.yes}|${q.no}", .None => "" }
+    "${action_word(c.action)}~${c.label}~${c.primary}~$confirm"
+}
+
+test "cards, places, the tour and the recovery page are as the page has them" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/visits.json")?)?
+        assert want.news.len() > 100 && want.places.len() == 150 && want.recovery.len() == 6
+        let zone = base.zone.Zone.utc()
+        let names = catalogs()
+        let table: Vec<(f64, f64)> = []
+        for row in want.lengths { table.push((row[0], row[1])) }
+
+        for s in want.since {
+            assert "${s.at} ${since_text(s.at, want.now, zone)}" == "${s.at} ${s.utc}"
+        }
+        for w in want.news {
+            let news = whats_new(want.inputs[w.input])
+            let view = news_of(news, w.units, want.now, zone, w.cap, subjects_of(want.weeks[w.week]), names, { p => length_of(table, p) })
+            let lines: Vec<str> = []
+            for l in view.lines { lines.push(line_said(l)) }
+            let what = "${w.input} ${w.cap} ${w.week} ${w.units}"
+            assert "$what ${view.since} ${view.more} ${view.inbox}" == "$what ${w.since} ${w.more} ${w.inbox}"
+            assert "$what ${std.text.join(lines, ";")}" == "$what ${std.text.join(w.lines, ";")}"
+            assert news_said(view) == w.said && news_waiting(view) == w.waiting
+        }
+        for i in 0..want.places.len() {
+            let p = want.places[i]
+            let room = box_of(p.room)
+            let target = box_of(p.target)
+            let size = Size { w: p.size[0], h: p.size[1] }
+            let keep: Vec<Box> = []
+            for k in p.keep { keep.push(box_of(k)) }
+            let corners = corner_places(room, size)
+            let held: Option<At> = if p.held.len() == 2 { .Some(At { x: p.held[0], y: p.held[1] }) } else { .None }
+            assert "$i ${nums(flat(corner_places(room, size)))}" == "$i ${nums(p.corners)}"
+            assert "$i ${nums(flat(beside_places(room, size, target, p.gap)))}" == "$i ${nums(p.beside)}"
+            let placed = match place_card(size, corners, keep, p.gap, held) {
+                .Some(x) => nums([x.x, x.y, if x.clear { 1.0 } else { 0.0 }]),
+                .None => "",
+            }
+            assert "$i $placed" == "$i ${nums(p.placed)}"
+            assert "$i ${box_nums(fitted(target, p.gap, room))}" == "$i ${nums(p.fit)}"
+            assert "$i ${box_nums(around(keep))}" == "$i ${nums(p.around)}"
+            assert near(room, target, p.gap) == p.near
+            let holes: Vec<Box> = [target]
+            for k in keep { holes.push(k) }
+            assert "$i ${scrim_shape(room.w, room.h, holes)}" == "$i ${p.shape}"
+        }
+        for s in want.steps {
+            let steps = tour_steps(s.running, s.pinned)
+            assert steps.len() == s.steps.len()
+            for k in 0..steps.len() {
+                assert "${target_word(steps[k].target)}|${steps[k].title}|${steps[k].text}" == s.steps[k]
+            }
+            for k in 0..s.said.len() { assert tour_said(k.to_i64() - 1, steps) == s.said[k] }
+        }
+        let n: u64 = 0
+        for from in 0..5 {
+            let turns: [TourTurn; 2] = [.Next, .Back]
+            for turn in turns {
+                let got = match tour_move(from.to_i64(), turn, 4) { .Some(x) => "$x", .None => "done" }
+                assert "$from $got" == "$from ${want.moves[n]}"
+                n += 1
+            }
+        }
+        for r in want.recovery {
+            let kind: rules.RecoveryKind = match r.kind { "damaged" => .Damaged, "busy" => .Busy, _ => .Newer }
+            let found = rules.Recovery { kind, reason: r.reason.clone(), backup: r.backup.clone() }
+            let view = recovery_view(found)
+            let choices: Vec<str> = []
+            for c in view.choices { choices.push(choice_said(c)) }
+            assert "${r.kind} ${view.title} ${view.reason}" == "${r.kind} ${r.title} ${r.reason}"
+            assert "${r.kind} ${std.text.join(view.notes, "#")}" == "${r.kind} ${std.text.join(r.notes, "#")}"
+            assert "${r.kind} ${std.text.join(choices, "#")}" == "${r.kind} ${std.text.join(r.choices, "#")}"
+            let actions: [rules.Recover; 3] = [.Restore, .New, .Again]
+            for k in 0..3 { assert opened_text(actions[k], found) == r.opened[k] }
+        }
+        let actions: [rules.Recover; 3] = [.Restore, .New, .Again]
+        for k in 0..3 { assert working_text(actions[k]) == want.working[k] }
+        for c in want.cells {
+            let lit: Vec<i64> = []
+            for on in working_cells(c.t, c.n, c.run) { lit.push(if on { 1 } else { 0 }) }
+            assert "${c.t} ${c.n} ${c.run} ${lit.len()}" == "${c.t} ${c.n} ${c.run} ${c.lit.len()}"
+            for k in 0..lit.len() { assert lit[k] == c.lit[k] }
+        }
+    }
+}
+
+// ---- another garden, the window and what is seen ----
+
+priv fn seen(seed: u32, total_points: i64) -> Seen { Seen { seed, total_points } }
+
+test "another garden is told from the same one growing" {
+    assert !replaced(.None, seen(7, 0), false)
+    assert !replaced(.Some(seen(7, 40)), seen(7, 40), false)
+    assert !replaced(.Some(seen(7, 40)), seen(7, 41), false)
+    assert replaced(.Some(seen(7, 40)), seen(8, 40), false)
+    assert replaced(.Some(seen(7, 40)), seen(7, 39), false)
+    assert !replaced(.Some(seen(7, 40)), seen(7, 90), false)
+    assert replaced(.Some(seen(7, 40)), seen(7, 90), true)
+    assert replaced(.Some(seen(7, 40)), seen(7, 40), true)
+    assert !replaced(.None, seen(7, 0), true)
+    assert outlives(.Some("settings"))
+    for kind in ["subject", "inbox", "stats", "collection", "rules"] { assert !outlives(.Some(kind.clone())) }
+    assert !outlives(.None)
+}
+
+priv fn steps_word(steps: Vec<SeenStep>) -> str {
+    let out: Vec<str> = []
+    for s in steps { out.push(match s { .Ask => "ask", .Mark => "mark" }) }
+    std.text.join(out, ",")
+}
+
+test "the window's own answer stands until an event says otherwise, and what's new is asked before the garden is marked seen" {
+    assert shown_at_load(true, .None)
+    assert !shown_at_load(false, .None)
+    assert shown_at_load(false, .Some(true))
+    assert !shown_at_load(true, .Some(false))
+    assert steps_word(seen_steps(false, true, false)) == "ask,mark"
+    assert steps_word(seen_steps(true, false, false)) == "mark"
+    assert steps_word(seen_steps(true, true, false)) == ""
+    assert steps_word(seen_steps(false, false, false)) == ""
+    assert steps_word(seen_steps(false, true, true)) == "mark"
+    assert SEEN_EVERY_MS == 5 * 60000
+}
+
+// ---- the what's-new card ----
+
+// Bough lengths as the tree has them: 0.2 * sqrt(points) up to 6.5, then easing toward 8.5.
+priv fn bough(points: f64) -> f64 {
+    let x = 0.2 * points.max(0.0).sqrt()
+    if x <= 6.5 { x } else { 6.5 + (2.0 * (x - 6.5)) / (x - 6.5 + 2.0) }
+}
+
+priv fn cells(from: i64, to: i64, units: f64) -> i64 { cells_grown(from, to, units, { p => bough(p) }) }
+priv fn grew(name: str, from: i64, to: i64, units: f64, minutes: Option<i64>) -> str { branch_text(name, from, to, units, minutes, { p => bough(p) }) }
+
+priv fn base_news(since: i64) -> rules.WhatsNew {
+    rules.WhatsNew { since, plants: [], branches: [], animals: [], decor: [], freezes_used: 0, streak_ended: .None, inbox: 0 }
+}
+
+priv fn branch(id: str, name: str, color: str, from: i64, to: i64) -> rules.GrownBranch {
+    rules.GrownBranch { subject_id: id.clone(), name: name.clone(), color: color.clone(), from, to }
+}
+
+priv fn full_news(since: i64, streak: Option<i64>, inbox: i64) -> rules.WhatsNew {
+    let news = base_news(since)
+    news.plants = [
+        rules.NewPlant { species: "moonflower", rarity: .Rare, is_new: true },
+        rules.NewPlant { species: "clover", rarity: .Common, is_new: false },
+    ]
+    news.branches = [branch("a", "Economics", "#A63A2B", 100, 400), branch("b", "Chinese B", "#2F4A8A", 100, 104)]
+    news.animals = ["snail", "rabbit"]
+    news.freezes_used = 1
+    news.streak_ended = streak
+    news.inbox = inbox
+    news
+}
+
+// 2026-12-22 21:40 and 2026-12-23 10:30, UTC.
+const SINCE: i64 = 1797975600000
+const NOW: i64 = 1798021800000
+
+priv fn card(news: rules.WhatsNew, units: f64, cap: i64, subjects: [rules.Subject]) -> News {
+    news_of(news, units, NOW, base.zone.Zone.utc(), cap, subjects, catalogs(), { p => bough(p) })
+}
+
+priv fn texts(view: News) -> str {
+    let out: Vec<str> = []
+    for l in view.lines { out.push(l.text.clone()) }
+    std.text.join(out, " # ")
+}
+
+test "the what's-new card lists plants, branches, animals, freezes and streaks, 6 lines at most" {
+    let zone = base.zone.Zone.utc()
+    let june: i64 = 1798005900000
+    assert since_text(june, NOW, zone) == "Since 06:05"
+    assert since_text(SINCE, NOW, zone) == "Since yesterday 21:40"
+    assert since_text(1797238800000, NOW, zone) == "Since Mon 14 Dec"
+
+    assert cells(100, 100, 0.1) == 0
+    assert cells(100, 400, 0.1) == 20
+    assert cells(400, 100, 0.1) == 0
+    assert cells(100, 400, 0.0) == 0
+    assert grew("Economics", 100, 400, 0.1, .None) == "Economics branch grew 20 cells."
+    assert grew("Economics", 100, 121, 0.2, .None) == "Economics branch grew 1 cell."
+    assert grew("Economics", 100, 112, 0.2, .None) == "Economics branch grew for 12m."
+    assert grew("Economics", 60000, 60090, 0.2, .None) == "Economics branch grew for 1h 30m."
+    let none: Vec<i64> = []
+    assert minutes_grown(50.0, [45, 0, 0, 0, 0, 0, 0], 0) == 45
+    assert minutes_grown(50.0, [45, 30, 0, 0, 0, 0, 0], 1) == 50
+    assert minutes_grown(50.0, [20, 25, 90, 0, 0, 0, 0], 1) == 45
+    assert minutes_grown(50.0, [75, 0, 0, 0, 0, 0, 0], 0) == 50
+    assert minutes_grown(50.0, none, 0) == 50
+    assert minutes_grown(50.0, [0, 0, 0, 0, 0, 0, 0], 7) == 50
+    assert minutes_grown(50.0, [0, 0, 0, 0, 0, 0, 0], 0) == 1
+    assert minutes_grown(0.4, [10, 0, 0, 0, 0, 0, 0], 0) == 1
+    assert grew("Economics", 1000, 1050, 0.2, .Some(45)) == "Economics branch grew for 45m."
+    assert grew("Economics", 100, 400, 0.1, .Some(45)) == "Economics branch grew 20 cells."
+
+    let nobody: Vec<rules.Subject> = []
+    let empty = card(base_news(SINCE), 0.1, NEWS_LINES, nobody)
+    assert empty.since == "Since yesterday 21:40" && empty.lines.len() == 0 && empty.more == 0 && empty.inbox == ""
+
+    let full = card(full_news(SINCE, .Some(6), 3), 0.1, NEWS_LINES, nobody)
+    let animals = rules.shell_collection.animals_note(["snail", "rabbit"], rules.plants.animal_catalog())
+    assert texts(full) == "New species: Moonflower. Rare. # Planted a clover. # Economics branch grew 20 cells. # Chinese B branch grew for 4m. # $animals"
+    assert full.more == 2
+    assert full.inbox == "3 sessions to review"
+    assert full.lines.len().to_i64() + 1 == NEWS_LINES
+    assert line_said(full.lines[0]) == "plant|New species: Moonflower. Rare.|true|"
+    assert line_said(full.lines[2]) == "branch|Economics branch grew 20 cells.|false|#A63A2B"
+    let no_inbox = card(full_news(SINCE, .Some(6), 0), 0.1, NEWS_LINES, nobody)
+    assert no_inbox.lines.len() == 6 && no_inbox.more == 1
+    assert line_said(no_inbox.lines[5]) == "freeze|A streak freeze covered a missed day.|false|"
+    let six = card(full_news(SINCE, .None, 0), 0.1, NEWS_LINES, nobody)
+    assert six.lines.len() == 6 && six.more == 0
+    let news = base_news(SINCE)
+    news.animals = ["cat"]
+    news.decor = ["bench", "lantern"]
+    news.freezes_used = 1
+    let decor = card(news, 0.1, NEWS_LINES, nobody)
+    let cat = rules.shell_collection.animal_note("cat", rules.plants.animal_catalog())
+    assert texts(decor) == "$cat # New in the garden: a bench and a lantern. # A streak freeze covered a missed day."
+    assert decor.lines[0].kind == .Animals && decor.lines[1].kind == .Decor && decor.lines[2].kind == .Freeze
+    let tail_news = base_news(SINCE)
+    tail_news.freezes_used = 2
+    tail_news.streak_ended = .Some(12)
+    tail_news.inbox = 1
+    let tail = card(tail_news, 0.1, NEWS_LINES, nobody)
+    assert texts(tail) == "2 streak freezes covered missed days. # Your 12-day streak ended."
+    assert tail.inbox == "1 session to review"
+    let ended = base_news(SINCE)
+    ended.streak_ended = .Some(0)
+    assert card(ended, 0.1, NEWS_LINES, nobody).lines.len() == 0
+    let small = card(full_news(SINCE, .Some(6), 3), 0.1, 3, nobody)
+    assert small.lines.len() == 2 && small.more == 5 && small.inbox == "3 sessions to review"
+    assert card(full_news(SINCE, .Some(6), 3), 0.1, 99, nobody).lines.len() == 5
+    assert card(full_news(SINCE, .Some(6), 3), 0.1, 0, nobody).lines.len() == 1
+    assert more_text(3) == "and 3 more"
+    assert news_said(full) == "What's new: 8 things. Escape closes it."
+    let one = base_news(SINCE)
+    one.inbox = 1
+    assert news_said(card(one, 0.1, NEWS_LINES, nobody)) == "What's new: 1 thing. Escape closes it."
+
+    // A branch that grew less than a cell is told by the subject's real minutes since the garden was seen.
+    let slow = base_news(SINCE)
+    slow.branches = [branch("b", "Chinese B", "#2F4A8A", 1000, 1050)]
+    assert card(slow, 0.2, NEWS_LINES, nobody).lines[0].text == "Chinese B branch grew for 50m."
+    assert card(slow, 0.2, 6, [subject("b", [30, 15, 60, 0, 0, 0, 0])]).lines[0].text == "Chinese B branch grew for 45m."
+    assert card(slow, 0.2, 6, [subject("a", [5, 0, 0, 0, 0, 0, 0])]).lines[0].text == "Chinese B branch grew for 50m."
+
+    assert news_entrance(true, false, false) == .Focus
+    assert news_entrance(true, false, true) == .Say
+    assert news_entrance(false, false, false) == .Wait
+    assert news_entrance(false, false, true) == .Wait
+    assert news_entrance(false, true, false) == .Say
+    assert news_entrance(true, true, false) == .Say
+    assert news_waiting(full) == "What's new: 8 things. They show when there is room."
+    assert news_waiting(card(one, 0.1, NEWS_LINES, nobody)) == "What's new: 1 thing. It shows when there is room."
+    assert news_waiting(small) == news_waiting(full)
+    let shapes = news_shapes()
+    assert shapes[0].size == 0 && shapes[0].cap == NEWS_LINES
+    for i in 1..8 {
+        let a = shapes[i - 1]
+        let b = shapes[i]
+        assert b.cap < a.cap || (b.cap == a.cap && b.size > a.size)
+    }
+    for l in full.lines { assert !l.text.contains("\u{2014}") && !l.text.contains("\u{2013}") }
+    assert !full.inbox.contains("\u{2014}") && !full.since.contains("\u{2014}") && !more_text(2).contains("\u{2014}")
+}
+
+// ---- where a card may stand ----
+
+priv fn bx(x: f64, y: f64, w: f64, h: f64) -> Box { Box { x, y, w, h } }
+
+priv fn stands(size: Size, places: [At], keep: [Box], gap: f64, held: Option<At>) -> str {
+    match place_card(size, places, keep, gap, held) {
+        .Some(p) => "${p.x.to_i64()} ${p.y.to_i64()} ${p.clear}",
+        .None => "none",
+    }
+}
+
+priv fn pairs(places: Vec<At>) -> str { nums(flat(places)) }
+
+priv fn list(v: [f64]) -> str { nums(v) }
+
+test "a card stands in the first place clear of what it must not cover, and says so when there is none" {
+    let a = bx(0.0, 0.0, 10.0, 10.0)
+    assert !near(a, bx(10.0, 0.0, 5.0, 5.0), 0.0)
+    assert near(a, bx(9.0, 9.0, 5.0, 5.0), 0.0)
+    assert near(a, bx(14.0, 0.0, 5.0, 5.0), 5.0)
+    assert !near(a, bx(15.0, 0.0, 5.0, 5.0), 5.0)
+    let nothing: Vec<Box> = []
+    assert around(nothing) is .None
+    assert around([a, bx(20.0, -5.0, 5.0, 10.0)]) == .Some(bx(0.0, -5.0, 25.0, 15.0))
+    let win0 = bx(0.0, 0.0, 100.0, 80.0)
+    assert fitted(bx(10.0, 10.0, 20.0, 20.0), 5.0, win0) == .Some(bx(5.0, 5.0, 30.0, 30.0))
+    assert fitted(bx(90.0, 70.0, 30.0, 30.0), 5.0, win0) == .Some(bx(85.0, 65.0, 15.0, 15.0))
+    assert fitted(bx(200.0, 0.0, 10.0, 10.0), 5.0, win0) is .None
+
+    let room = bx(60.0, 80.0, 1000.0, 560.0)
+    let size = Size { w: 280.0, h: 200.0 }
+    let c = corner_places(room, size)
+    assert pairs(corner_places(room, size)) == list([780.0, 440.0, 60.0, 440.0, 780.0, 80.0, 60.0, 80.0])
+    assert corner_places(bx(0.0, 0.0, 200.0, 500.0), size).len() == 0
+    assert stands(size, c, nothing, 10.0, .None) == "780 440 true"
+    let crown = bx(300.0, 0.0, 600.0, 500.0)
+    assert stands(size, c, [crown], 10.0, .None) == "60 440 false"
+    let lean = bx(500.0, 100.0, 500.0, 500.0)
+    assert stands(size, c, [lean], 10.0, .None) == "60 440 true"
+    assert stands(size, c, [lean], 10.0, .Some(At { x: 60.0, y: 80.0 })) == "60 80 true"
+    assert stands(size, c, [lean], 10.0, .Some(At { x: 780.0, y: 440.0 })) == "60 440 true"
+    assert stands(size, c, [lean], 10.0, .Some(At { x: 5.0, y: 5.0 })) == "60 440 true"
+    assert stands(size, c, [bx(340.0, 440.0, 10.0, 10.0)], 0.0, .None) == "780 440 true"
+    assert stands(size, c, [bx(0.0, 0.0, 2000.0, 2000.0)], 10.0, .None).ends_with("false")
+    let nowhere: Vec<At> = []
+    assert stands(size, nowhere, nothing, 10.0, .None) == "none"
+    // The gap is kept: a tree 9 px from a corner's card spoils that corner, 10 px away does not.
+    assert stands(size, [c[0]], [bx(700.0, 440.0, 71.0, 50.0)], 10.0, .None).ends_with("false")
+    assert stands(size, [c[0]], [bx(700.0, 440.0, 70.0, 50.0)], 10.0, .None).ends_with("true")
+
+    let win = bx(12.0, 12.0, 1076.0, 696.0)
+    let tip = Size { w: 316.0, h: 220.0 }
+    let rail = beside_places(win, tip, bx(4.0, 4.0, 44.0, 712.0), 16.0)
+    assert rail[0].x == 64.0 && rail[0].y == 12.0
+    assert pairs(beside_places(win, tip, bx(204.0, 642.0, 692.0, 72.0), 16.0)) == list([392.0, 406.0])
+    let middle = bx(500.0, 300.0, 100.0, 100.0)
+    assert pairs(beside_places(win, tip, middle, 16.0)) == list([616.0, 300.0, 168.0, 300.0, 392.0, 64.0, 392.0, 416.0])
+    assert beside_places(bx(0.0, 0.0, 300.0, 200.0), tip, middle, 16.0).len() == 0
+    for p in beside_places(win, tip, middle, 16.0) {
+        assert !near(bx(p.x, p.y, tip.w, tip.h), middle, 15.0)
+        assert p.x >= win.x && p.y >= win.y && p.x + tip.w <= win.x + win.w && p.y + tip.h <= win.y + win.h
+    }
+}
+
+// ---- the tour ----
+
+test "the tour has 4 steps, is owed after onboarding only, and ends on the last Next" {
+    let all = tour()
+    assert all.len() == 4
+    assert all[0].target == .Tree && all[1].target == .Composer && all[2].target == .Rail && all[3].target == .Plants
+    for s in all {
+        assert s.title.len() > 0 && s.title.len() <= 24
+        assert s.text.len() <= 180
+        assert !s.title.contains("\u{2014}") && !s.text.contains("\u{2014}") && !s.text.contains("\u{2013}")
+    }
+    assert TOUR_DONE == "tour.done"
+    assert tour_wanted(.Some("0"), false)
+    assert !tour_wanted(.Some("1"), false)
+    assert !tour_wanted(.None, false)
+    assert tour_wanted(.Some("1"), true)
+    assert tour_wanted(.None, true)
+    assert tour_move(0, .Next, 4) == .Some(1)
+    assert tour_move(2, .Next, 4) == .Some(3)
+    assert tour_move(3, .Next, 4) == .None
+    assert tour_move(3, .Back, 4) == .Some(2)
+    assert tour_move(0, .Back, 4) == .Some(0)
+    assert tour_said(0, all) == "Step 1 of 4. Your tree. ${all[0].text}"
+    assert tour_said(3, all) == "Step 4 of 4. Plants and the Inbox. ${all[3].text}"
+    assert tour_said(4, all) == ""
+    // With a session of the user's own running the composer is its timer: the second step says so.
+    let during = tour_steps(true, false)
+    for i in 0..4 {
+        assert during[i].target == all[i].target
+        assert (during[i] == all[i]) == (i != 1)
+    }
+    assert !during[1].text.contains("Start") && !during[1].text.contains("Type ") && during[1].text.contains("Stop")
+    assert during[1].title.len() <= 24 && during[1].text.len() <= 180
+    let pinned = tour_steps(false, true)
+    for i in 0..4 { assert (pinned[i] == all[i]) == (i != 2) }
+    assert !pinned[2].text.contains("est the pointer") && pinned[2].text.len() <= 180
+    let both = tour_steps(true, true)
+    let changed: u64 = 0
+    for i in 0..4 {
+        if both[i] != all[i] { changed += 1 }
+    }
+    assert changed == 2
+    assert tour_said(1, during) == "Step 2 of 4. Your session. ${during[1].text}"
+    let none: Vec<Box> = []
+    assert scrim_shape(100.0, 80.0, none) == "polygon(evenodd, 0px 0px, 100px 0px, 100px 80px, 0px 80px, 0px 0px)"
+    assert scrim_shape(100.0, 80.0, [bx(10.4, 20.0, 30.0, 40.0)]) == "polygon(evenodd, 0px 0px, 100px 0px, 100px 80px, 0px 80px, 0px 0px, 10px 20px, 10px 60px, 40px 60px, 40px 20px, 10px 20px, 0px 0px)"
+    let a = bx(0.0, 0.0, 10.0, 10.0)
+    assert scrim_points(100.0, 80.0, [a, a]).len() == 5 + 6 + 6
+}
+
+// ---- the recovery page ----
+
+priv fn found(kind: rules.RecoveryKind, reason: str, backup: Option<str>) -> rules.Recovery {
+    rules.Recovery { kind, reason: reason.clone(), backup: backup.clone() }
+}
+
+priv fn offered(view: RecoveryView) -> str {
+    let out: Vec<str> = []
+    for c in view.choices { out.push("${action_word(c.action)}:${c.label}:${c.primary}") }
+    std.text.join(out, ",")
+}
+
+priv fn primaries(view: RecoveryView) -> u64 {
+    let n: u64 = 0
+    for c in view.choices {
+        if c.primary { n += 1 }
+    }
+    n
+}
+
+priv fn has_dash(text: str) -> bool { text.contains("\u{2014}") || text.contains("\u{2013}") }
+
+test "the recovery page offers what each fault allows, and asks before a new garden" {
+    let bad = "The garden's file is damaged."
+    let damaged = recovery_view(found(.Damaged, bad, .Some("2026-12-22")))
+    assert damaged.title == "Tilth could not open your garden"
+    assert damaged.reason == bad
+    assert offered(damaged) == "quit:Quit:false,new:Start a new garden:false,restore:Restore the backup from 22 Dec 2026:true"
+    let kept = false
+    for n in damaged.notes {
+        if n.contains("kept under a new name") && n.contains("never deleted") { kept = true }
+    }
+    assert kept
+    assert damaged.notes[0].contains("22 Dec 2026") && damaged.notes[0].contains("without anything studied since")
+    assert choice_said(damaged.choices[1]) == "new~Start a new garden~false~Start a new garden?|It starts empty, with a new tree. The file that would not open is kept under a new name, and so is the backup.|Start a new garden|Go back"
+    assert damaged.choices[2].confirm is .None
+    let bare = recovery_view(found(.Damaged, bad, .None))
+    assert offered(bare) == "quit:Quit:false,new:Start a new garden:true"
+    assert bare.notes[0] == "There is no backup that opens."
+    assert choice_said(bare.choices[1]) == "new~Start a new garden~true~Start a new garden?|It starts empty, with a new tree. The file that would not open is kept under a new name.|Start a new garden|Go back"
+    let busy = recovery_view(found(.Busy, "Another program is using the garden's file.", .Some("2026-12-22")))
+    assert offered(busy) == "quit:Quit:false,again:Try again:true"
+    assert busy.notes[0].contains("nothing was changed or moved")
+    for c in busy.choices { assert c.confirm is .None }
+    let newer = recovery_view(found(.Newer, "This garden was made by a newer Tilth. Update Tilth to open it.", .Some("2026-12-22")))
+    assert newer.title == "This garden needs a newer Tilth"
+    assert offered(newer) == "quit:Quit:false"
+    assert newer.notes[0].contains("left exactly as it is")
+    assert primaries(damaged) == 1 && primaries(bare) == 1 && primaries(busy) == 1 && primaries(newer) == 0
+    for view in [damaged, bare, busy, newer] {
+        assert view.choices[0].action is .None
+        assert !has_dash(view.title)
+        for n in view.notes { assert !has_dash(n) }
+        for c in view.choices { assert !has_dash(c.label) }
+    }
+    assert opened_text(.Restore, found(.Damaged, bad, .Some("2026-12-22"))) == "The backup from 22 Dec 2026 is open."
+    assert opened_text(.Again, found(.Busy, "Another program is using the garden's file.", .None)) == "Your garden is open."
+    assert opened_text(.Restore, found(.Damaged, bad, .None)) == "Your garden is open."
+    assert opened_text(.New, found(.Damaged, bad, .None)) == ""
+    assert working_text(.Restore) == "Restoring the backup. This can take a few seconds."
+    assert working_text(.New) == "Starting a new garden. This can take a few seconds."
+    assert working_text(.Again) == "Trying again. This can take a few seconds."
+    assert failure_text("There is no backup to restore.", bad) == "There is no backup to restore."
+    assert failure_text(bad, bad) == "Tilth tried, and the garden still would not open."
+    assert failure_text("  ", bad) == "Tilth tried, and the garden still would not open."
+    assert lit(0.0, 6, 2) == "110000"
+    assert lit(1.0, 6, 2) == "011000"
+    assert lit(5.0, 6, 2) == "100001"
+    assert lit(6.0, 6, 2) == lit(0.0, 6, 2)
+    for t in 0..30 {
+        let on: u64 = 0
+        for c in working_cells(t.to_f64(), 14, 4) {
+            if c { on += 1 }
+        }
+        assert on == 4
+    }
+}
+
+priv fn lit(tick: f64, n: i64, run: i64) -> str {
+    let out: str = ""
+    for c in working_cells(tick, n, run) { out.push(if c { "1" } else { "0" }) }
+    out
+}

@@ -1,0 +1,156 @@
+/// Local time: dates, hours and the turn of each day, worked out from a zone's offsets. A zone is a plain value, so a rule that is handed one needs no clock.
+/// Times are Unix milliseconds, and a date is always text, "YYYY-MM-DD", which also sorts in order of time.
+namespace base.zone
+
+const DAY_S: i64 = 86400
+const DAY_MS: i64 = 86400000
+const HOUR_MS: i64 = 3600000
+
+/// From `from_ms` on, the local clock is `offset_s` seconds ahead of UTC.
+@derive(Copy, Eq, Show)
+pub struct Span { from_ms: i64, offset_s: i64 }
+
+/// Where the local clock stands against UTC over time: one span per clock change, oldest first. The first also holds for all time before it and the last for all
+/// time after it. None at all is UTC.
+@derive(Eq, Show)
+pub struct Zone { spans: Vec<base.zone.Span> }
+
+/// A zone whose clocks never change, `offset_s` seconds ahead of UTC.
+pub fn Zone.fixed(offset_s: i64) -> base.zone.Zone { base.zone.Zone { spans: [base.zone.Span { from_ms: 0, offset_s }] } }
+
+pub fn Zone.utc() -> base.zone.Zone { Zone.fixed(0) }
+
+/// A zone from its clock changes, oldest first.
+pub fn Zone.of(move spans: Vec<base.zone.Span>) -> base.zone.Zone { base.zone.Zone { spans } }
+
+/// This computer's zone, with every clock change between two times. Outside them its first and last offsets go on, so a program that stays open makes it again
+/// before `to_ms`. While the computer keeps to one zone and passes no clock change, zones made at different times are equal.
+pub fn Zone.local(from_ms: i64, to_ms: i64) -> base.zone.Zone needs { std.sys.Clock } fails { std.sys.IoError } {
+    // A clock change falls on a whole second, and timestamps reach from 1677 to 2262.
+    let at = within(std.i64.div_floor(from_ms, 1000))
+    let end = within(std.i64.div_floor(to_ms, 1000))
+    let here = offset_at(at)?
+    // The first span holds for all time before it too, so it is not told when this stretch happened to begin.
+    let spans: Vec<base.zone.Span> = [base.zone.Span { from_ms: 0, offset_s: here }]
+    while at < end {
+        let next = std.num.min(at + DAY_S, end)
+        let there = offset_at(next)?
+        while here != there {
+            // The clock reads `here` at `at` and not at `hi`.
+            let hi = next
+            while hi - at > 1 {
+                let mid = at + (hi - at) / 2
+                if offset_at(mid)? == here { at = mid } else { hi = mid }
+            }
+            at = hi
+            here = offset_at(at)?
+            spans.push(base.zone.Span { from_ms: at * 1000, offset_s: here })
+        }
+        at = next
+    }
+    base.zone.Zone { spans }
+}
+
+priv fn within(s: i64) -> i64 { std.num.max(-9200000000, std.num.min(9200000000, s)) }
+
+priv fn offset_at(s: i64) -> i64 needs { std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Clock.zone_offset(std.time.Timestamp { ns: s * 1000000000 })?
+}
+
+/// Seconds the local clock is ahead of UTC at a time.
+pub fn Zone.offset_s(z: base.zone.Zone, ms: i64) -> i64 {
+    let n = z.spans.len()
+    if n == 0 { return 0 }
+    // The last span that has begun, or the first one.
+    let lo: u64 = 0
+    let hi = n
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if z.spans[mid].from_ms <= ms { lo = mid } else { hi = mid }
+    }
+    z.spans[lo].offset_s
+}
+
+/// A time as the local clock shows it, in ms: what UTC would call it if the clock were right there.
+priv fn wall(z: base.zone.Zone, ms: i64) -> i64 { ms + z.offset_s(ms) * 1000 }
+
+/// The local date of a time.
+pub fn Zone.day(z: base.zone.Zone, ms: i64) -> str { base.zone.date_of_number(z.day_number(ms)) }
+
+/// The local date of a time, as days from 1970-01-01.
+pub fn Zone.day_number(z: base.zone.Zone, ms: i64) -> i64 { std.i64.div_floor(wall(z, ms), DAY_MS) }
+
+/// When a local date begins: its first moment, which is not 00:00 where the clocks skip midnight. A date the zone skipped whole gives the moment of the skip.
+pub fn Zone.day_start(z: base.zone.Zone, date: str) -> i64 {
+    let midnight = base.zone.day_number(date) * DAY_MS
+    let n = z.spans.len()
+    if n == 0 { return midnight }
+    for i in 0..n {
+        let at = midnight - z.spans[i].offset_s * 1000
+        if i > 0 { at = std.num.max(at, z.spans[i].from_ms) }
+        if i + 1 == n || at < z.spans[i + 1].from_ms { return at }
+    }
+    midnight
+}
+
+/// Whole local days from one time to another: 0 on the same day, 1 from yesterday. Never negative.
+pub fn Zone.days_apart(z: base.zone.Zone, then: i64, now: i64) -> i64 { std.num.max(0, z.day_number(now) - z.day_number(then)) }
+
+/// The local hour of a time, 0 to 23.
+pub fn Zone.hour(z: base.zone.Zone, ms: i64) -> i64 { z.minute_of_day(ms) / 60 }
+
+/// The minute of the local hour, 0 to 59.
+pub fn Zone.minute(z: base.zone.Zone, ms: i64) -> i64 { z.minute_of_day(ms) % 60 }
+
+/// The local clock in minutes, 0 to 1439.
+pub fn Zone.minute_of_day(z: base.zone.Zone, ms: i64) -> i64 { std.i64.rem_floor(wall(z, ms), DAY_MS) / 60000 }
+
+/// The local weekday of a time: 1 Monday to 7 Sunday.
+pub fn Zone.weekday(z: base.zone.Zone, ms: i64) -> i64 { weekday_of_number(z.day_number(ms)) }
+
+/// The local hour of the week: 0 is Monday 00:00 to 01:00, 167 Sunday 23:00 to 24:00.
+pub fn Zone.week_hour(z: base.zone.Zone, ms: i64) -> i64 { (z.weekday(ms) - 1) * 24 + z.hour(ms) }
+
+/// When the next local hour starts: always after `ms`, at most an hour on.
+pub fn Zone.next_hour(z: base.zone.Zone, ms: i64) -> i64 { ms + HOUR_MS - std.i64.rem_floor(wall(z, ms), HOUR_MS) }
+
+/// A time as "HH:MM" on the local clock, 24 hours.
+pub fn Zone.clock_text(z: base.zone.Zone, ms: i64) -> str {
+    let m = z.minute_of_day(ms)
+    "${two(m / 60)}:${two(m % 60)}"
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Whether a text is a date that exists, written "YYYY-MM-DD".
+pub fn is_date(text: str) -> bool { base.zone.number_of(text) is .Some(_) }
+
+/// Days from 1970-01-01 to a date, or none when the text is no date.
+pub fn number_of(text: str) -> Option<i64> {
+    try { .Some(std.time.days_from_civil(std.time.parse_date(text)?)) } catch { std.Malformed { .. } => .None }
+}
+
+/// Days from 1970-01-01 to a date. The text must be a date: ask `is_date` first about one that came from outside.
+pub fn day_number(date: str) -> i64 {
+    let n = base.zone.number_of(date)
+    assert n is .Some(_)
+    n ?? 0
+}
+
+/// The date `n` days from 1970-01-01.
+pub fn date_of_number(n: i64) -> str { std.time.format_date(std.time.civil_from_days(n)) }
+
+/// The date `n` days after another, or before it when `n` is negative.
+pub fn add_days(date: str, n: i64) -> str { base.zone.date_of_number(base.zone.day_number(date) + n) }
+
+/// Days from one date to another, negative when `to` comes first.
+pub fn days_between(from: str, to: str) -> i64 { base.zone.day_number(to) - base.zone.day_number(from) }
+
+/// A date's weekday: 1 Monday to 7 Sunday.
+pub fn weekday_of(date: str) -> i64 { weekday_of_number(base.zone.day_number(date)) }
+
+// 1970-01-01 was a Thursday.
+priv fn weekday_of_number(n: i64) -> i64 { std.i64.rem_floor(n + 3, 7) + 1 }
+
+/// The Monday that starts a date's week. Two dates are in the same week when theirs are the same.
+pub fn monday_of(date: str) -> str { base.zone.add_days(date, 1 - base.zone.weekday_of(date)) }

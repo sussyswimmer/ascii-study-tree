@@ -1,0 +1,255 @@
+/// The garden on disk, and everything the app asks of it: one open database, the open session's state, and the events waiting for the app.
+///
+/// Every function takes the time as Unix ms. Local days go through the store's zone. What goes wrong is a `rules.names.Refused`, whose message is the plain
+/// sentence the user sees.
+namespace store
+
+pub const GONE_SECTION: str = "That section is gone."
+pub const GONE_SUBJECT: str = "That subject is gone."
+pub const BUSY: str = "Stop the session first."
+pub const NO_SESSION: str = "No session is running."
+pub const ALREADY_RUNNING: str = "A session is already running."
+pub const ARCHIVED: str = "That subject is archived."
+pub const NEWER: str = "This garden was saved by a newer Tilth."
+pub const NOT_IN_TRASH: str = "That is not in the trash."
+/// How every error that keeps the garden shut begins.
+pub const OPEN_FAILED: str = "Could not open the garden"
+
+/// Most settings keys kept, the device id included.
+pub const SETTINGS_MAX: i64 = 200
+/// The settings key that holds this install's device id. Made once, never changed.
+pub const DEVICE_KEY: str = "device_id"
+pub const DAY_MS: i64 = 86400000
+
+/// What the app sends on to the garden, the tray, the widget and the notifications, in the order it happened.
+@derive(Eq, Show)
+pub enum Event {
+    Tick(rules.Tick)
+    /// Today's goal was reached. Once a day.
+    Goal(rules.Goal)
+    /// A plant was planted at Stop or from the inbox.
+    Planted(rules.Planted)
+    /// A sample while a session is open.
+    Sample(rules.SampleEvent)
+    Lockin(rules.LockinEvent)
+    Inbox(rules.InboxEvent)
+    /// A session started or stopped, the tracker came or went, or another garden is open.
+    Changed
+    /// A section, a subject, a rule or a setting was changed.
+    Edited
+    /// Something of the desktop changed: a hotkey, the widget, launch at login.
+    Desktop
+}
+
+/// What the open session has put on one local day, for the bonus of its next minutes.
+pub struct Credit {
+    session_id: str
+    /// Its points so far, in thousandths.
+    milli: i64
+    /// By local date.
+    days: Map<str, rules.growth.DayShare>
+}
+
+/// The open session as the tracker or the clock drives it, with the rows of its runs.
+pub struct LiveSession {
+    id: str
+    engine: rules.engine.Live
+    /// Driven by samples and not by the clock.
+    sampled: bool
+    /// The `runs` row of each of the engine's runs. None: the one run of a session picked up with no memory of it, which has no row.
+    run_ids: Vec<Option<str>>
+}
+
+/// What the store knows of the open session beside its rows. A failed `store.write` puts it back as it was.
+pub struct Memory {
+    credit: Option<store.Credit> = .None
+    /// The local date of the last tick, so that the first tick of a new date works out freezes.
+    last_tick_day: Option<str> = .None
+    live: Option<store.LiveSession> = .None
+    lockin: rules.engine.Lockin
+}
+
+pub linear struct Store {
+    db: bsqlite.Database
+    /// The file it is in; none for a garden in memory.
+    path: Option<str> = .None
+    /// The connection was given up, and the file could not be opened again yet (`store.schema.mend`).
+    lost: bool = false
+    device_id: str
+    zone: base.zone.Zone
+    memory: store.Memory
+    /// Whether the system gives the tracker a window and idle time. The app says so with `store.set_tracker_available`.
+    tracker_available: bool = false
+    /// Whether macOS lets Tilth read window titles; none where no one is asked.
+    titles_readable: Option<bool> = .None
+    /// Waiting for `store.take_events`.
+    events: Vec<store.Event> = []
+    /// The ids that the next new rows take, in order, for tests. Random ones follow when it is empty.
+    next_ids: Vec<str> = []
+    rng: std.rand.Rng
+    /// The last id's ms and its place within it, so ids made in one ms still sort in the order they were made.
+    last_id_ms: i64 = 0
+    last_id_seq: i64 = 0
+}
+
+/// Fails with a sentence for the user.
+pub fn refused(words: str) -> rules.names.Refused { rules.names.Refused { message: words.clone() } }
+
+/// The sentence for what the database would not do.
+pub fn db_failed(e: bsqlite.Error) -> rules.names.Refused { refused("The garden could not be saved or read (${bsqlite.error_text(e)}).") }
+
+// ---- values ----
+
+pub fn text(v: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(v) }
+pub fn int(v: i64) -> bsqlite.OwnedVal { .Int(v) }
+pub fn flag(v: bool) -> bsqlite.OwnedVal { .Int(if v { 1 } else { 0 }) }
+pub fn opt_text(v: Option<str>) -> bsqlite.OwnedVal { if v is .Some(t) { bsqlite.OwnedVal.text(t) } else { .Null } }
+pub fn opt_int(v: Option<i64>) -> bsqlite.OwnedVal { if v is .Some(n) { .Int(n) } else { .Null } }
+
+/// What a read gave. Reading a value as something it is not fails.
+pub struct Rows { set: bsqlite.RowSet }
+
+pub fn Rows.len(r: store.Rows) -> u64 { r.set.len() }
+pub fn Rows.is_empty(r: store.Rows) -> bool { r.set.len() == 0 }
+
+priv fn wrong_kind(row: u64, col: u64) -> rules.names.Refused {
+    refused("The garden could not be saved or read (row ${row}, column ${col} is of the wrong kind).")
+}
+
+pub fn Rows.int(r: store.Rows, row: u64, col: u64) -> i64 fails { rules.names.Refused } {
+    let .Some(n) = r.opt_int(row, col)? else { fail wrong_kind(row, col) }
+    n
+}
+
+pub fn Rows.text(r: store.Rows, row: u64, col: u64) -> str fails { rules.names.Refused } {
+    let .Some(t) = r.opt_text(row, col)? else { fail wrong_kind(row, col) }
+    t
+}
+
+pub fn Rows.flag(r: store.Rows, row: u64, col: u64) -> bool fails { rules.names.Refused } { r.int(row, col)? != 0 }
+
+/// None for NULL.
+pub fn Rows.opt_int(r: store.Rows, row: u64, col: u64) -> Option<i64> fails { rules.names.Refused } {
+    let .Some(v) = r.set.cell(row, col) else { fail wrong_kind(row, col) }
+    if v.is_null() { return .None }
+    let .Some(n) = v.as_i64() else { fail wrong_kind(row, col) }
+    .Some(n)
+}
+
+/// None for NULL.
+pub fn Rows.opt_text(r: store.Rows, row: u64, col: u64) -> Option<str> fails { rules.names.Refused } {
+    let .Some(v) = r.set.cell(row, col) else { fail wrong_kind(row, col) }
+    if v.is_null() { return .None }
+    let .Some(t) = v.as_str() else { fail wrong_kind(row, col) }
+    .Some(t.clone())
+}
+
+// ---- the database ----
+
+/// Runs one statement that reads nothing.
+pub fn Store.run(mut s: store.Store, sql: str, params: [bsqlite.OwnedVal]) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let _ = s.db.exec_params(sql, params) catch { e => fail db_failed(e) }
+}
+
+/// Runs one statement and gives how many rows it changed.
+pub fn Store.changed(mut s: store.Store, sql: str, params: [bsqlite.OwnedVal]) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.db.exec_params(sql, params) catch { e => fail db_failed(e) }
+}
+
+/// A store over an open database, before anything was read of it or written to it. Ids and the tree's seed come from `seed`. Tests and the app open a garden
+/// with `store.schema.open` and `open_in_memory` instead.
+pub fn over(move db: bsqlite.Database, zone: base.zone.Zone, seed: u64) -> store.Store {
+    Store {
+        db: move db,
+        device_id: "",
+        zone: zone.clone(),
+        memory: Memory { lockin: rules.engine.Lockin.new() },
+        rng: std.rand.seeded(seed),
+    }
+}
+
+/// Reads rows.
+pub fn Store.rows(mut s: store.Store, sql: str, params: [bsqlite.OwnedVal]) -> store.Rows needs { std.sys.Fs } fails { rules.names.Refused } {
+    let set = s.db.query_params(sql, params) catch { e => fail db_failed(e) }
+    Rows { set: move set }
+}
+
+/// The one number a read gives, such as a count.
+pub fn Store.number(mut s: store.Store, sql: str, params: [bsqlite.OwnedVal]) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.rows(sql, params)?.int(0, 0)?
+}
+
+/// Whether a read gives any row.
+pub fn Store.present(mut s: store.Store, sql: str, params: [bsqlite.OwnedVal]) -> bool needs { std.sys.Fs } fails { rules.names.Refused } {
+    !s.rows(sql, params)?.is_empty()
+}
+
+/// Runs SQL with no values in it: pragmas, and a migration's several statements.
+pub fn Store.script(mut s: store.Store, sql: str) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let _ = s.db.exec(sql) catch { e => fail db_failed(e) }
+}
+
+/// Does `body` in one write transaction. When it fails nothing of it stays: not in the database, not in the open session's memory, and not in the events.
+/// Transactions do not nest: a function that is called inside one takes the store and writes without `write`, and its name ends in `_tx`.
+pub fn Store.write<T>(mut s: store.Store, body: |mut store.Store| -> T from { body } fails E) -> T needs { std.sys.Fs } fails { rules.names.Refused, E } {
+    let before = s.memory.clone()
+    let told = s.events.len()
+    s.script("BEGIN IMMEDIATE")?
+    errdefer undo(mut s, before, told)
+    let out = body(mut s)?
+    s.script("COMMIT")?
+    out
+}
+
+// Puts everything back as it was before a write that failed.
+priv fn undo(mut s: store.Store, before: store.Memory, told: u64) needs { std.sys.Fs } {
+    // A statement that failed badly may have ended the transaction itself.
+    if s.db.is_in_transaction() { s.script("ROLLBACK") catch { _ => () } }
+    s.memory = before.clone()
+    s.events.truncate(told)
+}
+
+/// Sets how instants read as dates. Days are looked at afresh with the next tick.
+pub fn Store.set_zone(mut s: store.Store, zone: base.zone.Zone) {
+    s.zone = zone.clone()
+    s.memory.last_tick_day = .None
+}
+
+/// Takes what the system told the garden this one replaces, after an import or a recovery: how dates read, and whether the tracker sees a window and its title.
+/// The tracker says so only when it changes, so a new garden would never hear.
+pub fn Store.take_over(mut s: store.Store, old: store.Store) {
+    s.zone = old.zone.clone()
+    s.tracker_available = old.tracker_available
+    s.titles_readable = old.titles_readable
+}
+
+/// Closes the database file.
+pub fn Store.close(move s: store.Store) needs { std.sys.Fs } {
+    let Store { db, .. } = move s
+    bsqlite.Database.close(move db)
+}
+
+// ---- ids and events ----
+
+/// The id of a row made at `now`: one a test set, else a new one that sorts after every id made before it.
+pub fn Store.new_id(mut s: store.Store, now: i64) -> str {
+    if s.next_ids.len() > 0 { return s.next_ids.remove(0) ?? "" }
+    if now > s.last_id_ms {
+        s.last_id_ms = now
+        s.last_id_seq = s.rng.below(2048).to_i64()
+    } else {
+        s.last_id_seq = s.last_id_seq + 1
+        if s.last_id_seq > 4095 {
+            s.last_id_ms = s.last_id_ms + 1
+            s.last_id_seq = 0
+        }
+    }
+    let random: Vec<u8> = [(s.last_id_seq / 256).to_u8(), (s.last_id_seq % 256).to_u8()]
+    for _ in 0..8 { random.push(s.rng.below(256).to_u8()) }
+    rules.names.uuidv7(s.last_id_ms, random)
+}
+
+pub fn Store.tell(mut s: store.Store, move e: store.Event) { s.events.push(move e) }
+
+/// The events since the last call, for the app to send on.
+pub fn take_events(mut s: store.Store) -> Vec<store.Event> { std.mem.take(mut s.events) }

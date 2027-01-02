@@ -1,0 +1,63 @@
+/// A setting's value, checked before it is kept: for a change made in Settings and for the settings an import brings. Settings are kept as text by key.
+namespace rules.settings
+
+pub const TRACKER_KEY: str = "tracker.on"
+pub const LOCKIN_KEY: str = "lockin.on"
+/// "1" once the tour was finished or skipped.
+pub const TOUR_KEY: str = "tour.done"
+pub const ANIMALS_MAX_KEY: str = "animals.max"
+pub const IDLE_KEY: str = "idle.s"
+pub const TERM_KEY: str = "stats.term"
+
+pub const BAD_SWITCH: str = "Use 1 or 0."
+pub const BAD_ANIMALS_MAX: str = "The animal limit is 0 to 5."
+pub const BAD_IDLE: str = "The idle limit is 30 to 1800 seconds."
+pub const BAD_TERM: str = "Pick a date up to today."
+
+/// The most animals the limit may allow.
+pub const ANIMALS_LIMIT: i64 = 5
+pub const IDLE_MIN_S: i64 = 30
+pub const IDLE_MAX_S: i64 = 1800
+
+/// Plain digits as a number, or none when the text is anything else or the number is not from `least` to `most`.
+pub fn digits(value: str, least: i64, most: i64) -> Option<i64> {
+    let b: [u8] = value
+    if b.len() == 0 { return .None }
+    let n: i64 = 0
+    for c in b {
+        if !std.text.is_ascii_digit(c) { return .None }
+        // Held just past the limit, so any run of digits stays a small number.
+        n = std.num.min(most + 1, n * 10 + (c - '0').to_i64())
+    }
+    if n >= least && n <= most { .Some(n) } else { .None }
+}
+
+priv fn kept(n: Option<i64>, bad: str) -> str fails { rules.names.Refused } {
+    if n is .Some(v) { "$v" } else { fail rules.names.Refused { message: bad.clone() } }
+}
+
+priv fn same(good: bool, value: str, bad: str) -> str fails { rules.names.Refused } {
+    if good { value.clone() } else { fail rules.names.Refused { message: bad.clone() } }
+}
+
+/// Whether a setting is "1" or "0".
+pub fn is_switch(key: str) -> bool {
+    match key { "tracker.on" | "lockin.on" | "tour.done" | "close.tray" | "notify.plant" | "notify.goal" | "notify.streak" => true, _ => false }
+}
+
+/// The value as it is kept: a goal, the animal limit and the idle limit as plain digits ("060" as "60"), every other as given. Fails with what is wrong with one
+/// that its key may not have. A key with no rule of its own takes any value.
+pub fn clean_setting(key: str, value: str, today: str) -> str fails { rules.names.Refused } {
+    if rules.streak.goal_weekday(key) is .Some(_) { return kept(rules.streak.parse_goal(value), rules.streak.BAD_GOAL)? }
+    if is_switch(key) { return same(value == "1" || value == "0", value, BAD_SWITCH)? }
+    match key {
+        "animals.max" => kept(digits(value, 0, ANIMALS_LIMIT), BAD_ANIMALS_MAX)?
+        "idle.s" => kept(digits(value, IDLE_MIN_S, IDLE_MAX_S), BAD_IDLE)?
+        "stats.term" => same(is_term(value, today), value, BAD_TERM)?
+        "notify.quiet" => same(rules.desktop.is_quiet_value(value), value, rules.desktop.BAD_QUIET)?
+        _ => value.clone()
+    }
+}
+
+/// Whether a value may be kept as the term's first day: a date up to today, or "" for none.
+pub fn is_term(value: str, today: str) -> bool { value == "" || (base.zone.is_date(value) && value <= today) }

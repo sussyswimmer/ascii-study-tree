@@ -1,0 +1,97 @@
+namespace app.widget_picture
+
+const NOW: i64 = 1798113600000
+
+fn lit(p: Picture) -> u64 {
+    let n: u64 = 0
+    for i in 0..p.pixels().len() / 4 { if p.pixels()[i * 4] > 20u8 || p.pixels()[i * 4 + 1] > 20u8 { n += 1 } }
+    n
+}
+
+fn Picture.settle_all(mut p: Picture) -> u64 {
+    let n: u64 = 0
+    for _ in 0..200 {
+        if !p.owes() { break }
+        if p.tick(0.1, false) {
+            p.paint()
+            n += 1
+        }
+    }
+    n
+}
+
+test "the widget shows the watched subject's tree, ten frames a second at most, and rests when nothing goes on" {
+    provide { std.sys.Host } {
+        let p = Picture.new()
+        if app.garden.test_font() is .Some(f) { p.set_font(move f) } else { assert false }
+        assert !p.owes() && !p.tick(0.1, true)
+        p.resize(240.0, 140.0, 1.0)
+        assert p.width() == 240u32 && p.height() == 140u32 && p.pixels().len() == 240 * 140 * 4
+        p.time(14.0)
+        let g = app.sample.World.new(NOW, base.zone.Zone.utc()).garden.clone()
+        p.show(g, .Some(0))
+        let _ = p.settle_all()
+        assert !p.owes() && lit(p) > 400
+        // At rest nothing is due, whatever time passes, and the same garden read again changes nothing.
+        assert !p.tick(5.0, false)
+        p.show(g, .Some(0))
+        assert !p.owes()
+        // Study goes on: ten a second of the thirty ticks.
+        let n: u64 = 0
+        for _ in 0..30 {
+            if p.tick(1.0 / 30.0, true) {
+                p.paint()
+                n += 1
+            }
+        }
+        assert n >= 8 && n <= 11
+        // Paused, study moves nothing.
+        p.still(true)
+        let _ = p.tick(0.2, true)
+        p.paint()
+        assert !p.owes()
+        // Another subject: paused, the frame is there at once.
+        p.show(g, .Some(1))
+        assert p.tick(0.2, true)
+        p.paint()
+        assert !p.owes()
+        // No garden: black.
+        p.clear()
+        assert p.tick(0.2, false)
+        p.paint()
+        assert lit(p) == 0 && !p.owes()
+    }
+}
+
+test "the widget's picture fits its room at any scale, and without a font it is black" {
+    let p = Picture.new()
+    p.resize(240.0, 140.0, 2.0)
+    assert p.width() == 480u32 && p.height() == 280u32
+    p.resize(240.5, 140.0, 1.5)
+    assert p.width() == 361u32 && p.height() == 210u32
+    assert p.tick(0.1, false)
+    p.paint()
+    assert lit(p) == 0 && p.pixels()[3] == 255u8
+    p.resize(0.0, 140.0, 1.0)
+    assert p.width() == 0u32 && !p.owes()
+}
+
+test "new growth glints from its first frame, however long the widget had rested" {
+    provide { std.sys.Host } {
+        let p = Picture.new()
+        if app.garden.test_font() is .Some(f) { p.set_font(move f) } else { assert false }
+        p.resize(240.0, 140.0, 1.0)
+        let g = app.sample.World.new(NOW, base.zone.Zone.utc()).garden.clone()
+        p.show(g, .Some(0))
+        let _ = p.settle_all()
+        g.subjects[0].points += 400
+        g.total_points += 400
+        p.show(g, .Some(0))
+        // An hour of rest is told with the first tick. The glint begins with that frame and runs its course after it.
+        assert p.tick(3600.0, false)
+        p.paint()
+        assert !(p.glint_at is .None) && p.glint_share() > 0.9
+        let _ = p.settle_all()
+        assert p.glint_at is .None && !p.owes()
+    }
+}

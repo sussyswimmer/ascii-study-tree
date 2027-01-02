@@ -1,0 +1,289 @@
+/// Lucky visitors on the page (spec 2.15): the composer's one line, the notes, and the Collection's part. What a visitor is and when one comes is
+/// `rules.visitors`; this file only finds the words.
+namespace rules.lucky
+
+/// Whether what the last read said of visitors may have run out by the clock alone: with no session open nothing else has the garden read again, while a
+/// visitor goes after its day and a stretch lapses with a long pause.
+pub fn visit_due(visit: Option<rules.Visit>, stretch_s: i64, session_open: bool, now: i64) -> bool {
+    if session_open { return false }
+    if stretch_s > 0 { return true }
+    let .Some(v) = visit else { return false }
+    now >= v.leaves_at
+}
+
+// ---- words ----
+
+/// A text with its first letter a capital.
+priv fn capitalised(text: str) -> str {
+    if text == "" { return "" }
+    let end = std.text.decode_char(text, 0).len
+    let head = text[0..end].clone()
+    let first: str = rules.shell_fold.upper(head)
+    first.push(text[end..text.len()])
+    first
+}
+
+/// A visitor's name as the catalogue has it ("Gold hare"); an id the catalogue does not know reads as its own words.
+pub fn visitor_name(id: str, catalog: rules.visitors.VisitorCatalog) -> str {
+    for v in catalog.visitors {
+        if v.id == id { return capitalised(v.name) }
+    }
+    // Each run of dashes and underscores reads as one space.
+    let words: str = id.replace("_", "-")
+    while words.contains("--") { words = words.replace("--", "-") }
+    capitalised(words.replace("-", " "))
+}
+
+/// "luck x2".
+pub fn luck_text(luck: i64) -> str { "luck x$luck" }
+
+priv fn plant_word(n: i64) -> str { if n == 1 { "plant" } else { "plants" } }
+
+/// "3 plants left", "1 plant left".
+pub fn plants_left_text(n: i64) -> str {
+    let left = std.num.max(0, n)
+    "$left ${plant_word(left)} left"
+}
+
+/// How long until something, to the minute above: "48 min", "1 min", "1h 12m".
+pub fn in_text(seconds: i64) -> str {
+    let m = std.num.max(1, std.i64.div_floor(seconds + 59, 60))
+    if m < 60 { "$m min" } else { rules.shell.minutes_text(m) }
+}
+
+/// How long a visitor takes: "2 h in a row", "2 h 30 min in a row", "45 min in a row".
+pub fn after_text(minutes: i64) -> str {
+    let m = std.num.max(0, minutes)
+    let h = m / 60
+    let rest = m % 60
+    let parts: Vec<str> = []
+    if h > 0 { parts.push("$h h") }
+    if rest > 0 || h == 0 { parts.push("$rest min") }
+    "${std.text.join(parts, " ")} in a row"
+}
+
+// ---- the composer's line ----
+
+/// Cells in the line's meter.
+pub const LUCKY_CELLS: i64 = 8
+/// A visitor whose mark the stretch has passed is said to be on its way for this long: the garden is read again within a minute.
+pub const ON_ITS_WAY_S: i64 = 90
+
+/// The session the user started that is running: its focused seconds as last read (`openSession.focusedS`) and as the timer bar counts them now.
+@derive(Copy, Eq, Show)
+pub struct LuckySession { focused_s: i64, secs: i64 }
+
+pub struct LuckyInput {
+    /// Garden.visit and Garden.stretch_s, as last read.
+    visit: Option<rules.Visit>
+    stretch_s: i64
+    /// None with no such session (none open, or one the tracker noticed): then nothing is on its way.
+    session: Option<rules.lucky.LuckySession>
+}
+
+@derive(Eq, Show)
+pub struct LuckyLine {
+    /// The line: the visitor that is here, or else the one on its way.
+    text: str
+    /// With a visitor here and a session running, the one on its way: shown after `text` only where all of it fits. "" when there is none.
+    more: str
+    /// Whether a visitor is here.
+    here: bool
+    /// The meter toward the visitor on its way, cells on of `LUCKY_CELLS`; None when none is on its way.
+    on: Option<i64>
+    /// The whole line for a screen reader, as the name of the button that opens the Collection's part.
+    label: str
+}
+
+/// The stretch as it stands this second: what the garden last read, and what the running session has focused since.
+pub fn live_stretch_s(input: rules.lucky.LuckyInput) -> i64 {
+    let s = std.num.max(0, input.stretch_s)
+    match input.session {
+        .Some(run) => s + std.num.max(0, run.secs - run.focused_s),
+        .None => s,
+    }
+}
+
+/// The catalogue's visitors, weakest first, as indexes.
+priv fn by_mark(catalog: rules.visitors.VisitorCatalog) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..catalog.visitors.len() { order.push(i) }
+    order.sort_by({ a, b => catalog.visitors[a].after_minutes.cmp(catalog.visitors[b].after_minutes).then(a.cmp(b)) })
+    order
+}
+
+priv struct Coming { name: str, in_s: i64, share: f64 }
+
+/// What is on its way in a running session: who, in how many seconds (0 or less: due, and not read yet), and how far along from the mark before.
+priv fn coming(input: rules.lucky.LuckyInput, catalog: rules.visitors.VisitorCatalog) -> Option<Coming> {
+    let .Some(session) = input.session else { return .None }
+    let s = rules.lucky.live_stretch_s(input)
+    let marks = by_mark(catalog)
+    let here: i64 = if input.visit is .Some(v) { v.luck } else { 0 }
+    // A session counts from its 10th focused minute, and a visitor waits for that too: one whose mark this session passes before then comes then.
+    let from_s = rules.shell.COUNTS_FROM_S
+    let counts = std.num.max(0, from_s - session.secs)
+    let began = s - session.secs
+    let passed: Option<u64> = .None
+    for i in 0..marks.len() {
+        let v = marks[marks.len() - 1 - i]
+        let mark = catalog.visitors[v].after_minutes * 60
+        if mark > began && mark <= s + counts && catalog.visitors[v].luck.to_i64() >= here {
+            passed = .Some(v)
+            break
+        }
+    }
+    if passed is .Some(v) {
+        if counts > 0 {
+            return .Some(Coming { name: catalog.visitors[v].name.clone(), in_s: counts, share: 1.0 - counts.to_f64() / from_s.to_f64() })
+        }
+        // One that has just come (its mark passed, and the session counting) and that the garden has not shown yet: the next read brings it.
+        let since = std.num.min(s - catalog.visitors[v].after_minutes * 60, session.secs - from_s)
+        if catalog.visitors[v].luck.to_i64() > here && since < ON_ITS_WAY_S {
+            return .Some(Coming { name: catalog.visitors[v].name.clone(), in_s: 0, share: 1.0 })
+        }
+    }
+    // A weaker one than the one here would change nothing, so it is not counted down to.
+    let from: i64 = 0
+    for v in marks {
+        let mark = catalog.visitors[v].after_minutes * 60
+        if mark <= s { from = std.num.max(from, mark) }
+    }
+    for v in marks {
+        let mark = catalog.visitors[v].after_minutes * 60
+        if s < mark && catalog.visitors[v].luck.to_i64() >= here {
+            let share = (s - from).to_f64() / (mark - from).to_f64()
+            return .Some(Coming { name: catalog.visitors[v].name.clone(), in_s: std.num.max(mark - s, counts), share })
+        }
+    }
+    .None
+}
+
+/// The composer's line about lucky visitors, or None when there is nothing to say: no visitor is here and none is on its way (no session the user started
+/// is running, or the stretch is past the last visitor's mark).
+///   on its way:  "Gold hare in 48 min", with the meter
+///   due:         "Gold hare is on its way"
+///   here:        "Gold hare here: luck x2, 3 plants left", and in a session `more` is "Silver fox in 12 min"
+pub fn lucky_line(input: rules.lucky.LuckyInput, catalog: rules.visitors.VisitorCatalog) -> Option<rules.lucky.LuckyLine> {
+    let next_text: str = ""
+    let on: Option<i64> = .None
+    let next = coming(input, catalog)
+    if next is .Some(c) {
+        next_text = if c.in_s <= 0 { "${c.name} is on its way" } else { "${c.name} in ${rules.lucky.in_text(c.in_s)}" }
+        let cells = (c.share * LUCKY_CELLS.to_f64() + 0.000000001).floor().to_i64()
+        on = .Some(std.num.max(0, std.num.min(LUCKY_CELLS, cells)))
+    }
+    let about = "About lucky visitors"
+    if input.visit is .Some(v) {
+        let text = "${rules.lucky.visitor_name(v.visitor, catalog)} here: ${rules.lucky.luck_text(v.luck)}, ${rules.lucky.plants_left_text(v.plants_left)}"
+        let after: str = if next_text != "" { "$next_text. " } else { "" }
+        let label = "$text. $after$about"
+        return .Some(rules.lucky.LuckyLine { text, more: next_text, here: true, on, label })
+    }
+    if on is .None { return .None }
+    let label = "$next_text. $about"
+    .Some(rules.lucky.LuckyLine { text: next_text, more: "", here: false, on, label })
+}
+
+// ---- notes ----
+
+/// The note when a visitor comes: "A gold hare has come. Luck x2 for 3 plants."
+pub fn visitor_came_note(visitor: str, luck: i64, plants_left: i64, catalog: rules.visitors.VisitorCatalog) -> str {
+    let name = rules.classify.lower(rules.lucky.visitor_name(visitor, catalog))
+    let a = rules.shell_collection.article(name)
+    let n = std.num.max(1, plants_left)
+    "${capitalised(a)} $name has come. Luck x$luck for $n ${plant_word(n)}."
+}
+
+/// The note when it goes: "The gold hare has gone."
+pub fn visitor_gone_note(id: str, catalog: rules.visitors.VisitorCatalog) -> str {
+    "The ${rules.classify.lower(rules.lucky.visitor_name(id, catalog))} has gone."
+}
+
+/// The notes a read of the garden owes, from the visit the read before it found (`before`: None on the first read, which owes nothing) and the one this
+/// read found. Another visit than before has come: one note for it, and none for the one it took the place of. None where one was: it has gone.
+pub fn visit_notes(before: Option<Option<rules.Visit>>, now: Option<rules.Visit>, catalog: rules.visitors.VisitorCatalog) -> Vec<str> {
+    let .Some(was) = before else { return [] }
+    if now is .Some(v) {
+        if was is .Some(w) {
+            if w.visitor == v.visitor && w.arrived_at == v.arrived_at { return [] }
+        }
+        return [rules.lucky.visitor_came_note(v.visitor, v.luck, v.plants_left, catalog)]
+    }
+    if was is .Some(w) { return [rules.lucky.visitor_gone_note(w.visitor, catalog)] }
+    []
+}
+
+/// The note for a plant that luck had a hand in, when it is one to be glad of: rare or better, or the first of its species. "Lucky find: Moonflower.
+/// Rare.", and for a first "Lucky find: Moonflower. Rare. New species." where that fits a note. None for any other plant: it gets the plain note.
+pub fn lucky_plant_note(species: str, rarity: rules.Rarity, is_new: bool, luck: i64, catalog: rules.plants.SpeciesCatalog) -> Option<str> {
+    let better = match rarity { .Common => false, .Uncommon => false, _ => true }
+    if !(luck > 1) || !(is_new || better) { return .None }
+    let find = "Lucky find: ${rules.shell_collection.species_name(species, catalog)}. ${rules.shell_collection.rarity_title(rarity)}."
+    let first = "$find New species."
+    .Some(if is_new && first.len() <= rules.shell_collection.NOTE_MAX { first } else { find })
+}
+
+// ---- the Collection's part ----
+
+@derive(Eq, Show)
+pub struct LuckyRow {
+    id: str
+    name: str
+    /// "2 h in a row".
+    after: str
+    /// "luck x2".
+    luck: str
+    /// Here now: "3 plants left, goes tomorrow at 14:05". "" for one that is not here.
+    here: str
+}
+
+/// When a visitor goes if its plants are not planted first: "goes at 14:05", "goes tomorrow at 14:05", or with the day after that "goes 26 Dec at 14:05".
+pub fn goes_text(leaves_at: i64, now: i64, zone: base.zone.Zone) -> str {
+    let days = zone.day_number(leaves_at) - zone.day_number(now)
+    let at = rules.shell_detect.time_text(leaves_at, zone)
+    if days <= 0 { return "goes at $at" }
+    if days == 1 { return "goes tomorrow at $at" }
+    let date = zone.day(leaves_at)
+    let b: [u8] = date
+    let month = (b[5] - '0').to_u64() * 10 + (b[6] - '0').to_u64()
+    let day = (b[8] - '0').to_u64() * 10 + (b[9] - '0').to_u64()
+    "goes $day ${rules.shell_collection.MONTHS[month - 1]} at $at"
+}
+
+/// The catalogue's visitors, weakest first, each with how long it takes and its luck, and the one that is here with what it has left.
+pub fn lucky_rows(visit: Option<rules.Visit>, now: i64, zone: base.zone.Zone, catalog: rules.visitors.VisitorCatalog) -> Vec<rules.lucky.LuckyRow> {
+    let out: Vec<rules.lucky.LuckyRow> = []
+    for i in by_mark(catalog) {
+        let here: str = ""
+        if visit is .Some(v) {
+            if v.visitor == catalog.visitors[i].id { here = "${rules.lucky.plants_left_text(v.plants_left)}, ${rules.lucky.goes_text(v.leaves_at, now, zone)}" }
+        }
+        out.push(rules.lucky.LuckyRow {
+            id: catalog.visitors[i].id.clone(),
+            name: catalog.visitors[i].name.clone(),
+            after: rules.lucky.after_text(catalog.visitors[i].after_minutes),
+            luck: rules.lucky.luck_text(catalog.visitors[i].luck.to_i64()),
+            here,
+        })
+    }
+    out
+}
+
+/// The stretch going on, for the part's head: "1h 12m in a row now", or "" under a minute.
+pub fn stretch_text(stretch_s: i64) -> str {
+    if stretch_s >= 60 { "${rules.shell.minutes_text(stretch_s / 60)} in a row now" } else { "" }
+}
+
+priv fn minute_words(n: i64) -> str { "$n ${if n == 1 { "minute" } else { "minutes" }}" }
+
+/// How it works, breaks included, in one sentence, with the catalogue's own numbers.
+pub fn lucky_how(catalog: rules.visitors.VisitorCatalog) -> str {
+    let plants: i64 = 0
+    let hours: i64 = 0
+    if catalog.visitors.len() > 0 {
+        plants = catalog.visitors[0].plants
+        hours = catalog.visitors[0].hours
+    }
+    "Study that long in sessions you start, with no break over ${minute_words(catalog.break_minutes)} (${minute_words(catalog.slip_minutes)} after a blocked app), and one comes: rare, epic and new species are likelier for your next $plants ${plant_word(plants)}, or $hours hours."
+}

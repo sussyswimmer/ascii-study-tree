@@ -1,0 +1,462 @@
+/// The Collection (2.3), the notes for plants, animals and decorations with their queue, and the animal limit (2.4).
+namespace rules.shell_collection
+
+// ---- the Collection ----
+
+/// A rarity as a title: "Common", "Legendary".
+pub fn rarity_title(rarity: rules.Rarity) -> str { capitalised(rarity.word()) }
+
+/// A text with its first letter a capital.
+priv fn capitalised(text: str) -> str {
+    if text == "" { return "" }
+    let end = std.text.decode_char(text, 0).len
+    let head = text[0..end].clone()
+    let first: str = rules.shell_fold.upper(head)
+    first.push(text[end..text.len()])
+    first
+}
+
+/// What an unfound species shows in place of its name.
+pub const UNFOUND_TEXT: str = "???"
+/// The accessible name of "???".
+pub const UNFOUND_LABEL: str = "Not found yet"
+
+@derive(Eq, Show)
+pub struct CollectionRow {
+    id: str
+    /// The catalogue's name. Never shown while the species is not found.
+    name: str
+    rarity: rules.Rarity
+    found: bool
+    /// Live plants of this species around the tree.
+    planted: i64
+    /// When it was found: its species unlock's `at`, else its first plant's; none while not found.
+    found_at: Option<i64>
+    /// For a legendary not yet found: how to earn it, in plain words ("A 30-day streak", "100 hours").
+    hint: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct CollectionGroup {
+    rarity: rules.Rarity
+    title: str
+    found: i64
+    total: i64
+    rows: Vec<rules.shell_collection.CollectionRow>
+}
+
+@derive(Eq, Show)
+pub struct Collection {
+    found: i64
+    total: i64
+    /// One group a rarity, common first, legendary last; each in catalogue order.
+    groups: Vec<rules.shell_collection.CollectionGroup>
+}
+
+/// How a legendary's milestone is earned, in plain words.
+pub fn milestone_text(kind: rules.plants.MilestoneKind, at: i64) -> str {
+    match kind { .Streak => "A $at-day streak", .Hours => "$at hours" }
+}
+
+priv fn lower_of(a: Option<i64>, b: i64) -> i64 {
+    match a {
+        .Some(x) => std.num.min(x, b),
+        .None => b,
+    }
+}
+
+/// The herbarium: every catalogue species by rarity, found or not. A species is found once it has a species unlock (or, should that row be missing, a
+/// plant); it is never un-found. A rarity with no species in the catalogue is left out.
+pub fn collection(plants: [rules.Plant], unlocks: [rules.Unlock], catalog: rules.plants.SpeciesCatalog) -> rules.shell_collection.Collection {
+    let count: Map<str, i64> = []
+    let first: Map<str, i64> = []
+    for p in plants {
+        let had = count.lookup(p.species) ?? 0
+        count.insert(p.species.clone(), had + 1)
+        let at = lower_of(first.lookup(p.species), p.planted_at)
+        first.insert(p.species.clone(), at)
+    }
+    let unlocked: Map<str, i64> = []
+    for u in unlocks {
+        if u.kind != .Species { continue }
+        let at = lower_of(unlocked.lookup(u.ref_id), u.at)
+        unlocked.insert(u.ref_id.clone(), at)
+    }
+    let rarities: [rules.Rarity; 5] = [.Common, .Uncommon, .Rare, .Epic, .Legendary]
+    let groups: Vec<rules.shell_collection.CollectionGroup> = []
+    let all_found: i64 = 0
+    let total: i64 = 0
+    for r in 0..5 {
+        let rarity = rarities[r]
+        let rows: Vec<rules.shell_collection.CollectionRow> = []
+        let found_here: i64 = 0
+        for s in catalog.species {
+            if s.rarity != rarity { continue }
+            let at: Option<i64> = match unlocked.lookup(s.id) {
+                .Some(x) => .Some(x),
+                .None => first.lookup(s.id),
+            }
+            let found = at.is_some()
+            let row = rules.shell_collection.CollectionRow { id: s.id.clone(), name: s.name.clone(), rarity, found, planted: count.lookup(s.id) ?? 0, found_at: at }
+            if !found {
+                for m in catalog.milestones {
+                    if row.hint.is_none() && m.species == s.id { row.hint = .Some(rules.shell_collection.milestone_text(m.kind, m.at)) }
+                }
+            }
+            if found { found_here += 1 }
+            rows.push(row)
+        }
+        if rows.len() == 0 { continue }
+        let n = rows.len().to_i64()
+        all_found += found_here
+        total += n
+        groups.push(rules.shell_collection.CollectionGroup { rarity, title: rules.shell_collection.rarity_title(rarity), found: found_here, total: n, rows })
+    }
+    rules.shell_collection.Collection { found: all_found, total, groups }
+}
+
+pub const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/// A local date ("YYYY-MM-DD") as the Collection shows it: "21 Dec 2026". The text as it is if it is not a date.
+pub fn day_text(day: str) -> str {
+    let b: [u8] = day
+    if b.len() != 10 { return day.clone() }
+    for i in 0..10 {
+        let ok = if i == 4 || i == 7 { b[i] == '-' } else { b[i] >= '0' && b[i] <= '9' }
+        if !ok { return day.clone() }
+    }
+    let month = (b[5] - '0').to_i64() * 10 + (b[6] - '0').to_i64()
+    if month < 1 || month > 12 { return day.clone() }
+    let d = (b[8] - '0').to_i64() * 10 + (b[9] - '0').to_i64()
+    "$d ${rules.shell_collection.MONTHS[(month - 1).to_u64()]} ${day[0..4].clone()}"
+}
+
+/// A found species' count: "1 planted", "3 planted".
+pub fn planted_text(n: i64) -> str { "${std.num.max(0, n)} planted" }
+
+// ---- notes for plants, animals and decorations ----
+
+/// "a" or "an" before a word, by its first letter.
+pub fn article(word: str) -> str {
+    let t = rules.classify.trim(word)
+    let b: [u8] = t
+    if b.len() == 0 { return "a" }
+    let c = b[0]
+    let vowel = c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'A' || c == 'E' || c == 'I' || c == 'O' || c == 'U'
+    if vowel { "an" } else { "a" }
+}
+
+/// An id made readable: every run of hyphens and underscores one space.
+priv fn readable(id: str) -> str {
+    let out: str = ""
+    let gap = false
+    for c in id.chars() {
+        let u: u32 = c
+        if u == '-' || u == '_' {
+            if !gap { out.push(" ") }
+            gap = true
+        } else {
+            gap = false
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+/// A species' catalogue name, or its id made readable when the catalogue does not have it.
+pub fn species_name(id: str, catalog: rules.plants.SpeciesCatalog) -> str {
+    for s in catalog.species {
+        if s.id == id { return capitalised(s.name) }
+    }
+    capitalised(readable(id))
+}
+
+/// The note when a plant is planted: "Planted a clover.", or for the first of its species "New species: Moonflower. Rare.".
+pub fn plant_note(species: str, rarity: rules.Rarity, is_new: bool, catalog: rules.plants.SpeciesCatalog) -> str {
+    let name = rules.shell_collection.species_name(species, catalog)
+    if is_new { return "New species: $name. ${rules.shell_collection.rarity_title(rarity)}." }
+    let lower = rules.classify.lower(name)
+    "Planted ${rules.shell_collection.article(lower)} $lower."
+}
+
+priv fn animal_name(id: str, catalog: rules.plants.AnimalCatalog) -> str {
+    for a in catalog.animals {
+        if a.id == id { return rules.classify.lower(a.name) }
+    }
+    rules.classify.lower(readable(id))
+}
+
+/// "A" or "An" before a word.
+priv fn capital_article(word: str) -> str { capitalised(rules.shell_collection.article(word)) }
+
+/// The note when an animal is unlocked: "A snail has come to the garden.", "An owl has come to the garden.".
+pub fn animal_note(id: str, catalog: rules.plants.AnimalCatalog) -> str {
+    let name = animal_name(id, catalog)
+    "${capital_article(name)} $name has come to the garden."
+}
+
+/// What was unlocked since the last read of the garden: unlocks of `kind` in `next` that `before` did not have, in `next`'s order. `before` none is the
+/// first read: what was already there is not news, so nothing.
+pub fn new_unlocks(kind: rules.UnlockKind, before: Option<Vec<rules.Unlock>>, next: [rules.Unlock]) -> Vec<str> {
+    let had: Set<str> = []
+    if before is .Some(was) {
+        for u in was {
+            if u.kind == kind { had.insert(u.ref_id.clone()) }
+        }
+    } else {
+        return []
+    }
+    let out: Vec<str> = []
+    for u in next {
+        if u.kind != kind || !had.insert(u.ref_id.clone()) { continue }
+        out.push(u.ref_id.clone())
+    }
+    out
+}
+
+/// The animals unlocked since the last read of the garden.
+pub fn new_animals(before: Option<Vec<rules.Unlock>>, next: [rules.Unlock]) -> Vec<str> { rules.shell_collection.new_unlocks(.Animal, before, next) }
+
+/// The decorations earned since the last read of the garden.
+pub fn new_decor(before: Option<Vec<rules.Unlock>>, next: [rules.Unlock]) -> Vec<str> { rules.shell_collection.new_unlocks(.Decor, before, next) }
+
+/// The longest a note's text may be, so it stays on one short line under the top line.
+pub const NOTE_MAX: u64 = 48
+
+/// The note when animals are unlocked together: one as `animal_note` says, two by name when that is short, more by count ("3 animals have come to the
+/// garden.").
+pub fn animals_note(ids: [str], catalog: rules.plants.AnimalCatalog) -> str {
+    if ids.len() == 1 { return rules.shell_collection.animal_note(ids[0], catalog) }
+    if ids.len() == 2 {
+        let a = animal_name(ids[0], catalog)
+        let b = animal_name(ids[1], catalog)
+        let both = "${capital_article(a)} $a and ${rules.shell_collection.article(b)} $b have come to the garden."
+        if both.len() <= rules.shell_collection.NOTE_MAX { return both }
+    }
+    "${ids.len()} animals have come to the garden."
+}
+
+/// A decoration's place in the catalogue; past the last for one it does not have.
+priv fn decor_place(id: str, catalog: rules.plants.DecorCatalog) -> u64 {
+    for i in 0..catalog.decorations.len() {
+        if catalog.decorations[i].id == id { return i }
+    }
+    catalog.decorations.len()
+}
+
+priv fn said(what: str) -> str { "New in the garden: $what." }
+
+/// The note when decorations are earned: "New in the garden: a bench.", two by name in the order they are earned when that is short ("a bench and a
+/// lantern"), several of one name by their count ("3 lanterns"), any others as "4 decorations".
+pub fn decor_note(ids: [str], catalog: rules.plants.DecorCatalog) -> str {
+    let order: Vec<u64> = []
+    let places: Vec<u64> = []
+    for i in 0..ids.len() {
+        order.push(i)
+        places.push(decor_place(ids[i], catalog))
+    }
+    order.sort_by({ a, b => places[a].cmp(places[b]).then(a.cmp(b)) })
+    let names: Vec<str> = []
+    for i in order {
+        let at = places[i]
+        let name: str = if at < catalog.decorations.len() { catalog.decorations[at].name.clone() } else { readable(ids[i]) }
+        names.push(rules.classify.lower(name))
+    }
+    let a: str = ""
+    let b: str = ""
+    if names.len() > 0 { a = names[0].clone() }
+    if names.len() > 1 { b = names[1].clone() }
+    if names.len() == 1 { return said("${rules.shell_collection.article(a)} $a") }
+    let one_name = true
+    for x in names {
+        if x != a { one_name = false }
+    }
+    let count = names.len().to_i64()
+    if count > 1 && one_name { return said(rules.shell_stats.count_text(count, a, .None)) }
+    if count == 2 {
+        let both = said("${rules.shell_collection.article(a)} $a and ${rules.shell_collection.article(b)} $b")
+        if both.len() <= rules.shell_collection.NOTE_MAX { return both }
+    }
+    said(rules.shell_stats.count_text(count, "decoration", .None))
+}
+
+@derive(Eq, Show)
+pub struct Note {
+    text: str
+    /// Counts every note ever queued: a key that tells two notes with the same text apart.
+    n: i64
+    /// A plant's note: it waits ahead of the animal, decoration and goal notes.
+    first: bool = false
+    /// An animals note: the animals it names, so animals unlocked while it waits join it.
+    animals: Option<Vec<str>> = .None
+    /// A decorations note: the decorations it names, joined in the same way.
+    decor: Option<Vec<str>> = .None
+    /// A lucky visitor's note (it has come, it has gone): a later one takes the place of one still waiting.
+    visit: bool = false
+}
+
+/// The most notes that wait behind the one showing, so a burst of news never keeps a note waiting long.
+pub const NOTES_WAITING: u64 = 3
+
+/// What a queued note is besides its words.
+pub struct NoteKind {
+    first: bool = false
+    animals: Option<Vec<str>> = .None
+    decor: Option<Vec<str>> = .None
+    visit: bool = false
+}
+
+pub fn NoteKind.plain() -> rules.shell_collection.NoteKind { rules.shell_collection.NoteKind {} }
+
+/// Whether `named` holds an id that a queued note's `have` does not.
+priv fn adds(named: Option<Vec<str>>, have: Option<Vec<str>>) -> bool {
+    let .Some(ids) = named else { return false }
+    for id in ids {
+        let there = match have {
+            .Some(list) => list.contains(id),
+            .None => false,
+        }
+        if !there { return true }
+    }
+    false
+}
+
+priv fn rank(x: rules.shell_collection.Note) -> i64 { if x.first { 2 } else if x.animals.is_some() || x.decor.is_some() { 1 } else { 0 } }
+
+/// Notes show one at a time, each for its while; the first in the queue is the one showing and is never moved or cut short. A new note waits behind
+/// those queued, except that a plant's note (`first`) goes ahead of every waiting note that is not a plant's. A text already in the queue is not queued
+/// again, unless it names something the queued one does not (a second lantern while "a lantern" shows). Past `NOTES_WAITING` waiting, the oldest goal note
+/// goes first, then the oldest animals or decorations note, then the oldest plant note. A lucky visitor's note (`visit`) first drops any visitor's note
+/// still waiting, so an old one never shows beside the visitor that took its place; the note showing stays.
+pub fn queue_note(queue: [rules.shell_collection.Note], text: str, n: i64, kind: rules.shell_collection.NoteKind) -> Vec<rules.shell_collection.Note> {
+    let out: Vec<rules.shell_collection.Note> = []
+    for i in 0..queue.len() {
+        if !(kind.visit && i > 0 && queue[i].visit) { out.push(queue[i].clone()) }
+    }
+    for x in out {
+        if x.text == text && !adds(kind.animals, x.animals) && !adds(kind.decor, x.decor) { return out }
+    }
+    let note = rules.shell_collection.Note { text: text.clone(), n, first: kind.first, animals: kind.animals.clone(), decor: kind.decor.clone(), visit: kind.visit }
+    if out.len() == 0 {
+        out.push(note)
+        return out
+    }
+    let at = out.len()
+    if note.first {
+        for i in 1..out.len() {
+            if !out[i].first {
+                at = i
+                break
+            }
+        }
+    }
+    let next: Vec<rules.shell_collection.Note> = []
+    for i in 0..at { next.push(out[i].clone()) }
+    next.push(note)
+    for i in at..out.len() { next.push(out[i].clone()) }
+    while next.len() - 1 > rules.shell_collection.NOTES_WAITING {
+        let low: i64 = 2
+        for i in 1..next.len() { low = std.num.min(low, rank(next[i])) }
+        let drop: u64 = 1
+        for i in 1..next.len() {
+            if rank(next[i]) == low {
+                drop = i
+                break
+            }
+        }
+        let kept: Vec<rules.shell_collection.Note> = []
+        for i in 0..next.len() {
+            if i != drop { kept.push(next[i].clone()) }
+        }
+        next = kept
+    }
+    next
+}
+
+@derive(Copy, Eq)
+priv enum Unlocked { Animals, Decor }
+
+priv fn named_by(x: rules.shell_collection.Note, kind: Unlocked) -> Option<Vec<str>> {
+    match kind { .Animals => x.animals.clone(), .Decor => x.decor.clone() }
+}
+
+priv struct Catalogs { animals: rules.plants.AnimalCatalog, decor: rules.plants.DecorCatalog }
+
+priv fn words_for(kind: Unlocked, ids: [str], catalogs: Catalogs) -> str {
+    match kind {
+        .Animals => rules.shell_collection.animals_note(ids, catalogs.animals),
+        .Decor => rules.shell_collection.decor_note(ids, catalogs.decor),
+    }
+}
+
+priv fn kind_for(kind: Unlocked, move ids: Vec<str>) -> rules.shell_collection.NoteKind {
+    match kind {
+        .Animals => rules.shell_collection.NoteKind { animals: .Some(ids) },
+        .Decor => rules.shell_collection.NoteKind { decor: .Some(ids) },
+    }
+}
+
+/// What was unlocked since the last read joins the queue as one note for its kind. If a note of that kind is already waiting (not showing), it joins it,
+/// in its place, so a run of unlocks makes one note however many reads it took.
+priv fn queue_unlocks(queue: [rules.shell_collection.Note], kind: Unlocked, ids: [str], n: i64, catalogs: Catalogs) -> Vec<rules.shell_collection.Note> {
+    let out: Vec<rules.shell_collection.Note> = []
+    for x in queue { out.push(x.clone()) }
+    if ids.len() == 0 { return out }
+    let at: u64 = 0
+    let had: Vec<str> = []
+    for i in 1..queue.len() {
+        if named_by(queue[i], kind) is .Some(list) {
+            at = i
+            had = list
+            break
+        }
+    }
+    if at == 0 {
+        let mine: Vec<str> = []
+        for id in ids { mine.push(id.clone()) }
+        return rules.shell_collection.queue_note(queue, words_for(kind, ids, catalogs), n, kind_for(kind, move mine))
+    }
+    let all = had.clone()
+    for id in ids {
+        if !had.contains(id) { all.push(id.clone()) }
+    }
+    let text = words_for(kind, all, catalogs)
+    let was = out[at].n
+    out[at] = match kind {
+        .Animals => rules.shell_collection.Note { text, n: was, animals: .Some(all) },
+        .Decor => rules.shell_collection.Note { text, n: was, decor: .Some(all) },
+    }
+    out
+}
+
+/// Animals unlocked since the last read join the queue as one note.
+pub fn queue_animals(queue: [rules.shell_collection.Note], ids: [str], n: i64, catalog: rules.plants.AnimalCatalog) -> Vec<rules.shell_collection.Note> {
+    queue_unlocks(queue, .Animals, ids, n, Catalogs { animals: catalog.clone(), decor: rules.plants.DecorCatalog { version: 0, decorations: [] } })
+}
+
+/// Decorations earned since the last read join the queue as one note.
+pub fn queue_decor(queue: [rules.shell_collection.Note], ids: [str], n: i64, catalog: rules.plants.DecorCatalog) -> Vec<rules.shell_collection.Note> {
+    let none = rules.plants.AnimalCatalog { version: 0, max_default: 0, max_limit: 0, animals: [] }
+    queue_unlocks(queue, .Decor, ids, n, Catalogs { animals: none, decor: catalog.clone() })
+}
+
+/// Decorations of one name in Stats: "here" or "at 30h" when there is one, else "3 of 16, next at 130h", "at 50h" before the first, "all 16 here" at the
+/// end.
+pub fn decor_group_text(here: i64, total: i64, next_hours: Option<i64>) -> str {
+    let .Some(next) = next_hours else { return if total == 1 { "here" } else { "all $total here" } }
+    if here == 0 { "at ${next}h" } else { "$here of $total, next at ${next}h" }
+}
+
+// ---- the animal limit ----
+
+/// The most animals the limit allows: 5.
+pub fn animals_limit() -> i64 { rules.plants.animal_catalog().max_limit }
+
+/// Whether a stepper can move the animal limit that way: not below 0, not past `limit`.
+pub fn can_step_animals(n: i64, delta: i64, limit: i64) -> bool { if delta < 0 { n > 0 } else { n < limit } }
+
+/// One press of the animal limit's stepper: the value it sends, or none at either end, where the press does nothing.
+pub fn step_animals(n: i64, delta: i64, limit: i64) -> Option<i64> {
+    let m = std.num.min(limit, std.num.max(0, n))
+    if rules.shell_collection.can_step_animals(m, delta, limit) { .Some(m + delta) } else { .None }
+}

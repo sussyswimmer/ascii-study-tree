@@ -1,0 +1,270 @@
+/// The apps on this computer, for the pickers in the Rules panel (2.7): what the user calls each, and the key that the tracker would hand to the rules for it.
+///
+/// No window title is asked for here, and nothing is kept or sent. An app whose file cannot be told for certain is left out, because a rule made from a wrong
+/// key would never match.
+namespace desk.apps
+
+/// How long the installed ones may be looked for, in nanoseconds. What has come by then is the list.
+priv const PATIENCE: u64 = 3_000_000_000
+/// The most entries of folders looked at, and the most apps given.
+priv const ENTRIES: u64 = 5000
+priv const APPS: u64 = 1000
+/// The longest pattern a rule holds, in characters.
+priv const LONGEST: u64 = 80
+
+/// The apps on this computer: those running with a window, then the rest, each by name.
+pub fn list() -> Vec<rules.App> needs { desk.Sys, std.sys.Env, std.sys.Fs } { list_with(running()) }
+
+/// The same with the running ones already asked for. Those come at once but only from the app's main thread; the rest can take `PATIENCE`, and any thread may look
+/// for them.
+pub fn list_with(running: Vec<rules.App>) -> Vec<rules.App> needs { desk.Sys, std.sys.Env, std.sys.Fs } { merge(running, installed(std.perf.now_ns() + PATIENCE)) }
+
+/// `file` is what the tracker would read for the app.
+priv fn app_of(name: str, file: str) -> rules.App {
+    rules.App { name: rules.classify.trim(name), key: rules.classify.normalize_app(file) }
+}
+
+/// The apps in the system's answer: name, 0, the program's path, 0, and again. With no path the name stands for the file, with no name the key for the name.
+priv fn parsed(bytes: [u8]) -> Vec<rules.App> {
+    let out: Vec<rules.App> = []
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..bytes.len {
+        if bytes[i] != 0 { continue }
+        parts.push(std.text.from_utf8_lossy(bytes[from..i]))
+        from = i + 1
+    }
+    for i in 0..parts.len() / 2 {
+        let (name, file) = (parts[i * 2].clone(), parts[i * 2 + 1].clone())
+        if name.len == 0 && file.len == 0 { continue }
+        if file.len == 0 { file = name.clone() }
+        if name.len == 0 { name = rules.classify.normalize_app(file) }
+        out.push(app_of(name, file))
+    }
+    out
+}
+
+/// The system's bytes, whatever their length up to a megabyte.
+priv fn whole(running: bool) -> Vec<u8> needs { desk.Sys } {
+    let size: u64 = 65536
+    while true {
+        let room: Vec<u8> = Vec.filled(size, 0)
+        let n = if running { desk.Sys.raw_running(mut room) } else { desk.Sys.raw_installed(mut room) }
+        if n <= size { return room[..n].to_vec() }
+        if size >= 1048576 { return [] }
+        size = 1048576
+    }
+    []
+}
+
+/// The apps that have a window. For the app's main thread.
+pub fn running() -> Vec<rules.App> needs { desk.Sys } { parsed(whole(true)) }
+
+priv fn installed(until: u64) -> Vec<rules.App> needs { desk.Sys, std.sys.Env, std.sys.Fs } {
+    match std.os.target() {
+        .Linux => entries(until)
+        .Windows => shortcuts(until)
+        _ => parsed(whole(false))
+    }
+}
+
+/// One list of both: running first, each half by name, one entry a key. An installed app's name is the one the user sees in the Start menu or in Finder, so a
+/// running one takes it.
+pub fn merge(running: Vec<rules.App>, installed: Vec<rules.App>) -> Vec<rules.App> {
+    let names: Map<str, str> = Map.new()
+    for a in installed { if usable(a) && !names.contains(a.key) { names.insert(a.key.clone(), a.name.clone()) } }
+    let seen: Set<str> = Set.new()
+    let out: Vec<rules.App> = []
+    add(running, names, mut seen, mut out)
+    add(installed, names, mut seen, mut out)
+    out
+}
+
+/// One half of the list, by name.
+priv fn add(half: Vec<rules.App>, names: Map<str, str>, mut seen: Set<str>, mut out: Vec<rules.App>) {
+    let part: Vec<(str, rules.App)> = []
+    for a in half {
+        let app = rules.App { name: names.lookup_str(a.key) ?? a.name.clone(), key: a.key.clone() }
+        if usable(app) && seen.insert(a.key.clone()) { part.push((rules.classify.lower(app.name), app)) }
+    }
+    part.sort_by { a, b => if a.0 == b.0 { a.1.key.cmp(b.1.key) } else { a.0.cmp(b.0) } }
+    for p in part { if out.len() < APPS { out.push(p.1.clone()) } }
+}
+
+/// Whether an app belongs on the list: not Tilth, not a program that only serves another, and with a key that a rule can hold as one word.
+priv fn usable(a: rules.App) -> bool {
+    fits(a.name) && fits(a.key) && !a.key.contains("|") && a.key != "tilth" && !serves(a.name) && !serves(a.key)
+}
+
+priv fn fits(text: str) -> bool {
+    let n: u64 = 0
+    for c: u32 in text.chars() {
+        if c < 0x20 || (c >= 0x7f && c <= 0x9f) { return false }
+        n += 1
+    }
+    n <= LONGEST && rules.classify.trim(text).len > 0
+}
+
+/// Whether a name is a helper's, an updater's, an uninstaller's or a crash reporter's.
+priv fn serves(name: str) -> bool {
+    let word = ""
+    for c: std.text.Char in "${rules.classify.lower(name)} ".chars() {
+        if std.text.is_alphanumeric(c) {
+            word.push_scalar(c)
+            continue
+        }
+        if word.starts_with("uninstall") || word.ends_with("helper") || word.ends_with("updater") || word.starts_with("crashpad")
+            || word.starts_with("crashreport") { return true }
+        word = ""
+    }
+    false
+}
+
+/// The files and bundles with the extension `ext` in `folders` and, `deep` levels down, in the folders there. Links to folders are not followed, and `ENTRIES`
+/// and the time `until` bound the whole walk.
+pub fn find(folders: Vec<str>, ext: str, deep: u64, until: u64) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let left = ENTRIES
+    for f in folders { walk(f, ext, deep, until, mut left, mut out) }
+    out
+}
+
+priv fn walk(dir: str, ext: str, deep: u64, until: u64, mut left: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = (try std.sys.Fs.list(dir)).ok() ?? return
+    for e in entries {
+        if left == 0 || std.perf.now_ns() > until { return }
+        left -= 1
+        if e.name.starts_with(".") { continue }
+        let path = desk.folders.under(dir, e.name)
+        if has_extension(e.name, ext) {
+            out.push(path)
+        } else if deep > 0 && e.kind is .Dir {
+            walk(path, ext, deep - 1, until, mut left, mut out)
+        }
+    }
+}
+
+priv fn has_extension(name: str, ext: str) -> bool {
+    let at = (try name.rfind(".")).ok() ?? return false
+    at > 0 && rules.classify.lower(name[at + 1..]) == ext
+}
+
+/// A file's name without its extension.
+priv fn stem(path: str) -> str {
+    let b: [u8] = path
+    let from: u64 = 0
+    for i in 0..b.len { if b[i] == '/' || b[i] == '\\' { from = i + 1 } }
+    let name: view str = path[from..]
+    let dot = (try name.rfind(".")).ok() ?? 0
+    let to = if dot == 0 { name.len } else { dot }
+    name[..to].clone()
+}
+
+// ---- Windows: the Start menu ----
+
+/// The Start menu's shortcuts, the plain ones first.
+priv fn shortcuts(until: u64) -> Vec<rules.App> needs { desk.Sys, std.sys.Env, std.sys.Fs } {
+    let plain: Vec<rules.App> = []
+    let rest: Vec<rules.App> = []
+    for path in find(desk.folders.menus(), "lnk", 3, until) {
+        if std.perf.now_ns() > until { break }
+        // The system's own tools, which nobody studies in or is kept from.
+        if in_tools(path) { continue }
+        let bytes = (try std.sys.Fs.read(path)).ok() ?? continue
+        let target = desk.shortcut.read(bytes) ?? continue
+        let app = app_of(stem(path), target.program)
+        if target.arguments { rest.push(app) } else { plain.push(app) }
+    }
+    for a in rest { plain.push(a.clone()) }
+    plain
+}
+
+priv fn in_tools(path: str) -> bool {
+    for part in path.split("\\") { if part.ends_with("Administrative Tools") { return true } }
+    false
+}
+
+// ---- Linux: .desktop entries ----
+
+/// An application's name and the command its Exec starts, from a .desktop file. None for one that is hidden, runs in a terminal, or is no application.
+pub fn desktop_entry(text: str) -> Option<(str, str)> {
+    let fields: Map<str, str> = Map.new()
+    let inside = false
+    for raw in text.split("\n") {
+        let line = rules.classify.trim(raw)
+        if line.starts_with("[") {
+            inside = line == "[Desktop Entry]"
+            continue
+        }
+        if !inside { continue }
+        let at = (try line.find("=")).ok() ?? continue
+        let key = rules.classify.trim(line[..at])
+        if !fields.contains(key) { fields.insert(key, rules.classify.trim(line[at + 1..])) }
+    }
+    if field(fields, "Type") != "Application" { return .None }
+    for off in ["NoDisplay", "Hidden", "Terminal"] { if field(fields, off) == "true" { return .None } }
+    let exec = field(fields, "Exec")
+    let command = ""
+    if exec.starts_with("\"") {
+        let rest: view str = exec[1..]
+        command = rest[..(try rest.find("\"")).ok() ?? rest.len()].clone()
+    } else {
+        for c: std.text.Char in exec.chars() {
+            if std.text.is_whitespace(c) { break }
+            command.push_scalar(c)
+        }
+    }
+    if command.len == 0 { .None } else { .Some((field(fields, "Name"), command)) }
+}
+
+priv fn field(fields: Map<str, str>, key: str) -> str { fields.lookup_str(key) ?? "" }
+
+priv fn entries(until: u64) -> Vec<rules.App> needs { desk.Sys, std.sys.Env, std.sys.Fs } {
+    let out: Vec<rules.App> = []
+    for path in find(desk.folders.menus(), "desktop", 1, until) {
+        if std.perf.now_ns() > until { break }
+        let text = (try std.sys.Fs.read_text(path)).ok() ?? continue
+        let (name, command) = desktop_entry(text) ?? continue
+        if program(command) is .Some(file) { out.push(app_of(name, file)) }
+    }
+    out
+}
+
+/// Programs that a .desktop entry starts another app through.
+priv fn is_launcher(key: str) -> bool {
+    for l in ["bash", "dbus-launch", "env", "flatpak", "java", "sh", "snap", "xdg-open"] { if l == key { return true } }
+    false
+}
+
+/// The file /proc would name for a command, if it is a program: links followed, and no script, whose process is its interpreter's.
+priv fn program(command: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let file: Option<str> = .None
+    if command.contains("/") {
+        file = .Some(command.clone())
+    } else {
+        for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+            let path = desk.folders.under(dir, command)
+            let there = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok()
+            if there is .Some(s) && s.kind is .File {
+                file = .Some(path)
+                break
+            }
+        }
+    }
+    let whole = (try std.sys.Fs.resolve(file?)).ok()?
+    if !is_program(whole) || is_launcher(rules.classify.normalize_app(whole)) { return .None }
+    .Some(whole)
+}
+
+/// Whether a file is a program for this system, by how it starts.
+priv fn is_program(path: str) -> bool needs { std.sys.Fs } {
+    let fd = (try std.sys.Fs.open(path, .ReadNonBlock)).ok()
+    match move fd {
+        .Some(f) => {
+            let start = (try std.sys.Fs.read_exact_at(f, 0, 4)).ok() ?? []
+            std.sys.Fs.close_quiet(move f)
+            start.len() == 4 && start[0] == 0x7f && start[1] == 'E' && start[2] == 'L' && start[3] == 'F'
+        }
+        .None => false
+    }
+}

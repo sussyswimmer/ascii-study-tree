@@ -1,0 +1,180 @@
+namespace scene.rain
+
+@derive(std.Json)
+priv struct VWeight { ms: Vec<f64>, at: Vec<f64> }
+@derive(std.Json)
+priv struct VEnds { rows: Vec<i32>, ms: Vec<f64> }
+@derive(std.Json)
+priv struct VCase { seed: u32, cols: i32, rows: i32, ms: f64, drops: Vec<i32> }
+@derive(std.Json)
+priv struct Vectors { weight: VWeight, ends: VEnds, cases: Vec<VCase> }
+
+const FRAME: f64 = 1000.0 / 30.0
+
+/// Where and when a drop was first seen on its current fall.
+@derive(Copy)
+priv struct From { row: i32, ms: f64 }
+
+priv fn flat(drops: Vec<scene.Drop>) -> Vec<i32> {
+    let out: Vec<i32> = Vec.new()
+    for d in drops {
+        out.push(d.id.to_i32())
+        out.push(d.col)
+        out.push(d.row)
+    }
+    out
+}
+priv fn same(a: Vec<i32>, b: Vec<i32>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+test "the shower and its drops match the original" {
+    provide { std.sys.Host } {
+        let v = std.json.decode<Vectors>(std.sys.Fs.read_text("pkg/scene/vectors/rain.json")?)?
+        for i in 0..v.weight.ms.len() { assert (shower_at(v.weight.ms[i]) - v.weight.at[i]).abs() < 0.000000001 }
+        for i in 0..v.ends.rows.len() { assert (shower_end(v.ends.rows[i]) - v.ends.ms[i]).abs() < 0.000000001 }
+        let seen: u64 = 0
+        for c in 0..v.cases.len() {
+            let got = flat(rain_at(v.cases[c].seed, v.cases[c].cols, v.cases[c].rows, v.cases[c].ms))
+            assert "case $c $got" == "case $c ${v.cases[c].drops}"
+            seen = seen + got.len() / 3
+        }
+        assert v.cases.len() > 60 && seen > 500
+    }
+}
+
+test "none before or after, eased in and out, full between" {
+    assert shower_at(-1.0) == 0.0
+    assert shower_at(0.0) == 0.0
+    assert shower_at(SHOWER_MS) == 0.0
+    assert shower_at(std.f64.NAN) == 0.0
+    assert shower_at(FADE_IN) == 1.0
+    assert shower_at(SHOWER_MS - FADE_OUT) == 1.0
+    let last = 0.0
+    let ms = 0.0
+    while ms <= FADE_IN {
+        let w = shower_at(ms)
+        assert w >= last && w <= 1.0
+        last = w
+        ms = ms + 10.0
+    }
+    ms = SHOWER_MS - FADE_OUT
+    while ms < SHOWER_MS {
+        let w = shower_at(ms)
+        assert w <= last && w >= 0.0
+        last = w
+        ms = ms + 10.0
+    }
+}
+
+test "drops come in at the top, fall straight down, stay light and end on time" {
+    let grid_cols: Vec<i32> = [183, 200, 80, 400, 1]
+    let grid_rows: Vec<i32> = [60, 66, 24, 140, 1]
+    let worst: f64 = 0.0
+    // A frame's rows at the fastest fall.
+    let step = ((FAST * FRAME) / 1000.0).ceil().to_i32()
+    for g in 0..5 {
+        let cols = grid_cols[g]
+        let rows = grid_rows[g]
+        let seed = (cols * 31 + rows).to_u32()
+        let before: Map<u32, scene.Drop> = Map.new()
+        let falls: Map<u32, From> = Map.new()
+        let full_sum: u64 = 0
+        let full_frames: u64 = 0
+        let last_seen: f64 = 0.0
+        let ms = 0.0
+        while ms < shower_end(rows) + 500.0 {
+            let drops = rain_at(seed, cols, rows, ms)
+            assert same(flat(rain_at(seed, cols, rows, ms)), flat(drops))
+            let now: Map<u32, scene.Drop> = Map.new()
+            for d in drops {
+                assert d.col >= 0 && d.col < cols && d.row >= 0 && d.row < rows
+                assert !now.contains(d.id)
+                now.insert(d.id, d)
+                let falling = false
+                if before.get_view(d.id) is .Some(was) {
+                    if d.row >= was.row {
+                        falling = true
+                        // Still on the same fall: straight down, no faster than the fastest drop.
+                        assert d.col == was.col
+                        assert d.row - was.row <= step
+                        // Over its whole fall a drop keeps between SLOW and FAST rows a second, give or take the cell
+                        // it was rounded into at each end.
+                        assert falls.contains(d.id)
+                        if falls.get_view(d.id) is .Some(from) {
+                            let sec = (ms - from.ms) / 1000.0
+                            let fell = (d.row - from.row).to_f64()
+                            assert fell <= FAST * sec + 1.0 && fell >= SLOW * sec - 1.0
+                        }
+                    }
+                }
+                if !falling {
+                    falls.insert(d.id, From { row: d.row, ms })
+                    // A new fall comes in at the top.
+                    assert d.row <= step
+                }
+            }
+            if drops.len() > 0 { last_seen = ms }
+            if ms > SHOWER_MS {
+                for d in drops { assert before.contains(d.id) }
+            }
+            if cols * rows >= 1000 { worst = worst.max(drops.len().to_f64() / (cols * rows).to_f64()) }
+            // Full weight on screen: every drop in view began its fall after the shower was built up.
+            if ms > FADE_IN + ((rows.to_f64() + 2.0) / SLOW) * 1000.0 && ms < SHOWER_MS - FADE_OUT {
+                full_sum = full_sum + drops.len()
+                full_frames = full_frames + 1
+            }
+            before = now
+            ms = ms + FRAME
+        }
+        assert rain_at(seed, cols, rows, shower_end(rows)).len() == 0
+        assert last_seen > SHOWER_MS - FADE_OUT
+        if cols * rows >= 1000 {
+            assert full_frames >= 30
+            let mean = full_sum.to_f64() / full_frames.to_f64() / (cols * rows).to_f64()
+            assert mean > DENSITY * 0.8 && mean < DENSITY * 1.2
+        }
+    }
+    assert worst < DENSITY * 2.5
+}
+
+test "every column gets its share over many showers" {
+    let falls: Vec<u64> = Vec.new()
+    for _ in 0..183 { falls.push(0u64) }
+    for seed in 0u32..40 {
+        let ms = 0.0
+        while ms < shower_end(60) {
+            for d in rain_at(seed, 183, 60, ms) {
+                let col = d.col.to_u64()
+                falls[col] = falls[col] + 1
+            }
+            ms = ms + 250.0
+        }
+    }
+    let sum: u64 = 0
+    let least = falls[0]
+    let most = falls[0]
+    for n in falls {
+        sum = sum + n
+        if n < least { least = n }
+        if n > most { most = n }
+    }
+    let mean = sum.to_f64() / 183.0
+    assert least.to_f64() > mean * 0.6 && most.to_f64() < mean * 1.5
+    assert rain_at(1, 0, 60, 5000.0).len() == 0
+    assert rain_at(1, 100, 60, std.f64.NAN).len() == 0
+    assert !same(flat(rain_at(1, 183, 60, 6000.0)), flat(rain_at(2, 183, 60, 6000.0)))
+}
+
+test "a frame's drops cost next to nothing" {
+    let begin = std.perf.now_ns()
+    let seen: u64 = 0
+    for i in 0u32..200 { seen = seen + rain_at(i, 400, 140, 6000.0).len() }
+    let each = (std.perf.now_ns() - begin).to_f64() / 200.0 / 1000000.0
+    assert seen > 0
+    assert each < 1.0 * base.yardstick.slowness_now()
+}

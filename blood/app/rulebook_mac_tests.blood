@@ -1,0 +1,356 @@
+/// The Rules card on a Mac, the blocklist's status line, a card still being read, small windows, and the parts that are pure.
+namespace app.rulebook
+
+test "rules card: on a Mac the window titles row asks for the permission" {
+    let (r, d) = desk("mac")
+    let list = titles_list(r.s)
+    assert d.has(titles_row())
+    assert d.said(titles_row().child("text").child("label")).contains(app.rulebook_titles.LABEL)
+    assert d.said(titles_note()).contains(rules.mac.titles_note(.Off, list))
+    assert d.said(titles_ask()) == "${rules.mac.TITLES_OPEN}, button"
+    assert !d.has(titles_restart())
+    assert !d.has(titles_hint())
+    // The button stands eight points under the words: the room between two rows, and its own.
+    let .Some(words) = d.w.rect_of(titles_row().child("text")) else { assert false; return }
+    let .Some(ask) = d.w.rect_of(titles_ask()) else { assert false; return }
+    assert ask.y == words.y + words.h + 8.0
+    // The blocklist says why sites are not blocked, and shows the way here.
+    d.see(mut r, status_fix())
+    assert d.said(status_says()).contains("Only apps are blocked. Sites need window titles, which macOS has not allowed yet.")
+    assert d.said(status_fix()) == "${rules.blocking.STATUS_FIX}, button"
+    d.focus(mut r, status_fix())
+    d.key(mut r, .Enter)
+    // The row comes into sight, lit, and then its button has the keyboard.
+    assert r.s.rulebook.titles.pointed
+    assert d.sees(titles_ask())
+    d.send(mut r, .Rules(.TitlesKeys(0)))
+    assert d.w.focused() == titles_ask()
+    // Asked for: the row says what to do in System Settings, and offers a restart.
+    d.key(mut r, .Enter)
+    assert r.s.rulebook.titles.asked
+    assert d.said(titles_hint()).contains(rules.mac.titles_row_asked(.Off, list))
+    assert d.said(titles_restart()) == "${rules.mac.TITLES_RESTART}, button"
+    assert d.w.focused() == titles_ask()
+    d.key(mut r, .Tab)
+    assert d.w.focused() == titles_restart()
+    assert r.s.rulebook.titles.pointed
+    // It stops being lit once the keyboard has left it.
+    d.key(mut r, .Tab)
+    assert !r.s.rulebook.titles.pointed
+    // The permission comes while the card is open: the row says On, its buttons go, and the keyboard is not lost with them.
+    d.focus(mut r, titles_ask())
+    r.grant = true
+    d.key(mut r, .Enter)
+    assert d.said(titles_row().child("head").child("text").child("note")).contains(rules.mac.titles_note(.On, list))
+    assert d.said(titles_row().child("head").child("value")).contains(app.rulebook_titles.ON)
+    assert !d.has(titles_ask())
+    assert !d.has(titles_restart())
+    assert d.said(titles_hint()).contains(rules.mac.TITLES_GIVEN)
+    assert d.w.focused() == track_switch()
+    d.see(mut r, status_says())
+    assert d.said(status_says()).contains("Blocking works in sessions you start.")
+    assert !d.has(status_fix())
+}
+
+test "rules card: a permission that was lost, a refusal, and a computer that needs none" {
+    let (r, d) = desk("mac")
+    let list = titles_list(r.s)
+    r.world.garden.tracker.titles = .Lost
+    r.tell(.Read)
+    d.turn(mut r)
+    assert d.said(titles_note()).contains(rules.mac.titles_note(.Lost, list))
+    assert d.said(titles_ask()) == "${rules.mac.TITLES_OPEN}, button"
+    // System Settings would not open.
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut r.s, .Rules(.Titles(.Ask)), mut cmds)
+    assert r.s.take_asks().len() == 1
+    d.turn(mut r)
+    assert d.said(titles_ask()) == "${rules.mac.TITLES_OPEN}, button, dimmed"
+    // Busy: a second press asks nothing.
+    app.on(mut r.s, .Rules(.Titles(.Ask)), mut cmds)
+    assert r.s.take_asks().len() == 0
+    app.on(mut r.s, .Answered { who: .Rules, tag: "titles-ask", answer: .Bad("System Settings did not open.") }, mut cmds)
+    d.turn(mut r)
+    assert !r.s.rulebook.titles.asked
+    assert d.said(problem(titles_row().child("error"))).contains("System Settings did not open.")
+    assert !d.has(titles_restart())
+    assert d.said(titles_ask()) == "${rules.mac.TITLES_OPEN}, button"
+    // A restart that could not be made says so too.
+    d.press(mut r, titles_ask())
+    assert r.s.rulebook.titles.asked
+    assert !d.has(titles_row().child("error"))
+    app.on(mut r.s, .Rules(.Titles(.Restart)), mut cmds)
+    let asked = r.s.take_asks()
+    assert asked.len() == 1 && (asked[0].ask is .Restart)
+    app.on(mut r.s, .Answered { who: .Rules, tag: "titles-restart", answer: .Bad("Tilth could not start again.") }, mut cmds)
+    d.turn(mut r)
+    assert d.said(problem(titles_row().child("error"))).contains("Tilth could not start again.")
+    // Windows and Linux read titles without asking: no row, and nothing to point at.
+    let (r2, d2) = desk("")
+    assert !d2.has(titles_row())
+    d2.send(mut r2, .Rules(.ToTitles))
+    assert !r2.s.rulebook.titles.pointed
+    d2.see(mut r2, status_says())
+    assert d2.said(status_says()).contains("Blocking works in sessions you start.")
+    assert !d2.has(status_fix())
+}
+
+test "rules card: the blocklist says whether blocking works as things stand" {
+    let (r, d) = desk("")
+    d.see(mut r, status_says())
+    assert d.said(status_says()).contains(rules.blocking.BLOCKING_WORKS)
+    // Lock-in off: nothing comes up, and the rules still pause focus.
+    d.see(mut r, lockin_switch())
+    d.press(mut r, lockin_switch())
+    d.see(mut r, status_says())
+    assert d.said(status_says()).contains(rules.blocking.BLOCKING_LOCKIN_OFF)
+    // Its mark is drawn, so it is a whole ring and not the font's broken one.
+    let .Some(mark) = d.w.rect_of(status_says().child("first").child("mark")) else { assert false; return }
+    assert mark.w == mark.h && mark.w > 0.0
+    d.see(mut r, lockin_switch())
+    d.press(mut r, lockin_switch())
+    // Tracking off.
+    d.see(mut r, track_switch())
+    d.press(mut r, track_switch())
+    d.see(mut r, status_says())
+    assert d.said(status_says()).contains(rules.blocking.BLOCKING_TRACKER_OFF)
+    d.see(mut r, track_switch())
+    d.press(mut r, track_switch())
+    // Every rule off.
+    for id in block_ids(r) {
+        d.see(mut r, ctl_at(.Block, id, .On))
+        d.press(mut r, ctl_at(.Block, id, .On))
+    }
+    d.see(mut r, status_says())
+    assert d.said(status_says()).contains(rules.blocking.BLOCKING_ALL_OFF)
+    // No rule at all.
+    for id in block_ids(r) {
+        d.see(mut r, ctl_at(.Block, id, .Del))
+        d.press(mut r, ctl_at(.Block, id, .Del))
+    }
+    assert block_ids(r).len() == 0
+    d.see(mut r, status_says())
+    assert d.said(status_says()).contains(rules.blocking.BLOCKING_EMPTY)
+    assert d.said(list_at(.Block).child("empty")).contains("No blocklist rules.")
+    assert d.w.focused() == add_at(.Block)
+    assert allow_ids(r).len() == 6
+}
+
+test "rules card: until the rules are read the lists wait, and a refusal is said" {
+    let (r, d) = desk("")
+    let cmds = ui.Cmds.new<app.Msg>()
+    // Opened again: the rules are asked for, and the lists are not drawn until they come.
+    app.on(mut r.s, .Close, mut cmds)
+    app.on(mut r.s, .Open(.Rules), mut cmds)
+    assert r.s.panel is .Rules
+    let asked = r.s.take_asks()
+    let wanted = false
+    for a in asked { if a.tag == "rules" && (a.ask is .Rules) { wanted = true } }
+    assert wanted
+    assert r.s.rulebook.rules is .None
+    d.turn(mut r)
+    assert !d.has(list_at(.Allow).child("rows"))
+    assert !d.has(list_at(.Block).child("rows"))
+    assert d.has(try_text())
+    assert d.has(track_switch())
+    app.on(mut r.s, .Answered { who: .Rules, tag: "rules", answer: .Bad("The garden is not open.") }, mut cmds)
+    d.turn(mut r)
+    assert d.said(problem(inner().child("problem"))).contains("The garden is not open.")
+    assert !d.has(list_at(.Allow).child("rows"))
+    // They come at the next read.
+    r.tell(.Read)
+    d.turn(mut r)
+    assert d.has(list_at(.Allow).child("rows"))
+    assert !d.has(inner().child("problem"))
+    assert allow_ids(r).len() == 6
+}
+
+/// The card's stops as they stand: those that have a place in it.
+fn stops_now(d: Desk, r: Rig) -> Vec<ui.Id> {
+    let out: Vec<ui.Id> = []
+    for id in stops(r.s) { if d.w.rect_of(id) is .Some(_) { out.push(id) } }
+    out
+}
+
+/// The keyboard is on a control that stands whole in the window and in the card.
+fn in_window(d: Desk, r: Rig) -> bool {
+    let .Some(at) = d.w.rect_of(d.w.focused()) else { return false }
+    at.x >= 0.0 && at.x + at.w <= r.s.room.w + 0.5 && at.y >= 0.0 && at.y + at.h <= r.s.room.h + 0.5
+}
+
+test "rules card: in a small window every control is reached with Tab, and none traps it" {
+    for size in [(1100.0f32, 720.0f32), (760.0f32, 520.0f32), (400.0f32, 300.0f32), (1800.0f32, 1100.0f32)] {
+        let (w, h) = size
+        let (r, d) = desk_sized("mac", w, h)
+        // The card stands inside the window.
+        let .Some(c) = d.w.rect_of(card()) else { assert false; return }
+        assert c.x >= 0.0 && c.x + c.w <= w + 0.5 && c.y >= 0.0 && c.y + c.h <= h + 0.5
+        let want = stops_now(d, r)
+        // Close, Tracking, the titles button, idle's three, lock-in, the three of Try a title, the blocklist's way to the titles row, and
+        // each rule's three with an Add for each list.
+        assert want.len() == 10 + 1 + 13 * 3 + 2
+        // Forward from Close to the last, each stop in its turn and in sight when the keyboard is on it.
+        d.focus(mut r, want[0])
+        for i in 1..want.len() {
+            d.key(mut r, .Tab)
+            assert d.w.focused() == want[i]
+            assert in_window(d, r) && d.sees(want[i])
+        }
+        // And back the same way.
+        for k in 1..want.len() {
+            let i = want.len() - 1 - k
+            d.shift_tab(mut r)
+            assert d.w.focused() == want[i]
+            assert in_window(d, r)
+        }
+        // From Close, Tab is the body's first stop even when the body is scrolled to its foot.
+        d.see(mut r, add_at(.Block))
+        d.focus(mut r, want[0])
+        d.key(mut r, .Tab)
+        assert d.w.focused() == track_switch()
+        // A form and its picker open in it without leaving the window.
+        d.see(mut r, add_at(.Block))
+        d.press(mut r, add_at(.Block))
+        d.key(mut r, .Tab)
+        d.key(mut r, .Down)
+        d.key(mut r, .Tab)
+        d.key(mut r, .Down)
+        if d.w.rect_of(form_pop(.Block).child("frame")) is .Some(p) {
+            assert p.x >= 0.0 && p.x + p.w <= w + 0.5 && p.y >= 0.0 && p.y + p.h <= h + 0.5
+        } else {
+            assert false
+        }
+        // The form's own stops are in the round too.
+        let with_form = stops_now(d, r)
+        assert with_form.len() == want.len() - 1 + 6
+        d.key(mut r, .Escape)
+        assert r.s.rulebook.block.adding
+        d.key(mut r, .Escape)
+        assert !r.s.rulebook.block.adding
+        assert r.s.panel is .Rules
+        d.key(mut r, .Escape)
+        assert !(r.s.panel is .Rules)
+    }
+}
+
+test "rules card: long names and other scripts keep their row" {
+    let (r, d) = desk_sized("", 760.0, 520.0)
+    d.see(mut r, add_at(.Allow))
+    d.press(mut r, add_at(.Allow))
+    d.type(mut r, "Thư viện số Đại học Quốc gia Hà Nội")
+    d.key(mut r, .Tab)
+    d.key(mut r, .Tab)
+    d.type(mut r, "thư viện|đại học|a very long phrase that a title may hold somewhere in it|中文|HSK")
+    d.key(mut r, .Enter)
+    assert allow_ids(r).len() == 7
+    let id = allow_ids(r)[6].clone()
+    assert the_rule(r, id).label == "Thư viện số Đại học Quốc gia Hà Nội"
+    d.see(mut r, ctl_at(.Allow, id, .On))
+    assert d.said(ctl_at(.Allow, id, .Edit)) == "Edit Thư viện số Đại học Quốc gia Hà Nội, button"
+    // The row's controls stay in the card, whatever the name's length.
+    let .Some(b) = d.w.rect_of(body()) else { assert false; return }
+    for c in [Ctl.On, Ctl.Edit, Ctl.Del] {
+        let .Some(at) = d.w.rect_of(ctl_at(.Allow, id, c)) else { assert false; return }
+        assert at.x >= b.x && at.x + at.w <= b.x + b.w + 0.5
+    }
+    // The chips wrap inside the card too.
+    let .Some(row) = d.w.rect_of(row_at(.Allow, id)) else { assert false; return }
+    assert row.x >= b.x && row.x + row.w <= b.x + b.w + 0.5
+    let .Some(short) = d.w.rect_of(row_at(.Allow, "rule-1")) else { d.see(mut r, ctl_at(.Allow, "rule-6", .On)); return }
+    assert row.h > short.h
+}
+
+test "rules card: the pure parts" {
+    // Chips start a new line when the next would pass the room.
+    assert app.rulebook_parts.chip_lines([40.0, 40.0, 40.0], 100.0, 5.0) == [false, false, true]
+    assert app.rulebook_parts.chip_lines([200.0, 10.0], 100.0, 5.0) == [false, true]
+    assert app.rulebook_parts.chip_lines([], 100.0, 5.0).len() == 0
+    assert app.rulebook_parts.clip("abcdef", 3) == "abc"
+    assert app.rulebook_parts.clip("中文字", 2) == "中文"
+    assert app.rulebook_parts.clip("ab", 5) == "ab"
+    // The card's words never ask for more than the window has.
+    assert app.rulebook_parts.body_w(300.0, true) >= 88.0
+    assert app.rulebook_parts.body_w(1100.0, true) > app.rulebook_parts.body_w(1100.0, false)
+    // The list goes under its field, or over it where there is too little room under and more over.
+    let (up, h, y) = app.rulebook_apps.place(ui.Rect { x: 0.0, y: 100.0, w: 200.0, h: 36.0 }, 720.0)
+    assert !up && h == app.rulebook_apps.TALL && y == 140.0
+    let (up2, h2, y2) = app.rulebook_apps.place(ui.Rect { x: 0.0, y: 600.0, w: 200.0, h: 36.0 }, 720.0)
+    assert up2 && h2 == app.rulebook_apps.TALL && y2 == 596.0
+    let (up3, h3, _) = app.rulebook_apps.place(ui.Rect { x: 0.0, y: 60.0, w: 200.0, h: 36.0 }, 200.0)
+    assert !up3 && h3 == 92.0
+    let (up4, h4, _) = app.rulebook_apps.place(ui.Rect { x: 0.0, y: 20.0, w: 200.0, h: 36.0 }, 100.0)
+    assert !up4 && h4 == 80.0
+    // The row the keys are on stays in the list's sight.
+    assert app.rulebook_apps.list_scroll(-1, 50.0, 200.0) == 0.0
+    assert app.rulebook_apps.list_scroll(0, 50.0, 200.0) == 0.0
+    assert app.rulebook_apps.list_scroll(2, 0.0, 200.0) == 0.0
+    assert app.rulebook_apps.list_scroll(9, 0.0, 200.0) == 6.0 + 34.0 * 10.0 - 200.0 + 6.0
+    assert app.rulebook_apps.list_scroll(3, 40.0, 200.0) == 40.0
+    // A part of the card is scrolled to by the least that shows it.
+    let body = ui.Rect { x: 0.0, y: 100.0, w: 300.0, h: 400.0 }
+    assert nearest(ui.Rect { x: 0.0, y: 200.0, w: 300.0, h: 50.0 }, body, 30.0) == 30.0
+    assert nearest(ui.Rect { x: 0.0, y: 480.0, w: 300.0, h: 50.0 }, body, 30.0) == 60.0
+    assert nearest(ui.Rect { x: 0.0, y: 60.0, w: 300.0, h: 50.0 }, body, 30.0) == 0.0
+    assert nearest(ui.Rect { x: 0.0, y: 80.0, w: 300.0, h: 50.0 }, body, 90.0) == 70.0
+    // The titles row comes into the middle of the card.
+    assert app.rulebook_titles.centre(ui.Rect { x: 0.0, y: 700.0, w: 300.0, h: 100.0 }, body, 0.0) == 450.0
+    assert app.rulebook_titles.centre(ui.Rect { x: 0.0, y: 120.0, w: 300.0, h: 60.0 }, body, 0.0) == 0.0
+    // The words of each list.
+    assert lede(.Allow, false).ends_with("Drag, or press Alt with Up or Down, to change the order.")
+    assert lede(.Block, true).ends_with("Drag, or press Option with Up or Down, to change the order.")
+    assert lede(.Allow, false) != lede(.Block, false)
+    assert try_as_app_text("Google Chrome") == "Try the app Google Chrome"
+    let a = rules.Rule { id: "x", kind: .Allow, match_on: .Title, pattern: "a|b", label: "L", subject_id: .None, enabled: true, flag: .Some(.Manual), sort: 0 }
+    assert what_text(a) == "Title matches a or b. Only in sessions you start"
+    let b = rules.Rule { id: "y", kind: .Block, match_on: .App, pattern: "steam", label: "Steam", subject_id: .None, enabled: true, flag: .None, sort: 1 }
+    assert what_text(b) == "App matches steam"
+    // The titles row's hint: nothing until System Settings was asked for.
+    let quiet = app.rulebook_titles.State {}
+    assert app.rulebook_titles.hint(quiet, .Off, .Some(.Accessibility), .None) == ""
+    let asked = app.rulebook_titles.State { asked: true }
+    assert app.rulebook_titles.hint(asked, .On, .Some(.Accessibility), .None) == rules.mac.TITLES_GIVEN
+    assert app.rulebook_titles.hint(asked, .Off, .Some(.Override), .Some(.Manual)).starts_with(rules.mac.titles_row_asked(.Off, .Some(.Override)))
+    assert app.rulebook_titles.hint(asked, .Off, .Some(.Override), .Some(.Manual)).ends_with(rules.mac.restart_note(.Some(.Manual)))
+    // A row that is busy asks nothing more.
+    let t = app.rulebook_titles.State {}
+    assert t.on(.Ask) is .Some(_)
+    assert t.on(.Restart) is .None
+    t.asked_done(.None)
+    assert t.asked && !t.busy
+}
+
+test "rules card: in a narrow card the idle control goes under its words" {
+    let idle = inner().child("detect").child("idle")
+    let (r, d) = desk("")
+    let .Some(words) = d.w.rect_of(idle.child("text")) else { assert false; return }
+    let .Some(ctl) = d.w.rect_of(idle.child("ctl")) else { assert false; return }
+    assert ctl.x >= words.x + words.w && ctl.y < words.y + words.h
+    let (r2, d2) = desk_sized("", 760.0, 520.0)
+    let .Some(words2) = d2.w.rect_of(idle.child("text")) else { assert false; return }
+    let .Some(ctl2) = d2.w.rect_of(idle.child("ctl")) else { assert false; return }
+    assert ctl2.y >= words2.y + words2.h
+    // It keeps its place at the right, and the keys still reach it.
+    let .Some(field) = d2.w.rect_of(idle_in()) else { assert false; return }
+    assert field.x > words2.x + words2.w / 2.0
+    d2.focus(mut r2, idle_in())
+    d2.key(mut r2, .Tab)
+    assert d2.said(d2.w.focused()).starts_with(IDLE_MORE)
+    assert r.s.panel is .Rules
+}
+
+test "rules card: the window titles row's button stands 8 under its words, whose name is on the line every setting's is" {
+    let (r, d) = desk("mac")
+    assert r.s.rulebook.titles.pointed == false
+    let .Some(text) = d.w.rect_of(titles_row().child("text")) else { assert false; return }
+    let .Some(ask) = d.w.rect_of(titles_row().child("ctl").child("ask")) else { assert false; return }
+    assert (ask.y - (text.y + text.h) - app.rulebook_titles.CTL_GAP).abs() <= 0.05 && app.rulebook_titles.CTL_GAP == 8.0
+    let .Some(label) = d.w.rect_of(titles_row().child("text").child("label")) else { assert false; return }
+    assert (label.h - 20.3).abs() <= 0.05
+}
+
+test "rules card on a Mac: Go to Window titles leaves no ring on its button when the pointer pressed it" {
+    let (r, d) = desk("mac")
+    d.go(mut r, status_fix())
+    d.send(mut r, .Rules(.TitlesKeys(0)))
+    assert d.w.focused() == titles_ask() && !d.w.focus_visible()
+}

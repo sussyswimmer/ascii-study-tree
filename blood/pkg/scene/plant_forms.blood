@@ -1,0 +1,1154 @@
+/// The 24 forms a base plant can take, a function for each, and the marks that go with its rarity.
+///
+/// A base plant is small: its whole spot is 0.8 across, which the nearest camera draws about 22 glyphs wide and the opening one about 7. So each form is
+/// a few bold masses in two or three clear colours, never fine line work: a stem thick enough to draw as a line of glyphs, leaves in a green lighter
+/// than the turf, and a head whose outline is its own (a disc, an egg, a spire, a hook of bells, a star). Rarity shows in size, in light and in specks.
+namespace scene.plant_forms
+
+/// How rare a species is.
+@derive(Copy, Eq, Show)
+pub enum Rarity { Common, Uncommon, Rare, Epic, Legendary }
+
+/// How high each rarity's plants stand, from the ground to the top: the lowest and the highest.
+pub fn height_band(r: scene.plant_forms.Rarity) -> (f64, f64) {
+    match r {
+        .Common => (0.35, 0.62)
+        .Uncommon => (0.55, 0.82)
+        .Rare => (0.6, 0.92)
+        .Epic => (0.7, 1.0)
+        .Legendary => (0.9, 1.15)
+    }
+}
+
+/// How one species is built, from the catalogue. A list of colours the species does not name is empty.
+@derive(std.Json)
+pub struct Look {
+    form: str
+    /// Height of its head over the ground, and its head's size, for a plant of middling size.
+    tall: f64
+    size: f64
+    /// Degrees its head tips over from upright.
+    nod: Option<f64> = .None
+    petals: Vec<str>
+    accent: Vec<str> = []
+    leaves: Vec<str> = []
+    stem: Vec<str> = []
+    /// Ramps for the parts of a plant of many colours.
+    tints: Vec<Vec<str>> = []
+    spots: Option<str> = .None
+    /// Baked light against a common plant's.
+    bright: f64 = 1.0
+    sparks: Vec<str> = []
+}
+
+/// Where a plant stands and how it is turned, drawn once from its seed.
+pub struct Ctx {
+    rarity: scene.plant_forms.Rarity
+    foot: base.V3
+    /// Outward from the trunk, turned a little: the way the stem curves.
+    away: base.V3
+    /// The way faces turn: toward the first camera, a little outward.
+    face: base.V3
+    /// Across the first camera's view, to one side or the other: the way a plant with a profile (a hook of bells, an arching spray) leans, so it shows.
+    side: base.V3
+    /// Grow value at which it starts to rise.
+    start: f64
+    /// Size against its look, 0.94 to 1.06.
+    s: f64
+    spin: f64
+}
+
+const TAU: f64 = std.f64.TAU
+const PI: f64 = std.f64.PI
+/// Foliage of a plant that names none: a fresh green, lighter than the turf it stands on, so stems and leaves show.
+pub const GREEN: [str; 4] = ["#17521c", "#3f9a34", "#86d04a", "#d6f58e"]
+
+// ---- parts ----
+
+/// The first list, or the second when the first is empty.
+priv fn either(a: [str], b: [str]) -> view [str] { if a.len() > 0 { a } else { b } }
+
+/// A way on the ground at an angle from +z.
+priv fn flat(a: f64) -> base.V3 { base.v3(a.sin(), 0.0, a.cos()) }
+
+/// Facing: up, tipped by `nod` degrees toward a way.
+priv fn facing(toward: base.V3, nod: f64) -> base.V3 { base.UP.mul((nod * scene.mesh.RAD).cos()).add_by(toward, (nod * scene.mesh.RAD).sin()).norm() }
+
+/// The part of a number after its point.
+priv fn part(x: f64) -> f64 { x - x.floor() }
+
+/// The ramps a plant's stem and leaves are drawn in.
+priv fn stem_of(mut b: scene.mesh.Builder, look: scene.plant_forms.Look) -> u16 { if look.stem.len() > 0 { b.ramp(look.stem) } else { leaf_of(mut b, look) } }
+
+priv fn leaf_of(mut b: scene.mesh.Builder, look: scene.plant_forms.Look) -> u16 { if look.leaves.len() > 0 { b.ramp(look.leaves) } else { b.ramp(GREEN) } }
+
+/// A stem along points, tapering to `taper` of its width, thick enough to draw.
+priv fn stem(mut b: scene.mesh.Builder, pts: [base.V3], r: f64, tones: u16, start: f64, sway: f64, taper: f64 = 0.5, sides: u32 = 4) {
+    let last = pts.len() - 1
+    let far = last.to_f64()
+    let nodes: Vec<scene.mesh.Node> = []
+    for i in 0..pts.len() {
+        let u = i.to_f64() / far
+        nodes.push(.{
+            p: pts[i],
+            t: pts[if i < last { i + 1 } else { last }].sub(pts[if i > 0 { i - 1 } else { 0 }]).norm(),
+            r: r * (1.0 - (1.0 - taper) * i.to_f64() / far),
+            birth: start + 0.12 * i.to_f64() / far,
+            sway: sway * u * u,
+        })
+    }
+    b.tube(nodes, tones, .{ span: 0.06, sides, origin: .Some(pts[0]) })
+}
+
+/// A stem along a curve, through the places it has at each of `us`.
+priv fn along(mut b: scene.mesh.Builder, us: [f64], at: (f64) -> base.V3, r: f64, tones: u16, start: f64, sway: f64, taper: f64 = 0.5, sides: u32 = 4) {
+    let pts: Vec<base.V3> = []
+    for u in us { pts.push(at(u)) }
+    stem(mut b, pts, r, tones, start, sway, taper, sides)
+}
+
+/// A place on a stem that rises `tall` from a foot and bows `out` along a way.
+priv fn risen(foot: base.V3, tall: f64, dir: base.V3, out: f64, u: f64) -> base.V3 { foot.add_by(base.UP, tall * u).add_by(dir, out * u * u) }
+
+/// A stem that rises `tall` from a foot and bows `out` along a way. Returns where it ends.
+priv fn riser(mut b: scene.mesh.Builder, foot: base.V3, tall: f64, dir: base.V3, out: f64, r: f64, tones: u16, start: f64, sway: f64) -> base.V3 {
+    along(mut b, [0.0, 0.34, 0.67, 1.0], { u => risen(foot, tall, dir, out, u) }, r, tones, start, sway)
+    risen(foot, tall, dir, out, 1.0)
+}
+
+/// How a turned surface is laid out and drawn.
+@derive(Copy)
+priv struct Turned {
+    nu: u32
+    nv: u32
+    tones: u16
+    birth: f64
+    sway: f64
+    kind: u8 = scene.SHEET
+}
+
+/// A surface turned about the axis h through c, which grows out from c: `prof` gives the radius and the distance along h, for u from 0 to 1.
+/// `rim` scallops it round. Drawn as a sheet (lit toward the eye) unless a kind is given.
+priv fn lathe(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, o: scene.plant_forms.Turned, prof: (f64) -> (f64, f64), rim: (f64, f64) -> f64, look: (f64, f64, mut base.Rng) -> scene.mesh.Tone) {
+    lathe_from(mut b, c, c, h, o, prof, rim, look)
+}
+
+/// A turned surface that grows out from `origin` and not from its own middle.
+priv fn lathe_from(mut b: scene.mesh.Builder, origin: base.V3, c: base.V3, h: base.V3, o: scene.plant_forms.Turned, prof: (f64) -> (f64, f64), rim: (f64, f64) -> f64, look: (f64, f64, mut base.Rng) -> scene.mesh.Tone) {
+    let rho = h.perp()
+    let tau = h.cross(rho)
+    b.sheet({ u, v =>
+        let a = v * PI
+        let (r0, z) = prof(base.clamp01(u))
+        let r = r0 * rim(a, u)
+        c.add_by(h, z).add_by(rho, r * a.cos()).add_by(tau, r * a.sin())
+    }, o.nu, o.nv, o.tones, .{ origin, birth: o.birth, span: 0.15, sway: o.sway, kind: o.kind, closed: true }, look)
+}
+
+/// How a ball is coloured and built.
+@derive(Copy)
+priv struct Ball {
+    tones: u16
+    /// Its tone underneath, and on top.
+    lo: f64
+    hi: f64
+    birth: f64
+    sway: f64
+    nu: u32 = 4
+    nv: u32 = 6
+    kind: u8 = scene.SHEET
+}
+
+/// A ball, flattened or stretched along h: a bud, a pompom, a pod, a lobe of a crown.
+priv fn ball(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, r: f64, long: f64, o: scene.plant_forms.Ball) {
+    lathe(mut b, c, h, .{ nu: o.nu, nv: o.nv, tones: o.tones, birth: o.birth, sway: o.sway, kind: o.kind },
+        { u => (r * (u * PI).sin(), long * r * (u * PI).cos()) },
+        { _, _ => 1.0 },
+        { u, _, rng => .{ tone: o.hi + (o.lo - o.hi) * u + 0.08 * (rng.next() - 0.5), ao: 1.05 - 0.3 * u } })
+}
+
+/// A bell that hangs along `drop` from c: narrow at its shoulder, flared at its lip, paler there.
+priv fn bell(mut b: scene.mesh.Builder, c: base.V3, drop: base.V3, len: f64, wide: f64, tones: u16, birth: f64, sway: f64, nv: u32 = 6) {
+    lathe(mut b, c, drop, .{ nu: 3, nv, tones, birth, sway },
+        { u => (wide * (0.3 + 0.5 * (1.0 - (1.0 - u).pow(2.5)) + 0.2 * u.pow(6.0)), len * u) },
+        { a, u => 1.0 + 0.14 * u.pow(5.0) * (a * 5.0).cos() },
+        { u, _, _ => .{ tone: 0.12 + 0.55 * u + (if u > 0.8 { 0.3 } else { 0.0 }), ao: (0.8 + 0.25 * u) * (if u > 0.8 { 1.25 } else { 1.0 }) } })
+}
+
+/// A ring of petals: how many, where the first stands and how finely each is built.
+@derive(Copy)
+priv struct Ring {
+    n: u32
+    /// The way the first petal leans before it is turned by `phase`. Without one, any way across the flower.
+    rho: Option<base.V3> = .None
+    phase: f64 = 0.0
+    nu: u32 = 6
+    nv: u32 = 4
+}
+
+/// A ring of petals around h, with the shape and the look given.
+priv fn whorl(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, o: scene.plant_forms.Ring, q: scene.mesh.PetalShape, tones: u16, birth: f64, sway: f64, look: (f64, f64) -> scene.mesh.Tone) {
+    let rho = o.rho ?? h.perp()
+    for j in 0..o.n {
+        let way = rho.turn(h, o.phase + j.to_f64() / o.n.to_f64() * TAU)
+        b.petal(c, h, way, q, (6.0, 14.0), tones, birth + 0.01 * (j % 2).to_f64(), sway, o.nu, o.nv) { u, v, _ => look(u, v) }
+    }
+}
+
+/// Leaves lying out low around the foot.
+priv fn rosette(mut b: scene.mesh.Builder, c: scene.plant_forms.Ctx, n: u32, len: f64, wide: f64, tones: u16, lift: f64 = 0.45, nu: u32 = 3) {
+    for j in 0..n {
+        let a = c.spin + 0.6 + j.to_f64() * 2.4
+        let axis = flat(a).add_by(base.UP, lift * (0.8 + 0.4 * b.rand())).norm()
+        let long = len * c.s * (0.85 + 0.3 * b.rand())
+        let tint = 0.15 + 0.25 * b.rand()
+        b.leaf(c.foot.add_by(base.UP, 0.012), axis, long, wide, c.start + 0.01 * j.to_f64(), tones, 0.012, tint, .{ nu })
+    }
+}
+
+/// The way on a flower's face that points to `toward` as nearly as it can: petals are counted round from it, so one petal comes to the eye.
+priv fn face_rho(h: base.V3, toward: base.V3) -> base.V3 {
+    let r = toward.sub(h.mul(toward.dot(h)))
+    if r.len() < 1e-4 { h.perp() } else { r.norm() }
+}
+
+/// Specks in a low round cloud.
+priv fn specks(mut b: scene.mesh.Builder, c: scene.plant_forms.Ctx, tones: u16, at: base.V3, r: f64, rise: f64, count: u32) {
+    for _ in 0..count {
+        let a = b.rand() * TAU
+        let d = r * b.rand().sqrt()
+        let up = rise * b.rand()
+        let birth = c.start + 0.3 + 0.1 * b.rand()
+        let sway = 0.04 + 0.03 * b.rand()
+        let ao = 0.8 + 0.4 * b.rand()
+        b.speck(at.add_by(base.v3(a.sin() * d, up, a.cos() * d), 1.0), tones, birth, sway, ao)
+    }
+}
+
+/// Rarity's mark, the one thing that still shows from the home view, where a plant is a few cells: specks in the plant's own colours rising over its
+/// head, more the rarer it is. Coloured, never white, so a rare plant keeps its species' colour instead of turning into a pale blob. They rise in a
+/// narrow column over the head, not a cloud around it, so the plant's outline stays its own.
+pub fn rarity_mark(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let n: u32 = match c.rarity {
+        .Common | .Uncommon => 0
+        .Rare => 4
+        .Epic => 8
+        .Legendary => 13
+    }
+    if n == 0 { return }
+    let tones = if look.sparks.len() > 0 { b.ramp(look.sparks) } else { b.ramp(look.petals[look.petals.len() - 3..]) }
+    let (_, top) = height_band(c.rarity)
+    specks(mut b, c, tones, c.foot.add_by(base.UP, top * c.s * 0.72), 0.2, 0.26 + 0.01 * n.to_f64(), n)
+}
+
+/// Builds the form the look names, without its rarity's mark.
+pub fn form(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    match look.form {
+        "daisy" => daisy(mut b, look, c)
+        "clover" => clover(mut b, look, c)
+        "tulip" => tulip(mut b, look, c)
+        "tuft" => tuft(mut b, look, c)
+        "mushroom" => mushroom(mut b, look, c)
+        "cup" => cup(mut b, look, c)
+        "bell" => bells(mut b, look, c)
+        "lavender" => lavender(mut b, look, c)
+        "fern" => fern(mut b, look, c)
+        "sunflower" => sunflower(mut b, look, c)
+        "poppy" => poppy(mut b, look, c)
+        "foxglove" => foxglove(mut b, look, c)
+        "trumpet" => trumpet(mut b, look, c)
+        "lily" => lily(mut b, look, c)
+        "crystal" => crystal(mut b, look, c)
+        "glowcap" => glowcap(mut b, look, c)
+        "iris" => iris(mut b, look, c)
+        "star" => star(mut b, look, c)
+        "orchid" => orchid(mut b, look, c)
+        "rose" => rose(mut b, look, c)
+        "lotus" => lotus(mut b, look, c)
+        "phoenix" => phoenix(mut b, look, c)
+        "sapling" => sapling(mut b, look, c)
+        "vine" => vine(mut b, look, c)
+        _ => assert false
+    }
+}
+
+// ---- common ----
+
+/// Two daisies, one over the other: flat rings of pale rays round a domed golden eye, over a rosette of spoon leaves.
+priv fn daisy(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let stems = stem_of(mut b, look)
+    let leaves = leaf_of(mut b, look)
+    rosette(mut b, c, 6, 0.17, 0.4, leaves)
+    // For each: height, size, how far out it bows, nod and turn.
+    let blooms: [(f64, f64, f64, f64, f64); 2] = [(look.tall, look.size, 0.05, look.nod ?? 45.0, 0.0), (look.tall * 0.62, look.size * 0.7, 0.16, 58.0, 2.2)]
+    for j in 0..2 {
+        let (tall, size, out, nod, turned) = blooms[j]
+        let k = j.to_f64()
+        let dir = c.away.turn(base.UP, turned)
+        let top = riser(mut b, c.foot, tall * c.s, dir, out * c.s, 0.02, stems, c.start + 0.03 * k, 0.03)
+        scene.heads.daisy(mut b, top, facing(c.face.add_by(dir, 0.5 * k).norm(), nod), size * c.s, c.start + 0.13 + 0.03 * k, 0.03, look.petals, look.accent)
+    }
+}
+
+/// A low mat of three-part leaves, each leaflet with a pale chevron, and three round pink heads standing over it.
+priv fn clover(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let leaves = leaf_of(mut b, look)
+    let stems = stem_of(mut b, look)
+    let heads = b.ramp(look.petals)
+    for j in 0u32..7 {
+        let k = j.to_f64()
+        let a = c.spin + k * 2.4
+        let dir = flat(a)
+        let out = (0.08 + 0.17 * part(k * 0.37)) * s
+        let top = c.foot.add_by(dir, out).add_by(base.UP, (0.1 + 0.08 * b.rand()) * s)
+        stem(mut b, [c.foot.add_by(dir, 0.02), top], 0.011, stems, c.start, 0.01, 0.8, 3)
+        whorl(mut b, top, base.UP, .{ n: 3, phase: a, nu: 4, nv: 4 }, .{ len: 0.125 * s, hw: 0.09 * s, tilt: (70.0, 96.0), cup: 0.15, outline: scene.mesh.round, notch: 0.2 }, leaves, c.start + 0.06, 0.012) { u, v =>
+            .{ tone: 0.3 + 0.45 * u + (if (u - 0.5).abs() < 0.14 && v.abs() < 0.8 { 0.3 } else { 0.0 }), ao: 0.7 + 0.35 * u }
+        }
+    }
+    let wide = look.size * s
+    for j in 0u32..3 {
+        let k = j.to_f64()
+        let dir = flat(c.spin + 1.2 + k * 2.2)
+        let tall = look.tall * s * (1.0 - 0.2 * k)
+        let top = riser(mut b, c.foot.add_by(dir, 0.03), tall, dir, (0.05 + 0.07 * k) * s, 0.014, stems, c.start + 0.03 * k, 0.03)
+        let m = wide * (1.0 - 0.1 * k)
+        // A pompom: a ball deep pink underneath and pale on top, rough with florets.
+        let heart = top.add_by(base.UP, m * 0.7)
+        ball(mut b, heart, base.UP, m, 1.0, .{ tones: heads, lo: 0.15, hi: 0.8, birth: c.start + 0.14 + 0.03 * k, sway: 0.03, nu: 4, nv: 7 })
+        for f in 0u32..9 {
+            let w = f.to_f64() * 2.4
+            let d = base.v3(w.sin() * 0.9, 0.25 + 0.7 * part(f.to_f64() * 0.31), w.cos() * 0.9).norm()
+            let tint = 0.5 + 0.3 * b.rand()
+            b.leaf(heart.add_by(d, m * 0.7), d, m * 0.6, 0.5, c.start + 0.16 + 0.03 * k, heads, 0.03, tint, .{ nu: 2 })
+        }
+    }
+}
+
+/// One tulip: an egg-shaped cup of six petals on a straight stem, between broad grey-green leaves that stand up round it.
+priv fn tulip(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let leaves = leaf_of(mut b, look)
+    let stems = stem_of(mut b, look)
+    let top = riser(mut b, c.foot, look.tall * s, c.away, 0.03 * s, 0.024, stems, c.start, 0.03)
+    for j in 0u32..3 {
+        let k = j.to_f64()
+        let a = c.spin + k * 2.2
+        let tint = 0.15 + 0.15 * b.rand()
+        b.leaf(c.foot.add_by(base.UP, 0.01), flat(a).add_by(base.UP, 1.9 - 0.5 * k).norm(), (0.34 - 0.05 * k) * s, 0.2, c.start + 0.02 * k, leaves, 0.02, tint)
+    }
+    scene.heads.tulip(mut b, top, facing(c.face, look.nod ?? 6.0), look.size * s, c.start + 0.14, 0.035, look.petals)
+}
+
+/// A tussock: a sheaf of bright blades standing up from one foot and falling outward at their tips, green to gold, with two slim seed heads among them.
+priv fn tuft(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let blades = b.ramp(look.petals)
+    let heads = b.ramp(either(look.accent, look.petals))
+    for j in 0u32..24 {
+        let k = j.to_f64()
+        let a = c.spin + k * 2.4
+        let spread = part(k * 0.618)
+        // The inner blades stand, the outer lean. All of them droop outward as they rise, so the outer ones are shorter and the tuft keeps inside its spot.
+        let axis = flat(a).add_by(base.UP, 3.6 - 2.5 * spread).norm()
+        let long = look.tall * s * (1.0 - 0.38 * spread) * (0.88 + 0.12 * b.rand())
+        let tint = 0.35 + 0.3 * b.rand()
+        b.leaf(c.foot.add_by(flat(a), 0.04 * spread), axis, long, 0.12, c.start + 0.01 * (j % 5).to_f64(), blades, 0.02 + 0.03 * spread, tint, .{ nu: 3, ao: 1.3 })
+    }
+    for j in 0u32..2 {
+        let k = j.to_f64()
+        let dir = flat(c.spin + 0.7 + k * 2.9)
+        let top = riser(mut b, c.foot, look.tall * s * (0.84 - 0.1 * k), dir, 0.06 * s, 0.012, heads, c.start + 0.05, 0.04)
+        // A seed head: a slim spindle the colour of straw.
+        let h = base.UP.add_by(dir, 0.3).norm()
+        lathe(mut b, top, h, .{ nu: 3, nv: 4, tones: heads, birth: c.start + 0.14, sway: 0.045 },
+            { u => (0.017 * s * (PI * u.pow(0.8)).sin().pow(0.7), look.size * s * (1.0 - u)) },
+            { _, _ => 1.0 },
+            { u, _, _ => .{ tone: 0.3 + 0.6 * (1.0 - u), ao: 0.85 + 0.15 * (1.0 - u) } })
+    }
+}
+
+/// A cluster of capped mushrooms: round red caps with white spots on thick pale stalks, a dark frill of gills under each rim.
+priv fn mushroom(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let cap = b.ramp(look.petals)
+    let stalk = if look.accent.len() > 0 { b.ramp(look.accent) } else { b.ramp(["#8a8068", "#d8d0b8", "#fff8e8"]) }
+    let spots: Option<u16> = if look.spots is .Some(colour) { .Some(b.flat(colour)) } else { .None }
+    for j in 0u32..3 {
+        let k = j.to_f64()
+        let a = c.spin + k * 2.4
+        let first = j == 0
+        let out = if first { 0.0 } else { (0.15 + 0.04 * b.rand()) * s }
+        let wide = look.size * s * (if first { 1.0 } else { 0.58 + 0.12 * b.rand() })
+        let tall = look.tall * s * (if first { 1.0 } else { 0.5 + 0.18 * b.rand() })
+        let foot = c.foot.add_by(flat(a), out)
+        let top = foot.add_by(base.UP, tall).add_by(c.away, 0.02 * k)
+        let start = c.start + 0.03 * k
+        let pts = [foot, foot.mix(top, 0.5), top]
+        let nodes: Vec<scene.mesh.Node> = []
+        for i in 0..3 { nodes.push(.{ p: pts[i], t: base.UP, r: (wide * (0.3 - 0.07 * i.to_f64())).max(0.02), birth: start + 0.05 * i.to_f64(), sway: 0.0 }) }
+        b.tube(nodes, stalk, .{ span: 0.06, sides: 6 })
+        // A dome that curls under at its rim, pale there and deep in colour on top.
+        lathe(mut b, top, base.UP, .{ nu: 5, nv: 10, tones: cap, birth: start + 0.1, sway: 0.0, kind: scene.SOLID },
+            { u => (wide * (u * 1.95).sin(), cap_height(wide, u * 1.95)) },
+            { _, _ => 1.0 },
+            { u, _, rng => .{ tone: 0.3 + 0.5 * (1.0 - u) + (if u > 0.82 { 0.3 } else { 0.0 }) + rng.next() * 0.06, ao: 0.8 + 0.35 * (1.0 - u) } })
+        if spots is .Some(pale) {
+            for m in 0u32..6 {
+                let w = c.spin + m.to_f64() * 2.4 + k
+                let bend = (0.22 + 0.5 * part(m.to_f64() * 0.37)) * 1.95
+                let r = wide * bend.sin() * 1.03
+                b.bead(base.v3(top.x + r * w.sin(), top.y + cap_height(wide, bend) + 0.012, top.z + r * w.cos()), wide * 0.17, pale, top, start + 0.14, 0.0)
+            }
+        }
+    }
+}
+
+/// How high a mushroom's cap stands over its stalk at an angle down from its top.
+priv fn cap_height(wide: f64, bend: f64) -> f64 { wide * 0.66 * (bend.cos() - 0.2) }
+
+/// Three glossy five-petalled cups at three heights on branching stems, over a low ruff of cut leaves.
+priv fn cup(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let tones = b.ramp(look.petals)
+    let eye = b.ramp(either(look.accent, look.petals))
+    let stems = stem_of(mut b, look)
+    let leaves = leaf_of(mut b, look)
+    rosette(mut b, c, 6, 0.16, 0.45, leaves, 0.4)
+    for j in 0u32..3 {
+        let k = j.to_f64()
+        let dir = flat(c.spin + k * 2.2)
+        let tall = look.tall * s * (1.0 - 0.24 * k)
+        let top = riser(mut b, c.foot, tall, dir, (0.06 + 0.09 * k) * s, 0.016, stems, c.start + 0.03 * k, 0.03)
+        let h = facing(c.face.add_by(dir, 0.6).norm(), (look.nod ?? 28.0) + 8.0 * k)
+        let m = look.size * s * (1.0 - 0.08 * k)
+        let phase = b.rand() * TAU
+        whorl(mut b, top, h, .{ n: 5, phase }, .{ len: m, hw: 0.62 * m, tilt: (30.0, 60.0), cup: 0.6, ruffle: 0.03, outline: scene.mesh.round }, tones, c.start + 0.14 + 0.03 * k, 0.03) { u, _ => .{ tone: 0.3 + 0.6 * u, ao: 0.8 + 0.5 * u } }
+        b.dome(top, h, 0.3 * m, 0.2 * m, eye, c.start + 0.16, 0.03)
+    }
+}
+
+// ---- uncommon ----
+
+/// A stem that rises and hooks over to one side, a row of bells hanging from the hook, over a sheaf of strap leaves.
+priv fn bells(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let tones = b.ramp(look.petals)
+    let stems = stem_of(mut b, look)
+    let leaves = leaf_of(mut b, look)
+    let tall = look.tall * s
+    along(mut b, [0.0, 0.2, 0.4, 0.6, 0.8, 1.0], { u => hook_at(c, tall, u) }, 0.02, stems, c.start, 0.05, 0.45)
+    for j in 0u32..5 {
+        let w = c.spin + j.to_f64() * 2.4
+        let long = tall * (0.4 + 0.1 * b.rand())
+        let tint = 0.15 + 0.15 * b.rand()
+        b.leaf(c.foot.add_by(base.UP, 0.01), flat(w).add_by(base.UP, 2.0).add_by(c.side, -0.35).norm(), long, 0.12, c.start, leaves, 0.02, tint, .{ nu: 3 })
+    }
+    // Few and large, on stalks of two lengths, so each bell hangs clear of the next.
+    for j in 0u32..4 {
+        let k = j.to_f64()
+        let odd = (j % 2).to_f64()
+        let p = hook_at(c, tall, 0.52 + 0.48 * k / 3.0)
+        let drop = base.v3(0.0, -1.0, 0.0).add_by(c.side, 0.12).add_by(c.face, if j % 2 == 1 { 0.35 } else { -0.05 }).norm()
+        let from = p.add_by(drop, (0.015 + 0.05 * odd) * s)
+        let big = look.size * s * (1.0 - 0.06 * k)
+        bell(mut b, from, drop, 1.15 * big, 0.48 * big, tones, c.start + 0.14 + 0.015 * k, 0.05)
+    }
+}
+
+/// A place along the bellflower's hooked stem.
+priv fn hook_at(c: scene.plant_forms.Ctx, tall: f64, u: f64) -> base.V3 {
+    c.foot.add_by(base.UP, tall * (2.05 * u).sin()).add_by(c.side, 0.21 * c.s * u * u).add_by(c.away, 0.02 * u)
+}
+
+/// A grey-green mound, and a fan of slim stems each ending in an ear of violet florets.
+priv fn lavender(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let tones = b.ramp(look.petals)
+    let leaves = leaf_of(mut b, look)
+    for j in 0u32..11 {
+        let k = j.to_f64()
+        let a = c.spin + k * 2.4
+        let long = (0.2 + 0.05 * b.rand()) * s
+        let tint = 0.25 + 0.3 * b.rand()
+        b.leaf(c.foot.add_by(base.UP, 0.01), flat(a).add_by(base.UP, 0.5 + 0.9 * part(k * 0.37)).norm(), long, 0.14, c.start, leaves, 0.01, tint, .{ nu: 3 })
+    }
+    for j in 0u32..7 {
+        // The middle stem stands. The rest fan out round it, so each ear stands clear of its neighbours.
+        let k = j.to_f64()
+        let first = j == 0
+        let a = c.spin + 0.4 + k * (TAU / 6.0)
+        let splay = if first { 0.03 } else { 0.3 + 0.12 * b.rand() }
+        let dir = base.UP.add_by(flat(a), splay).norm()
+        let tall = look.tall * s * (if first { 1.0 } else { 0.8 + 0.14 * b.rand() })
+        let top = c.foot.add_by(dir, tall)
+        stem(mut b, [c.foot, c.foot.mix(top, 0.5), top], 0.011, leaves, c.start + 0.02 * k, 0.05, 0.8, 3)
+        let len = look.size * s * (if first { 1.1 } else { 1.0 })
+        // The ear: a spindle banded with whorls of florets, paler to its tip.
+        lathe(mut b, top, dir, .{ nu: 5, nv: 5, tones, birth: c.start + 0.13 + 0.01 * k, sway: 0.05 },
+            { u => (0.2 * len * (PI * (1.0 - u).pow(0.75)).sin().pow(0.6), len * (1.0 - u)) },
+            { _, _ => 1.0 },
+            { u, _, _ => .{ tone: 0.25 + 0.55 * (1.0 - u) + (if (u * 14.0).sin() > 0.2 { 0.12 } else { -0.1 }), ao: 0.85 + 0.3 * (1.0 - u) } })
+    }
+}
+
+/// Arching fronds in a shuttlecock, each a curved rib with paired leaflets that shrink to its tip, round a young frond still curled.
+priv fn fern(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let tones = b.ramp(look.petals)
+    let span = look.tall * s / 0.56
+    for j in 0u32..7 {
+        let k = j.to_f64()
+        let a = c.spin + k * (TAU / 7.0) + 0.3 * b.rand()
+        let dir = flat(a)
+        let len = span * (if j == 0 { 1.0 } else { 0.82 + 0.18 * b.rand() })
+        along(mut b, [0.0, 0.25, 0.5, 0.75, 1.0], { t => frond_at(c.foot, dir, len, t) }, 0.013, tones, c.start + 0.02 * k, 0.04)
+        for m in 0u32..6 {
+            let t = 0.16 + 0.8 * m.to_f64() / 6.0
+            let tangent = frond_at(c.foot, dir, len, t + 0.02).sub(frond_at(c.foot, dir, len, t - 0.02)).norm()
+            let side = tangent.cross(base.UP).norm()
+            for sign in [1.0f64, -1.0] {
+                let axis = side.mul(sign).add_by(tangent, 0.45).add_by(base.UP, -0.15).norm()
+                let tint = 0.15 + 0.5 * t + 0.1 * b.rand()
+                b.leaf(frond_at(c.foot, dir, len, t), axis, len * 0.21 * (1.0 - 0.75 * t), 0.36, c.start + 0.08 + 0.12 * t, tones, 0.04 * t, tint, .{ nu: 2, ao: 0.8 + 0.3 * t })
+            }
+        }
+    }
+    // The crozier: a young frond rising in the middle, its tip rolled up.
+    let wide = 0.05 * s
+    let up = span * 0.36
+    let curl: Vec<base.V3> = [c.foot, c.foot.add_by(base.UP, up * 0.5), c.foot.add_by(base.UP, up)]
+    for m in 1u32..7 {
+        let th = m.to_f64() / 6.0 * 4.4
+        let r = wide * (1.0 - 0.1 * m.to_f64())
+        curl.push(c.foot.add_by(base.UP, up + wide).add_by(c.side, r * th.sin()).add_by(base.UP, -r * th.cos()))
+    }
+    stem(mut b, curl, 0.02, tones, c.start + 0.06, 0.02, 0.7)
+}
+
+/// A place along a fern's arching frond.
+priv fn frond_at(foot: base.V3, dir: base.V3, len: f64, t: f64) -> base.V3 { foot.add_by(dir, len * 0.3 * t).add_by(base.UP, len * (t - 0.44 * t * t)) }
+
+/// One tall stem with broad leaves and a heavy golden head: a ring of rays around a wide dark disc.
+priv fn sunflower(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let tones = b.ramp(look.petals)
+    let disc = if look.accent.len() > 0 { b.ramp(look.accent) } else { b.ramp(["#1a0c04", "#4a2a10", "#7a4a1a"]) }
+    let leaves = leaf_of(mut b, look)
+    let stems = stem_of(mut b, look)
+    let tall = look.tall * s
+    let nodes: Vec<scene.mesh.Node> = []
+    for u in [0.0f64, 0.33, 0.66, 1.0] { nodes.push(.{ p: risen(c.foot, tall, c.away, 0.05 * tall, u), t: base.UP, r: 0.03 - 0.008 * u, birth: c.start + 0.13 * u, sway: 0.03 * u * u }) }
+    b.tube(nodes, stems, .{ span: 0.06, sides: 5 })
+    for j in 0u32..4 {
+        let k = j.to_f64()
+        let u = 0.14 + 0.2 * k
+        let tint = 0.15 * b.rand()
+        b.leaf(risen(c.foot, tall, c.away, 0.05 * tall, u), flat(c.spin + k * 2.4).add_by(base.UP, 0.5).norm(), 0.2 * s * (1.0 - 0.14 * k), 0.5, c.start + 0.13 * u, leaves, 0.03 * u * u, tint)
+    }
+    let h = facing(c.face, look.nod ?? 35.0)
+    let size = look.size * s
+    let top = risen(c.foot, tall, c.away, 0.05 * tall, 1.0)
+    let rho = h.perp()
+    for (len, back) in [(1.0f64, 0.0f64), (0.86, 1.0)] {
+        for j in 0u32..17 {
+            let way = rho.turn(h, (j.to_f64() + 0.5 * back) * (TAU / 17.0))
+            b.petal(top.add_by(way, 0.5 * size), h, way, .{ len: len * size, hw: 0.17 * size, tilt: (80.0 + back * 6.0, 92.0 + back * 6.0), cup: 0.3, ruffle: 0.04, outline: scene.mesh.oblong },
+                (4.0, 12.0), tones, c.start + 0.15 + 0.01 * back, 0.03, 5, 2) { u, _, _ => .{ tone: 0.3 + 0.7 * u.pow(0.6), ao: (0.85 + 0.35 * u) * (1.0 - 0.25 * back) } }
+        }
+    }
+    b.dome(top, h, 0.66 * size, 0.16 * size, disc, c.start + 0.15, 0.03)
+}
+
+/// A scarlet bowl of crinkled petals, black at its heart, on a thin stem, with a bud nodding on a hooked stem beside it.
+priv fn poppy(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let stems = stem_of(mut b, look)
+    let leaves = leaf_of(mut b, look)
+    rosette(mut b, c, 5, 0.2, 0.32, leaves, 0.7)
+    let top = riser(mut b, c.foot, look.tall * s, c.away, 0.05 * s, 0.017, stems, c.start, 0.04)
+    scene.heads.poppy(mut b, top, facing(c.face, look.nod ?? 30.0), look.size * s, c.start + 0.14, 0.04, look.petals, look.accent)
+    // The bud: its stem rises and hooks over, and the bud hangs from it.
+    let tall = look.tall * s * 0.74
+    along(mut b, [0.0, 0.25, 0.5, 0.75, 1.0], { u => nodding(c, tall, u) }, 0.013, stems, c.start + 0.03, 0.04, 0.7)
+    ball(mut b, nodding(c, tall, 1.0).add_by(base.UP, -0.045 * s), base.UP, 0.04 * s, 1.5, .{ tones: stems, lo: 0.2, hi: 0.8, birth: c.start + 0.15, sway: 0.04 })
+}
+
+/// A place along the hooked stem of a poppy's bud.
+priv fn nodding(c: scene.plant_forms.Ctx, tall: f64, u: f64) -> base.V3 { c.foot.add_by(base.UP, tall * (2.3 * u).sin() / 1.57f64.sin()).add_by(c.side, 0.2 * c.s * u * u) }
+
+/// A tall spire hung down one side with bells, the largest lowest, tapering to buds, over a rosette of broad leaves.
+priv fn foxglove(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let tones = b.ramp(look.petals)
+    let stems = stem_of(mut b, look)
+    let leaves = leaf_of(mut b, look)
+    rosette(mut b, c, 5, 0.24, 0.4, leaves, 0.5)
+    let tall = look.tall * s
+    along(mut b, [0.0, 0.33, 0.67, 1.0], { u => risen(c.foot, tall, c.away, 0.04 * s, u) }, 0.022, stems, c.start, 0.05, 0.4, 5)
+    for j in 0u32..10 {
+        let f = j.to_f64() / 9.0
+        // The bells keep to the side that faces the eye, swinging left and right of it.
+        let round = ((j % 3).to_f64() - 1.0) * 1.05 + 0.3 * (b.rand() - 0.5)
+        let drop = c.face.turn(base.UP, round).add_by(base.UP, -0.55).norm()
+        let big = look.size * s * (1.0 - 0.6 * f)
+        bell(mut b, risen(c.foot, tall, c.away, 0.04 * s, 0.3 + 0.62 * f).add_by(drop, 0.015), drop, 1.1 * big, 0.56 * big, tones, c.start + 0.1 + 0.05 * f, 0.05 * (0.3 + f), 5)
+    }
+    for j in 0u32..3 {
+        let k = j.to_f64()
+        b.bead(risen(c.foot, tall, c.away, 0.04 * s, 0.95 + 0.025 * k), (0.022 - 0.004 * k) * s, stems, c.foot, c.start + 0.16, 0.05)
+    }
+}
+
+// ---- rare ----
+
+/// A moon of a flower: one wide pale trumpet turned to the eye, a violet star in its throat, on a twining stem with dark heart leaves and a furled bud.
+priv fn trumpet(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let tones = b.ramp(look.petals)
+    let leaves = leaf_of(mut b, look)
+    let stems = stem_of(mut b, look)
+    let tall = look.tall * s
+    along(mut b, [0.0, 0.2, 0.4, 0.6, 0.8, 1.0], { u => twining(c, tall, u) }, 0.019, stems, c.start, 0.04)
+    for j in 0u32..4 {
+        let k = j.to_f64()
+        let tint = 0.1 + 0.15 * b.rand()
+        b.leaf(twining(c, tall, 0.12 + 0.2 * k), flat(c.spin + k * 2.4).add_by(base.UP, 0.35).norm(), 0.17 * s, 0.6, c.start + 0.04 * k, leaves, 0.02, tint, .{ nu: 3 })
+    }
+    let foot = twining(c, tall, 1.0)
+    let h = facing(c.face, look.nod ?? 52.0)
+    let wide = look.size * s
+    // A narrow tube that flares out flat into a five-pointed limb. The star of ribs runs from the throat out to the points.
+    lathe(mut b, foot, h, .{ nu: 6, nv: 20, tones, birth: c.start + 0.15, sway: 0.03 },
+        { u => (wide * (0.07 + 0.93 * u.pow(2.4)), wide * 0.8 * u.pow(0.55)) },
+        { a, u => 1.0 + 0.07 * u * (a * 5.0).cos() },
+        { u, v, _ =>
+            let rib = (v * PI * 5.0).cos() > 0.72
+            .{ tone: if u < 0.3 { 0.05 } else if rib { 0.3 + 0.2 * u } else { 0.5 + 0.5 * u }, ao: (0.6 + 0.6 * u) * (if u > 0.88 { 1.2 } else { 1.0 }) }
+        })
+    // The bud: a furled spindle on a side stalk.
+    let from = twining(c, tall, 0.55)
+    let tip = from.add_by(c.side, 0.16 * s).add_by(base.UP, 0.1 * s)
+    stem(mut b, [from, tip], 0.012, stems, c.start + 0.1, 0.03, 0.8, 3)
+    lathe(mut b, tip, base.UP.add_by(c.side, 0.5).norm(), .{ nu: 4, nv: 6, tones, birth: c.start + 0.16, sway: 0.03 },
+        { u => (0.04 * s * (PI * (1.0 - u).pow(0.7)).sin().pow(0.8), 0.17 * s * (1.0 - u)) },
+        { _, _ => 1.0 },
+        { u, v, _ => .{ tone: 0.35 + 0.5 * (1.0 - u) + 0.15 * (v * PI * 2.0 + u * 6.0).sin(), ao: 0.9 + 0.2 * (1.0 - u) } })
+}
+
+/// A place along the moonflower's twining stem.
+priv fn twining(c: scene.plant_forms.Ctx, tall: f64, u: f64) -> base.V3 {
+    c.foot.add_by(base.UP, tall * u).add_by(flat(u * 9.0 + c.spin), 0.02 * (u * PI).sin()).add_by(c.away, 0.03 * u)
+}
+
+/// A lily's head: six broad pointed petals that curl back from a pale throat, freckled low down, with long stamens.
+/// `sweep` is how many degrees further back they curl.
+priv fn lily_head(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx, at: base.V3, h: base.V3, size: f64, birth: f64, sweep: f64 = 0.0) {
+    let tones = b.ramp(look.petals)
+    let anther = b.ramp(either(look.accent, look.petals))
+    let rho = face_rho(h, c.face)
+    for j in 0u32..6 {
+        let inner = (j % 2).to_f64()
+        b.petal(at, h, rho.turn(h, j.to_f64() * 60.0 * scene.mesh.RAD + 0.52),
+            .{ len: (1.5 - 0.1 * inner) * size, hw: (0.36 + 0.04 * inner) * size, tilt: (32.0 + 5.0 * inner, 112.0 + sweep), pw: 1.6, cup: 0.5, ruffle: 0.06, outline: scene.mesh.lance },
+            (3.0, 12.0), tones, birth + 0.005 * j.to_f64(), 0.04, 8, 4) { u, v, _ =>
+            .{ tone: if u < 0.1 { 0.0 } else { 0.22 + 0.5 * u + 0.25 * v * v - (if v == 0.0 { 0.1 } else { 0.0 }) }, ao: (0.45 + 0.6 * base.clamp01(u * 2.4)) * (1.0 - 0.1 * inner) }
+        }
+    }
+    for j in 0u32..6 {
+        let out = rho.turn(h, j.to_f64() * 60.0 * scene.mesh.RAD)
+        along(mut b, [0.0, 0.5, 1.0], { s => stamen_at(at, h, out, size, s) }, 0.012 * (size / 0.2), anther, birth + 0.05, 0.04, 0.9, 3)
+        b.bead(stamen_at(at, h, out, size, 1.04), 0.085 * size, anther, at, birth + 0.07, 0.04)
+    }
+}
+
+/// A place along a lily's stamen.
+priv fn stamen_at(at: base.V3, h: base.V3, out: base.V3, size: f64, s: f64) -> base.V3 { at.add_by(h, 0.95 * size * s).add_by(out, (0.32 * s * s + 0.05 * s) * size) }
+
+/// A lily bud: a closed spindle, green at its foot.
+priv fn lily_bud(mut b: scene.mesh.Builder, from: base.V3, dir: base.V3, len: f64, tones: u16, birth: f64) {
+    lathe(mut b, from, dir, .{ nu: 4, nv: 6, tones, birth, sway: 0.03 },
+        { u => (0.2 * len * (PI * (1.0 - u).pow(0.8)).sin().pow(0.8), len * (1.0 - u)) },
+        { _, _ => 1.0 },
+        { u, _, _ => .{ tone: 0.25 + 0.5 * (1.0 - u), ao: 0.85 + 0.25 * (1.0 - u) } })
+}
+
+/// A fire lily: one great flame-coloured lily on a leafy stem, a bud standing beside it.
+priv fn lily(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let stems = stem_of(mut b, look)
+    let leaves = leaf_of(mut b, look)
+    let tall = look.tall * s
+    along(mut b, [0.0, 0.33, 0.67, 1.0], { u => risen(c.foot, tall, c.away, 0.05 * s, u) }, 0.024, stems, c.start, 0.04, 0.6, 5)
+    for j in 0u32..8 {
+        let k = j.to_f64()
+        let u = 0.1 + 0.1 * k
+        let tint = 0.15 + 0.2 * b.rand()
+        b.leaf(risen(c.foot, tall, c.away, 0.05 * s, u), flat(c.spin + k * 2.4).add_by(base.UP, 0.9).norm(), 0.2 * s * (1.0 - 0.05 * k), 0.14, c.start + 0.1 * u, leaves, 0.03 * u, tint, .{ nu: 3 })
+    }
+    lily_head(mut b, look, c, risen(c.foot, tall, c.away, 0.05 * s, 1.0), facing(c.face, look.nod ?? 50.0), look.size * s, c.start + 0.15)
+    let from = risen(c.foot, tall, c.away, 0.05 * s, 0.72)
+    let dir = base.UP.add_by(c.side, 0.55).add_by(c.face, -0.2).norm()
+    let tip = from.add_by(dir, 0.1 * s)
+    stem(mut b, [from, tip], 0.013, stems, c.start + 0.1, 0.03, 0.8, 3)
+    let shades: Vec<str> = [if look.stem.len() > 0 { look.stem[1].clone() } else { GREEN[1].clone() }]
+    for colour in look.petals[2..] { shades.push(colour.clone()) }
+    let bud = b.ramp(shades)
+    lily_bud(mut b, tip, dir, 0.18 * s, bud, c.start + 0.16)
+}
+
+/// A fern grown as a crystal does: a cluster of thick six-sided spires, pale as ice, standing in a ring of stiff fronds whose leaflets are shards.
+priv fn crystal(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let tones = b.ramp(look.petals)
+    let ice = b.ramp(either(look.accent, look.petals))
+    for j in 0u32..7 {
+        let k = j.to_f64()
+        let a = c.spin + k * (TAU / 7.0) + 0.25 * b.rand()
+        let dir = flat(a)
+        let len = 0.5 * s * (0.85 + 0.15 * b.rand())
+        along(mut b, [0.0, 0.5, 1.0], { t => spoke_at(c.foot, dir, len, t) }, 0.016, tones, c.start + 0.02 * k, 0.03, 0.5, 3)
+        for m in 0u32..4 {
+            let t = 0.2 + 0.74 * m.to_f64() / 4.0
+            let tangent = spoke_at(c.foot, dir, len, t + 0.02).sub(spoke_at(c.foot, dir, len, t - 0.02)).norm()
+            let side = tangent.cross(base.UP).norm()
+            for sign in [1.0f64, -1.0] {
+                let axis = side.mul(sign).add_by(tangent, 0.8).norm()
+                let tint = 0.35 + 0.5 * t + 0.1 * b.rand()
+                b.leaf(spoke_at(c.foot, dir, len, t), axis, len * 0.3 * (1.0 - 0.55 * t), 0.36, c.start + 0.08 + 0.12 * t, tones, 0.03 * t, tint, .{ nu: 2, ao: 1.0 + 0.3 * t })
+            }
+        }
+        let end = spoke_at(c.foot, dir, len, 1.0)
+        b.leaf(end, end.sub(spoke_at(c.foot, dir, len, 0.9)).norm(), len * 0.18, 0.34, c.start + 0.2, tones, 0.03, 0.8, .{ nu: 2, ao: 1.25 })
+    }
+    // The spires: six-sided prisms with pointed tips, lit a facet at a time, the tallest in the middle and the rest leaning out from it.
+    // For each: height, width, lean and turn.
+    for (high, r, lean, turned) in [(1.0f64, 0.075f64, 0.03f64, 0.0f64), (0.76, 0.062, 0.34, 1.3), (0.68, 0.058, 0.4, 3.5), (0.5, 0.05, 0.6, 5.2), (0.42, 0.046, 0.7, 2.4)] {
+        let dir = base.UP.add_by(flat(c.spin + turned), lean).norm()
+        let len = look.tall * high * s
+        lathe(mut b, c.foot, dir, .{ nu: 4, nv: 6, tones: ice, birth: c.start + 0.08, sway: 0.0, kind: scene.SOLID },
+            { u => (r * s * (if u < 0.2 { u / 0.2 } else { 1.0 - 0.12 * (u - 0.2) }), len * (1.0 - u)) },
+            { _, _ => 1.0 },
+            { u, v, _ => .{ tone: 0.4 + 0.55 * (1.0 - u) + 0.14 * (v * PI * 3.0).sin(), ao: 0.95 + 0.3 * (1.0 - u) } })
+    }
+}
+
+/// A place along a crystal fern's frond. It is straighter than a fern's and held higher: a spoke that rises, with a slight bow.
+priv fn spoke_at(foot: base.V3, dir: base.V3, len: f64, t: f64) -> base.V3 { foot.add_by(dir, len * 0.5 * t).add_by(base.UP, len * (1.05 * t - 0.25 * t * t)) }
+
+/// A glowing mushroom: one wide cap shaped like a bell, drawn up to a point and flared at its rim, lit from under so the rim and the gills shine, with
+/// two small ones at its foot. Unlike the red mushroom's round buttons, it is one lantern.
+priv fn glowcap(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let cap = b.ramp(look.petals)
+    let stalk = b.ramp(either(look.accent, look.petals))
+    // For each: height, width, how far out.
+    let troop: [(f64, f64, f64); 3] = [(1.0, 1.0, 0.0), (0.5, 0.46, 0.21), (0.36, 0.38, 0.18)]
+    for j in 0..3 {
+        let (high, share, out) = troop[j]
+        let k = j.to_f64()
+        let dir = flat(c.spin + k * 2.6)
+        let wide = look.size * s * share
+        let foot = c.foot.add_by(dir, out * s * 0.6)
+        let tall = look.tall * s * high
+        let bow = out * s * 0.4
+        let start = c.start + 0.03 * k
+        let nodes: Vec<scene.mesh.Node> = []
+        for u in [0.0f64, 0.5, 1.0] { nodes.push(.{ p: risen(foot, tall, dir, bow, u), t: base.UP, r: wide * (0.2 - 0.06 * u), birth: start + 0.05 * u, sway: 0.02 * u }) }
+        b.tube(nodes, stalk, .{ span: 0.06, sides: 5 })
+        let top = risen(foot, tall, dir, bow, 1.0)
+        let high_cap = 0.95 * wide
+        // The cap, from its point down to its rim: steep at the crown, flaring out, the last of it turned up a little. Streaked down its sides.
+        lathe_from(mut b, top, top.add_by(base.UP, high_cap), base.UP, .{ nu: 5, nv: 10, tones: cap, birth: start + 0.1, sway: 0.02, kind: scene.SOLID },
+            { u => (wide * u.pow(0.62), -high_cap * (u.pow(1.7) - 0.06 * (u - 0.85).max(0.0) / 0.15)) },
+            { a, u => 1.0 + 0.04 * u * (a * 10.0).cos() },
+            { u, v, _ => .{ tone: 0.3 + 0.45 * u + (if u > 0.78 { 0.25 } else { 0.0 }) + 0.07 * (v * PI * 5.0).sin(), ao: (0.85 + 0.25 * u) * (if u > 0.78 { 1.3 } else { 1.0 }) } })
+        // The gills, shining: a pale disc under the cap, and the light it throws down the stalk.
+        lathe_from(mut b, top, top.add_by(base.UP, 0.03 * wide), base.v3(0.0, -1.0, 0.0), .{ nu: 2, nv: 10, tones: stalk, birth: start + 0.12, sway: 0.02 },
+            { u => (0.94 * wide * u, 0.1 * wide * (1.0 - u)) },
+            { _, _ => 1.0 },
+            { u, v, _ => .{ tone: 0.75 + 0.25 * (v * PI * 5.0).sin().abs() - 0.2 * u, ao: 1.3 } })
+    }
+    if look.sparks.len() > 0 {
+        let glow = b.ramp(look.sparks)
+        specks(mut b, c, glow, c.foot.add_by(base.UP, look.tall * s * 0.35), 0.28, 0.4, 6)
+    }
+}
+
+/// An iris: three pale standards closed into a flame over three falls that arch out and hang, a golden blaze on each, above a fan of sword leaves.
+priv fn iris(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let falls = b.ramp(look.petals)
+    let standards = b.ramp(either(look.accent, look.petals))
+    let leaves = leaf_of(mut b, look)
+    // The fan: swords in one plane, across the eye's view.
+    for j in 0u32..5 {
+        let f = j.to_f64() - 2.0
+        let tint = 0.1 + 0.2 * b.rand()
+        b.leaf(c.foot.add_by(c.side, 0.025 * f).add_by(base.UP, 0.01), base.UP.add_by(c.side, 0.22 * f).add_by(c.face, -0.15).norm(), (0.46 - 0.07 * f.abs()) * s, 0.11, c.start + 0.01 * j.to_f64(), leaves, 0.03, tint)
+    }
+    let stems = stem_of(mut b, look)
+    let top = riser(mut b, c.foot, look.tall * s, c.face, 0.05 * s, 0.022, stems, c.start, 0.04)
+    let h = facing(c.face, look.nod ?? 10.0)
+    let rho = face_rho(h, c.face)
+    let m = look.size * s
+    for j in 0u32..3 {
+        let a = j.to_f64() * 120.0
+        b.petal(top, h, rho.turn(h, a * scene.mesh.RAD), .{ len: 1.15 * m, hw: 0.5 * m, tilt: (48.0, 168.0), pw: 1.2, cup: -0.25, ruffle: 0.1, outline: scene.mesh.ovate }, (6.0, 14.0), falls, c.start + 0.14, 0.04, 10, 6) { u, v, _ =>
+            .{ tone: if u < 0.5 && v.abs() < 0.45 { 0.0 } else { 0.3 + 0.4 * u + 0.2 * v * v }, ao: 0.65 + 0.5 * base.clamp01(u * 2.5) }
+        }
+        b.petal(top.add_by(h, 0.05 * m), h, rho.turn(h, (a + 60.0) * scene.mesh.RAD), .{ len: 1.2 * m, hw: 0.46 * m, tilt: (34.0, -16.0), pw: 0.7, cup: 0.7, ruffle: 0.1, outline: scene.mesh.ovate }, (10.0, -12.0), standards, c.start + 0.16, 0.04, 8, 6) { u, _, _ =>
+            .{ tone: 0.35 + 0.6 * u, ao: 0.8 + 0.35 * u }
+        }
+    }
+}
+
+// ---- epic ----
+
+/// The outline of a star's point: wide where it meets its neighbours, straight-sided to a sharp tip.
+priv fn point(u: f64) -> f64 { (1.0 - u).max(0.02).pow(0.9) }
+
+/// A star on a stem: five broad points laid flat and turned to the eye, five short pale ones between them, and a white-hot heart.
+priv fn star(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let tones = b.ramp(look.petals)
+    let pale = if look.accent.len() > 0 { b.ramp(look.accent) } else { b.flat("#ffffff") }
+    let stems = stem_of(mut b, look)
+    let top = riser(mut b, c.foot, look.tall * s, c.away, 0.03 * s, 0.022, stems, c.start, 0.035)
+    let leaves = leaf_of(mut b, look)
+    for j in 0u32..4 {
+        let u = 0.25 + 0.17 * j.to_f64()
+        let tint = 0.1 + 0.2 * b.rand()
+        b.leaf(c.foot.add_by(base.UP, look.tall * s * u), c.side.mul(if j % 2 == 1 { 1.0 } else { -1.0 }).add_by(base.UP, 0.8).add_by(c.face, 0.2).norm(), 0.19 * s, 0.22, c.start + 0.1 * u, leaves, 0.02, tint, .{ nu: 3 })
+    }
+    let h = facing(c.face, look.nod ?? 58.0)
+    let wide = look.size * s
+    // One point stands straight up.
+    let up = face_rho(h, base.UP)
+    whorl(mut b, top, h, .{ n: 5, rho: .Some(up), nu: 8 }, .{ len: wide, hw: 0.36 * wide, tilt: (84.0, 90.0), cup: 0.12, outline: point }, tones, c.start + 0.15, 0.03) { u, v =>
+        .{ tone: 0.2 + 0.7 * u + 0.15 * (1.0 - v.abs()), ao: 0.75 + 0.5 * (1.0 - v.abs()) }
+    }
+    whorl(mut b, top.add_by(h, 0.012), h, .{ n: 5, rho: .Some(up), phase: TAU / 10.0, nu: 4, nv: 2 }, .{ len: 0.5 * wide, hw: 0.2 * wide, tilt: (74.0, 82.0), cup: 0.2, outline: point }, pale, c.start + 0.17, 0.03) { u, _ =>
+        .{ tone: 0.4 + 0.6 * u, ao: 1.0 + 0.3 * u }
+    }
+    b.dome(top.add_by(h, 0.015), h, 0.2 * wide, 0.12 * wide, pale, c.start + 0.17, 0.03)
+}
+
+/// An arching spray of orchids that changes colour along it, bloom by bloom, like an aurora: each bloom a flat face with a pale lip.
+priv fn orchid(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let tones = b.ramp(look.petals)
+    let lip = b.ramp(either(look.accent, look.petals))
+    let leaves = leaf_of(mut b, look)
+    let stems = stem_of(mut b, look)
+    let tall = look.tall * s
+    along(mut b, [0.0, 0.2, 0.4, 0.6, 0.8, 1.0], { u => spray_at(c, tall, u) }, 0.018, stems, c.start, 0.05)
+    for j in 0u32..4 {
+        let tint = 0.1 + 0.2 * b.rand()
+        b.leaf(c.foot.add_by(base.UP, 0.01), flat(c.spin + j.to_f64() * 1.7).add_by(base.UP, 0.5).norm(), 0.26 * s, 0.3, c.start, leaves, 0.015, tint)
+    }
+    for j in 0u32..4 {
+        let k = j.to_f64()
+        let p = spray_at(c, tall, 0.42 + 0.18 * k)
+        let m = look.size * s * (1.08 - 0.07 * k)
+        let h = c.face.add_by(base.UP, 0.35).add_by(c.side, 0.15).norm()
+        let rho = face_rho(h, base.UP)
+        let birth = c.start + 0.14 + 0.03 * k
+        // Its place along the ramp: the lowest bloom takes the ramp's first colours, the tip its last.
+        let low = k / 3.0 * 0.72
+        for deg in [0.0f64, 128.0, 232.0] {
+            b.petal(p, h, rho.turn(h, deg * scene.mesh.RAD), .{ len: m, hw: 0.3 * m, tilt: (78.0, 88.0), cup: 0.25, outline: scene.mesh.lance }, (6.0, 14.0), tones, birth, 0.05, 6, 2) { u, _, _ => .{ tone: low + 0.1 + 0.12 * u, ao: 0.7 + 0.45 * u } }
+        }
+        for deg in [64.0f64, 296.0] {
+            b.petal(p, h, rho.turn(h, deg * scene.mesh.RAD), .{ len: 0.95 * m, hw: 0.55 * m, tilt: (76.0, 86.0), cup: 0.25, ruffle: 0.06, outline: scene.mesh.round }, (6.0, 14.0), tones, birth + 0.01, 0.05, 6, 4) { u, _, _ => .{ tone: low + 0.02 + 0.22 * u, ao: 0.75 + 0.5 * u } }
+        }
+        b.petal(p.add_by(h, 0.01), h, rho.turn(h, PI), .{ len: 0.6 * m, hw: 0.36 * m, tilt: (50.0, 100.0), pw: 1.4, cup: 0.9, ruffle: 0.12, outline: scene.mesh.round }, (6.0, 14.0), lip, birth + 0.02, 0.05, 6, 4) { u, _, _ => .{ tone: 0.2 + 0.8 * u, ao: 0.9 + 0.4 * u } }
+    }
+}
+
+/// A place along an orchid's arching spray.
+priv fn spray_at(c: scene.plant_forms.Ctx, tall: f64, u: f64) -> base.V3 {
+    c.foot.add_by(base.UP, tall * (u * 1.95).sin()).add_by(c.side, 0.22 * c.s * u * u).add_by(c.face, 0.03 * u)
+}
+
+/// A rose whose petals smoulder: dark at the heart, each rolled edge lit like an ember, on a dark-leaved stem with a bud beside it.
+priv fn rose(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let stems = stem_of(mut b, look)
+    let leaves = leaf_of(mut b, look)
+    let tall = look.tall * s
+    along(mut b, [0.0, 0.33, 0.67, 1.0], { u => risen(c.foot, tall, c.away, 0.06 * s, u) }, 0.024, stems, c.start, 0.04, 0.6, 5)
+    for j in 0u32..5 {
+        let k = j.to_f64()
+        let u = 0.18 + 0.15 * k
+        let tint = 0.1 + 0.2 * b.rand()
+        b.leaf(risen(c.foot, tall, c.away, 0.06 * s, u), flat(c.spin + k * 2.4).add_by(base.UP, 0.45).norm(), 0.17 * s, 0.42, c.start + 0.1 * u, leaves, 0.03 * u, tint, .{ nu: 3 })
+    }
+    let top = risen(c.foot, tall, c.away, 0.06 * s, 1.0)
+    scene.heads.rose(mut b, top, facing(c.face, look.nod ?? 40.0), look.size * s, c.start + 0.14, 0.04, look.petals)
+    let from = risen(c.foot, tall, c.away, 0.06 * s, 0.6)
+    let dir = base.UP.add_by(c.side, 0.7).add_by(c.face, 0.1).norm()
+    let tip = from.add_by(dir, 0.16 * s)
+    stem(mut b, [from, tip], 0.014, stems, c.start + 0.1, 0.03, 0.8, 3)
+    let bud = b.ramp(look.petals[1..])
+    lily_bud(mut b, tip, dir, 0.13 * s, bud, c.start + 0.16)
+    if look.sparks.len() > 0 {
+        let embers = b.ramp(look.sparks)
+        specks(mut b, c, embers, top.add_by(base.UP, 0.12), 0.16, 0.3, 6)
+    }
+}
+
+/// A lotus held high: two whorls of pointed petals round a golden pod, over round leaves raised on stalks like parasols.
+priv fn lotus(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let tones = b.ramp(look.petals)
+    let gold = if look.accent.len() > 0 { b.ramp(look.accent) } else { b.ramp(["#e0c040", "#fff0a0"]) }
+    let pad = leaf_of(mut b, look)
+    let stems = stem_of(mut b, look)
+    // For each leaf: height, radius, and how far to the side and toward the eye it stands.
+    let pads: [(f64, f64, f64, f64); 3] = [(0.52, 0.15, 0.2, -0.06), (0.36, 0.14, -0.2, 0.02), (0.2, 0.11, 0.06, 0.2)]
+    for j in 0..3 {
+        let (high, r, aside, near) = pads[j]
+        let k = j.to_f64()
+        let way = c.side.mul(aside).add_by(c.face, near).norm()
+        let top = riser(mut b, c.foot, high * look.tall * s, way, aside.hypot(near) * s, 0.016, stems, c.start + 0.02 * k, 0.03)
+        // A shallow dish with a wavy rim, veined from its middle, tipped a little toward the eye.
+        lathe(mut b, top, facing(c.face.add_by(way, 0.6).norm(), 22.0), .{ nu: 2, nv: 12, tones: pad, birth: c.start + 0.1 + 0.02 * k, sway: 0.03 },
+            { u => (r * s * u, r * s * 0.22 * u * u) },
+            { a, u => 1.0 + 0.08 * u * (a * 6.0 + k).sin() },
+            { u, v, _ => .{ tone: 0.2 + 0.5 * u + 0.18 * (v * PI * 4.0).sin().abs(), ao: 0.75 + 0.35 * u } })
+    }
+    let top = riser(mut b, c.foot, look.tall * s, c.away, 0.03 * s, 0.022, stems, c.start + 0.04, 0.03)
+    let h = facing(c.face, look.nod ?? 22.0)
+    let m = look.size * s
+    whorl(mut b, top, h, .{ n: 8, phase: c.spin }, .{ len: m, hw: 0.36 * m, tilt: (55.0, 70.0), cup: 0.7, outline: scene.mesh.ovate }, tones, c.start + 0.15, 0.03) { u, _ => lotus_tone(u) }
+    whorl(mut b, top.add_by(h, 0.01), h, .{ n: 8, phase: c.spin + TAU / 16.0 }, .{ len: 0.9 * m, hw: 0.32 * m, tilt: (22.0, 34.0), cup: 0.8, outline: scene.mesh.ovate }, tones, c.start + 0.17, 0.03) { u, _ => lotus_tone(u) }
+    b.dome(top.add_by(h, 0.03), h, 0.24 * m, 0.2 * m, gold, c.start + 0.19, 0.03)
+}
+
+priv fn lotus_tone(u: f64) -> scene.mesh.Tone { .{ tone: 0.12 + 0.88 * u.pow(1.3), ao: 0.7 + 0.55 * u } }
+
+// ---- legendary ----
+//
+// A legendary has to be found from the first camera, where its whole spot is seven glyphs wide and five high. So each fills that spot with one solid
+// shape nothing else in the garden has (a fan of flame, a little tree in five colours, a comet with its tail), in colours kept clear of white, and
+// stands on a pool of its own light. It is drawn cut out too (scene.plants.LEGEND_HALO).
+
+/// Light pooled on the turf round a legendary's foot: a low disc in its colours, bright in the middle and dim at its rim.
+priv fn pool(mut b: scene.mesh.Builder, c: scene.plant_forms.Ctx, tones: u16, r: f64) {
+    let wide = r * c.s
+    lathe(mut b, c.foot.add_by(base.UP, 0.015), base.UP, .{ nu: 2, nv: 8, tones, birth: c.start, sway: 0.0 },
+        { u => (wide * u, 0.035 * (1.0 - u * u)) },
+        { _, _ => 1.0 },
+        { u, _, _ => .{ tone: 0.75 - 0.5 * u, ao: 0.62 - 0.3 * u } })
+}
+
+/// A lily that burns: its petals are plumes of flame spread flat to the eye like a firebird's wings and tail, gold at the heart and red at their tips.
+priv fn phoenix(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let stems = stem_of(mut b, look)
+    let leaves = leaf_of(mut b, look)
+    let flame = b.ramp(look.petals)
+    let heart = if look.accent.len() > 0 { b.ramp(look.accent) } else { b.ramp(look.petals[look.petals.len() - 2..]) }
+    pool(mut b, c, flame, 0.34)
+    let tall = look.tall * s
+    let nodes: Vec<scene.mesh.Node> = []
+    for u in [0.0f64, 0.33, 0.67, 1.0] { nodes.push(.{ p: c.foot.add_by(base.UP, tall * u), t: base.UP, r: (0.036 - 0.012 * u) * s, birth: c.start + 0.13 * u, sway: 0.03 * u * u }) }
+    b.tube(nodes, stems, .{ span: 0.06, sides: 5 })
+    // Leaves like flames up the stem, thrown out to both sides across the eye's view.
+    for j in 0u32..8 {
+        let k = j.to_f64()
+        let u = 0.06 + 0.1 * k
+        let axis = c.side.mul((if j % 2 == 1 { 1.0 } else { -1.0 }) * (0.95 - 0.05 * k)).add_by(base.UP, 0.9 + 0.1 * k).add_by(c.face, 0.35 * ((j % 3).to_f64() - 1.0)).norm()
+        let tint = 0.25 + 0.3 * b.rand()
+        b.leaf(c.foot.add_by(base.UP, tall * u), axis, (0.3 - 0.016 * k) * s, 0.2, c.start + 0.1 * u, leaves, 0.03 * u, tint, .{ nu: 3, ao: 1.1 })
+    }
+    let top = c.foot.add_by(base.UP, tall)
+    let h = facing(c.face, look.nod ?? 64.0)
+    let up = face_rho(h, base.UP)
+    let m = look.size * s
+    // The plumes, by their angle round from straight up, their length and half width: a crest, two pairs of wings, and a tail that hangs.
+    let plumes: [(f64, f64, f64); 9] = [(0.0, 1.0, 0.19), (38.0, 0.96, 0.2), (-38.0, 0.96, 0.2), (78.0, 0.9, 0.2), (-78.0, 0.9, 0.2), (120.0, 0.62, 0.2), (-120.0, 0.62, 0.2), (160.0, 0.66, 0.15), (-160.0, 0.66, 0.15)]
+    for j in 0..9 {
+        let (deg, len, hw) = plumes[j]
+        b.petal(top, h, up.turn(h, deg * scene.mesh.RAD), .{ len: len * m, hw: hw * m, tilt: (80.0, 93.0), cup: 0.3, ruffle: 0.14, outline: scene.mesh.lance }, (4.0, 10.0), flame, c.start + 0.15 + 0.008 * j.to_f64(), 0.05, 8, 4) { u, v, _ =>
+            .{ tone: 0.9 - 0.85 * u.pow(0.8) + 0.08 * (1.0 - v.abs()), ao: 0.88 + 0.2 * (1.0 - u) }
+        }
+    }
+    // The heart: short pale flames that stand off the face, round a white-gold coal.
+    whorl(mut b, top.add_by(h, 0.01), h, .{ n: 5, rho: .Some(up), phase: 0.3, nu: 4, nv: 2 }, .{ len: 0.4 * m, hw: 0.13 * m, tilt: (30.0, 55.0), cup: 0.5, ruffle: 0.1, outline: scene.mesh.lance }, heart, c.start + 0.18, 0.05) { u, _ =>
+        .{ tone: 0.4 + 0.6 * u, ao: 1.1 + 0.2 * u }
+    }
+    ball(mut b, top.add_by(h, 0.035 * s), h, 0.1 * m, 0.8, .{ tones: heart, lo: 0.7, hi: 1.0, birth: c.start + 0.18, sway: 0.05, nu: 3, nv: 6 })
+}
+
+/// A little tree with a white stem and a round crown of glassy leaves in lobes, each lobe a different tint, like light through a window.
+priv fn sapling(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let bark = if look.accent.len() > 0 { b.ramp(look.accent) } else { b.ramp(["#3a3a40", "#a0a0b0", "#e0e8f0"]) }
+    let tints: Vec<u16> = []
+    for stops in look.tints { tints.push(b.ramp(stops)) }
+    if tints.len() == 0 { tints.push(b.ramp(look.petals)) }
+    pool(mut b, c, tints[0], 0.34)
+    let tall = look.tall * s
+    let fork = tall * 0.46
+    let nodes: Vec<scene.mesh.Node> = []
+    for u in [0.0f64, 0.25, 0.5, 0.75, 1.0] { nodes.push(.{ p: c.foot.add_by(base.UP, fork * u), t: base.UP, r: (0.06 - 0.022 * u) * s, birth: c.start + 0.12 * u, sway: 0.02 * u * u }) }
+    b.tube(nodes, bark, .{ span: 0.08, sides: 6, roots: 3.0, foot: c.foot.y })
+    // The lobes of the crown: where each sits against the trunk (aside, up, toward the eye) and its size. Together they fill the plant's whole spot.
+    let lobes: [(f64, f64, f64, f64); 5] = [(0.0, 0.8, 0.0, 0.19), (-0.195, 0.63, 0.03, 0.16), (0.195, 0.65, -0.02, 0.16), (-0.06, 0.56, 0.16, 0.14), (0.08, 0.58, -0.15, 0.14)]
+    for j in 0..5 {
+        let (aside, up, near, r) = lobes[j]
+        let k = j.to_f64()
+        let centre = c.foot.add_by(base.UP, up * tall).add_by(c.side, aside * s).add_by(c.face, near * s)
+        let from = c.foot.add_by(base.UP, fork * (0.8 + 0.05 * k))
+        stem(mut b, [from, from.mix(centre, 0.55), centre], 0.022 * s, bark, c.start + 0.1 + 0.01 * k, 0.03, 0.6, 4)
+        let tone = tints[j % tints.len()]
+        let wide = r * s
+        // A solid body, so the lobe is one mass of its tint, and panes of leaf standing out of it, bright at their tips.
+        ball(mut b, centre, base.UP, wide * 0.9, 0.92, .{ tones: tone, lo: 0.3, hi: 0.8, birth: c.start + 0.17 + 0.01 * k, sway: 0.03, nu: 4, nv: 7, kind: scene.BUSH })
+        for m in 0u32..8 {
+            let y = 1.0 - (m.to_f64() + 0.5) / 8.0 * 1.5
+            let ring = (1.0 - y * y).max(0.0).sqrt()
+            let w = c.spin + m.to_f64() * 2.4 + k
+            let d = base.v3(ring * w.sin(), y, ring * w.cos())
+            let tint = 0.45 + 0.35 * b.rand()
+            b.leaf(centre.add_by(d, wide * 0.6), d.add_by(base.UP, 0.25).norm(), wide * 0.45, 0.6, c.start + 0.2 + 0.01 * m.to_f64(), tone, 0.03 + 0.02 * up, tint, .{ nu: 2, ao: 1.15 })
+        }
+    }
+}
+
+/// The outline of a comet's point, sharp at its tip.
+priv fn ray(u: f64) -> f64 { (1.0 - u).max(0.03).pow(0.8) }
+
+/// A comet on a vine: a great star at the top, white at its heart, and its tail fanning down behind it in three strands that root in the ground.
+priv fn vine(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    let s = c.s
+    let head = b.ramp(look.petals)
+    let tail = if look.accent.len() > 0 { b.ramp(look.accent) } else { b.ramp(["#80d0ff", "#ffffff"]) }
+    let leaves = leaf_of(mut b, look)
+    pool(mut b, c, head, 0.32)
+    let tall = look.tall * s
+    let tip = c.foot.add_by(base.UP, tall).add_by(c.side, 0.05 * s)
+    // For each strand: how far to the side and toward the eye it roots, and its thickness.
+    let strands: [(f64, f64, f64); 3] = [(-0.26, 0.02, 0.046), (-0.15, -0.08, 0.034), (-0.03, 0.1, 0.03)]
+    let us: [f64; 8] = [0.0, 0.14, 0.3, 0.46, 0.62, 0.78, 0.92, 1.0]
+    for j in 0..3 {
+        let (aside, near, r) = strands[j]
+        let k = j.to_f64()
+        let ground = c.foot.add_by(c.side, aside * s).add_by(c.face, near * s)
+        // A strand thickens and brightens toward the head.
+        let nodes: Vec<scene.mesh.Node> = []
+        for i in 0..us.len() {
+            let u = us[i]
+            nodes.push(.{ p: thrown(ground, tip, u), t: thrown(ground, tip, u + 0.02).sub(thrown(ground, tip, u - 0.02)).norm(), r: (0.012 + (r - 0.012) * u * u) * s, birth: c.start + 0.14 * i.to_f64() / 7.0, sway: 0.05 * u * u })
+        }
+        b.tube(nodes, tail, .{ span: 0.06, sides: 4, origin: .Some(thrown(ground, tip, 0.0)) })
+        for m in 0..3 {
+            let u = 0.14 + 0.2 * m.to_f64() + 0.05 * k
+            let tangent = thrown(ground, tip, u + 0.02).sub(thrown(ground, tip, u - 0.02)).norm()
+            let out = tangent.cross(c.face).norm()
+            let tint = 0.2 + 0.2 * b.rand()
+            b.leaf(thrown(ground, tip, u), out.mul(if (m + j) % 2 == 1 { 1.0 } else { -1.0 }).add_by(tangent, 0.5).norm(), 0.11 * s, 0.45, c.start + 0.12 * u, leaves, 0.04 * u, tint, .{ nu: 2 })
+        }
+        // A small star rides each strand, smaller and dimmer the further it trails.
+        let small = look.size * s * (0.3 - 0.05 * k)
+        let hs = facing(c.face, 66.0)
+        whorl(mut b, thrown(ground, tip, 0.62 - 0.12 * k).add_by(base.UP, 0.03 * s).add_by(c.face, 0.03), hs, .{ n: 4, rho: .Some(face_rho(hs, base.UP)), phase: TAU / 8.0, nu: 2, nv: 2 },
+            .{ len: small, hw: 0.32 * small, tilt: (86.0, 90.0), cup: 0.1, outline: ray }, tail, c.start + 0.22, 0.05) { u, _ => .{ tone: 0.95 - 0.5 * u - 0.1 * k, ao: 1.1 - 0.1 * k } }
+    }
+    let h = facing(c.face, 66.0)
+    let m = look.size * s
+    let up = face_rho(h, base.UP)
+    // The head: four long points and four short between them, round a white heart.
+    whorl(mut b, tip, h, .{ n: 4, rho: .Some(up) }, .{ len: m, hw: 0.3 * m, tilt: (86.0, 90.0), cup: 0.1, outline: ray }, head, c.start + 0.2, 0.05) { u, v => comet_tone(u, v) }
+    whorl(mut b, tip.add_by(h, 0.01), h, .{ n: 4, rho: .Some(up), phase: TAU / 8.0, nu: 4, nv: 2 }, .{ len: 0.64 * m, hw: 0.28 * m, tilt: (80.0, 86.0), cup: 0.1, outline: ray }, head, c.start + 0.21, 0.05) { u, v => comet_tone(u, v) }
+    ball(mut b, tip.add_by(h, 0.03), h, 0.3 * m, 0.7, .{ tones: tail, lo: 0.9, hi: 1.0, birth: c.start + 0.2, sway: 0.05, nu: 3, nv: 6 })
+    // Dust between the strands, brightest near the head.
+    for j in 0u32..10 {
+        let f = j.to_f64() / 10.0
+        let aside = (0.02 - 0.26 * f + 0.1 * (b.rand() - 0.5)) * s
+        let near = 0.08 * (b.rand() - 0.5)
+        b.speck(c.foot.add_by(base.UP, tall * (0.9 - 0.6 * f)).add_by(c.side, aside).add_by(c.face, near), tail, c.start + 0.25, 0.04, 1.2 - 0.6 * f)
+    }
+}
+
+/// A place along a comet's strand. It leaves the ground off to one side, climbs steeply and levels into the head: the path of a thing thrown, seen from where it lands.
+priv fn thrown(ground: base.V3, tip: base.V3, u: f64) -> base.V3 {
+    let e = base.clamp01(u)
+    let rise = 1.0 - (1.0 - e).pow(2.2)
+    ground.mix(base.v3(tip.x, ground.y, tip.z), e.pow(1.3)).add_by(base.UP, (tip.y - ground.y) * rise)
+}
+
+priv fn comet_tone(u: f64, v: f64) -> scene.mesh.Tone { .{ tone: 0.25 + 0.75 * (1.0 - u) + 0.1 * (1.0 - v.abs()), ao: 0.95 + 0.4 * (1.0 - u) } }
+
+// ---- the middle distance ----
+
+/// A dish on a stem turned to the eye, a cone of blades from the ground, or a dome on a stalk.
+@derive(Copy, Eq)
+priv enum Shape { Cup, Cone, Cap }
+
+/// A form's shape in the middle distance, and how far it spreads, as its whole plant does.
+priv fn far_shape(form: str) -> (Shape, f64) {
+    match form {
+        "daisy" => (.Cup, 0.2)
+        "clover" => (.Cap, 0.16)
+        "tulip" => (.Cup, 0.13)
+        "tuft" => (.Cone, 0.2)
+        "mushroom" => (.Cap, 0.2)
+        "cup" => (.Cup, 0.14)
+        "bell" => (.Cup, 0.16)
+        "lavender" => (.Cone, 0.2)
+        "fern" => (.Cone, 0.26)
+        "sunflower" => (.Cup, 0.27)
+        "poppy" => (.Cup, 0.2)
+        "foxglove" => (.Cone, 0.1)
+        "trumpet" => (.Cup, 0.26)
+        "lily" => (.Cup, 0.24)
+        "crystal" => (.Cone, 0.22)
+        "glowcap" => (.Cap, 0.24)
+        "iris" => (.Cup, 0.2)
+        "star" => (.Cup, 0.28)
+        "orchid" => (.Cone, 0.13)
+        "rose" => (.Cup, 0.2)
+        "lotus" => (.Cup, 0.26)
+        "phoenix" => (.Cup, 0.3)
+        "sapling" => (.Cap, 0.3)
+        _ => (.Cup, 0.26)
+    }
+}
+
+/// The plant in the middle distance: like the land's far flowers, a stem and one six-sided shape in the plant's colours, as wide as the whole plant
+/// spreads. At a few cells across nothing more would show.
+pub fn far(mut b: scene.mesh.Builder, look: scene.plant_forms.Look, c: scene.plant_forms.Ctx) {
+    // Its one colour: the two stops of its petals just under the lightest, which lifts toward white. So a bed of the same species reads as one colour,
+    // and a mixed bed as a few clear ones.
+    let n = look.petals.len()
+    let tones = if n <= 2 { b.ramp(look.petals) } else { b.ramp(look.petals[n - 3..n - 1]) }
+    let (shape, spread) = far_shape(look.form)
+    let tall = look.tall * c.s
+    let wide = spread * c.s
+    if shape == .Cone {
+        let top = tall * 1.05
+        b.sheet({ u, v =>
+            let r = wide * 0.8
+            let k = 1.0 - u * 0.7
+            c.foot.add(base.v3(r * (v * PI).sin() * k, top * u, r * (v * PI).cos() * k))
+        }, 2, 6, tones, .{ origin: c.foot, birth: c.start, span: 0.2, sway: 0.03, closed: true }, { u, _, _ => .{ tone: 0.2 + 0.7 * u, ao: 0.6 + 0.5 * u } })
+        return
+    }
+    let cap = shape == .Cap
+    let top = c.foot.add_by(base.UP, if cap { tall * 0.9 } else { tall })
+    let stalk = if cap && look.accent.len() > 0 { b.ramp(look.accent) } else { stem_of(mut b, look) }
+    b.tube([.{ p: c.foot, t: base.UP, r: 0.02, birth: c.start, sway: 0.0 }, .{ p: top, t: base.UP, r: 0.02, birth: c.start + 0.13, sway: 0.03 }], stalk, .{ span: 0.06, sides: 3 })
+    let h = if cap { base.UP } else { facing(c.face, (look.nod ?? 30.0).max(30.0)) }
+    let rho = h.perp()
+    let tau = h.cross(rho)
+    b.sheet({ u, v => top.add_by(rho, wide * u * (v * PI).cos()).add_by(tau, wide * u * (v * PI).sin()).add_by(h, if cap { wide * 0.6 * (1.0 - u * u) } else { wide * 0.5 * u * u }) },
+        1, 6, tones, .{ origin: top, birth: c.start + 0.13, span: 0.17, sway: 0.03, closed: true }, { u, _, _ => .{ tone: 0.25 + 0.7 * u, ao: 0.6 + 0.5 * u } })
+    if c.rarity != .Common && c.rarity != .Uncommon {
+        let glow = if look.sparks.len() > 0 { b.ramp(look.sparks) } else { b.ramp(look.petals[n - 3..]) }
+        specks(mut b, c, glow, top.add_by(base.UP, 0.05), 0.22, 0.2, 2)
+    }
+}

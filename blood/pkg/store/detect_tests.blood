@@ -1,0 +1,840 @@
+namespace store.detect
+
+/// Friday 2027-01-15, 08:00 UTC.
+const T0: i64 = 1800000000000
+const SEC: i64 = 1000
+const STEP: i64 = 5000
+const MIN_MS: i64 = 60000
+const HOUR_MS: i64 = 3600000
+/// In the titles and the app names of the privacy test, and nowhere else.
+const MARKER: str = "QZXMARKERWQ"
+
+// A garden in UTC with the tracker available.
+priv fn garden() -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = store.schema.open_in_memory(base.zone.Zone.utc(), T0)?
+    store.settings.set_tracker_available(mut s, true)
+    s
+}
+
+priv fn garden_at(path: str, now: i64) -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = store.schema.open(path, base.zone.Zone.utc(), now)?
+    store.settings.set_tracker_available(mut s, true)
+    s
+}
+
+priv fn add(mut s: store.Store, name: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    store.subjects.create_subject(mut s, name, .None, .None, T0)?.id.clone()
+}
+
+priv fn set(mut s: store.Store, key: str, value: str) needs { std.sys.Fs } fails { rules.names.Refused } { store.settings.set_setting(mut s, key, value, T0)? }
+
+priv fn rule_named(mut s: store.Store, label: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    for r in store.rulebook.list_rules(mut s)? { if r.label == label { return r.id.clone() } }
+    fail store.refused("no rule ${label}")
+}
+
+priv fn map_rule(mut s: store.Store, subject: str, pattern: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let input = rules.RuleInput { kind: .Map, match_on: .Title, pattern: pattern.clone(), label: pattern.clone(), subject_id: .Some(subject.clone()) }
+    store.rulebook.create_rule(mut s, input, T0)?.id.clone()
+}
+
+priv fn of(state: rules.SampleState) -> rules.classify.Class { rules.classify.Class.of(state) }
+
+priv fn blocked(rule: str) -> rules.classify.Class { rules.classify.Class { state: .Distract, subject_id: .None, rule_id: .Some(rule.clone()) } }
+
+priv fn studying(subject: str) -> rules.classify.Class { rules.classify.Class { state: .Study, subject_id: .Some(subject.clone()), rule_id: .None } }
+
+// Applies `n` samples of `class`, one every 5 s after `from`, saving at each whole minute after T0, and gives the last one's time.
+priv fn feed(mut s: store.Store, class: rules.classify.Class, from: i64, n: i64) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    let at = from
+    for _ in 0..n {
+        at += STEP
+        apply_sample(mut s, class, at)?
+        if (at - T0) % MIN_MS == 0 { let _ = save(mut s, at)? }
+    }
+    at
+}
+
+// A session's row as words: "planted manual 780/60/60 run 720 points 13 ends 902", its end in seconds after `from`.
+priv fn row(mut s: store.Store, id: str, from: i64) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let r = s.rows("SELECT status, source, focused_s, idle_s, distracted_s, longest_run_s, points, ended_at FROM sessions WHERE id = ?1", [store.text(id)])?
+    let ends = if r.opt_int(0, 7)? is .Some(t) { "${(t - from) / SEC}" } else { "-" }
+    "${r.text(0, 0)?} ${r.text(0, 1)?} ${r.int(0, 2)?}/${r.int(0, 3)?}/${r.int(0, 4)?} run ${r.int(0, 5)?} points ${r.int(0, 6)?} ends ${ends}"
+}
+
+priv fn subject_in(mut s: store.Store, id: str) -> Option<str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.rows("SELECT subject_id FROM sessions WHERE id = ?1", [store.text(id)])?.opt_text(0, 0)?
+}
+
+priv fn seconds_in(mut s: store.Store, column: str, id: str) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.number("SELECT ${column} FROM sessions WHERE id = ?1", [store.text(id)])?
+}
+
+// A session's runs as words: each one's ends, in seconds after `from`, and what ended it.
+priv fn runs(mut s: store.Store, session: str, from: i64) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT started_at, ended_at, ended_by FROM runs WHERE session_id = ?1 ORDER BY started_at, id", [store.text(session)])?
+    let out = ""
+    for i in 0..rows.len() {
+        let one = "${(rows.int(i, 0)? - from) / SEC}-${(rows.int(i, 1)? - from) / SEC} ${rows.opt_text(i, 2)? ?? "open"}"
+        out = if out == "" { one } else { "${out}, ${one}" }
+    }
+    out
+}
+
+// The answers to the overlay's appearances, in order.
+priv fn answers(mut s: store.Store) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT response FROM blocks ORDER BY at, id", [])?
+    let out = ""
+    for i in 0..rows.len() {
+        let one = rows.opt_text(i, 0)? ?? "showing"
+        out = if out == "" { one } else { "${out} ${one}" }
+    }
+    out
+}
+
+// The rule of the appearance at this place in that order.
+priv fn block_rule(mut s: store.Store, i: u64) -> str needs { std.sys.Fs } fails { rules.names.Refused } { s.rows("SELECT rule_id FROM blocks ORDER BY at, id", [])?.text(i, 0)? }
+
+priv fn open_id(mut s: store.Store) -> str needs { std.sys.Fs } fails { rules.names.Refused } { if store.live.open_session(mut s)? is .Some(o) { o.id.clone() } else { "none" } }
+
+priv fn open_subject(mut s: store.Store) -> Option<str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    if store.live.open_session(mut s)? is .Some(o) { o.subject_id.clone() } else { .None }
+}
+
+// What the tracker told since this was last asked: the samples of each source, and the overlay and the inbox in order.
+@derive(Eq, Show)
+priv struct Heard { manual: i64, auto: i64, rest: str }
+
+priv fn heard(mut s: store.Store) -> Heard {
+    let out = Heard { manual: 0, auto: 0, rest: "" }
+    for e in store.take_events(mut s) {
+        let word: str = match e {
+            .Sample(one) => {
+                if one.source == .Manual { out.manual += 1 } else { out.auto += 1 }
+                ""
+            }
+            .Lockin(l) => "${if l.show { "+" } else { "-" }}${l.label}",
+            .Inbox(i) => "inbox ${i.count}",
+            .Tick(_) => "tick",
+            _ => "",
+        }
+        if word != "" { out.rest = if out.rest == "" { word } else { "${out.rest} ${word}" } }
+    }
+    out
+}
+
+priv fn respond_words(mut s: store.Store, answer: rules.BlockResponse, at: i64) -> str needs { std.sys.Fs } {
+    lockin_respond(mut s, answer, at) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn start_words(mut s: store.Store, subject: str, at: i64) -> str needs { std.sys.Fs } {
+    let _ = store.sessions.start_session(mut s, subject, at) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+// Starts a session and gives it its first sample, which covers no time and sets the origin.
+priv fn start(mut s: store.Store, subject: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let id = store.sessions.start_session(mut s, subject, T0)?.id.clone()
+    apply_sample(mut s, of(.Study), T0)?
+    id
+}
+
+// ---- manual sessions on samples ----
+
+test "a manual session follows its samples" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let ig = rule_named(mut s, "Instagram")?
+        set(mut s, "lockin.on", "0")?
+        let id = store.sessions.start_session(mut s, econ, T0)?.id.clone()
+        assert drive(mut s, T0)? == .Some(Driven { id: id.clone(), by: .Samples })
+        let _ = store.take_events(mut s)
+        // 12 minutes of study and neutral time, saved each minute.
+        apply_sample(mut s, of(.Study), T0)?
+        let at = feed(mut s, of(.Study), T0, 120)?
+        at = feed(mut s, of(.Neutral), at, 24)?
+        assert at == T0 + 12 * MIN_MS
+        // The origin's sample and 144 more, and a tick with each save.
+        assert heard(mut s) == (Heard { manual: 145, auto: 0, rest: "tick tick tick tick tick tick tick tick tick tick tick tick" })
+        let .Some(open) = store.live.open_session(mut s)? else { fail store.refused("none open") }
+        assert open.focused_s == 720 && open.points == 12 && open.state == .Some(.Neutral)
+        assert store.rows.subject(mut s, econ, at)?.points == 12
+        // A minute idle and a minute distracted: no focus, the run ends.
+        at = feed(mut s, of(.Idle), at, 12)?
+        at = feed(mut s, blocked(ig), at, 12)?
+        std.test.assert_eq("row", row(mut s, id, T0)?, "open manual 720/60/60 run 720 points 12 ends -")
+        std.test.assert_eq("runs", runs(mut s, id, T0)?, "0-720 idle")
+        // A minute more of study, then Stop. The clock's seconds count nothing once samples drive it.
+        at = feed(mut s, of(.Study), at, 12)?
+        let done = store.sessions.stop_session(mut s, 999, at + 2 * SEC)?
+        assert done.stopped.counted && done.stopped.session.focused_s == 780 && done.tick.focused_s == 780
+        // A session that samples drive ends at its Stop.
+        std.test.assert_eq("row", row(mut s, id, T0)?, "planted manual 780/60/60 run 720 points 13 ends 902")
+        std.test.assert_eq("runs", runs(mut s, id, T0)?, "0-720 idle, 840-900 stop")
+        let days = s.rows("SELECT date, focused_s FROM session_days WHERE session_id = ?1", [store.text(id)])?
+        assert days.len() == 1 && days.text(0, 0)? == "2027-01-15" && days.int(0, 1)? == 780
+    }
+}
+
+test "the run bonus follows the runs" {
+    provide { std.sys.Host } {
+        // 40 unbroken minutes: minutes 26 to 40 get x1.25.
+        let a = garden()?
+        defer store.Store.close(move a)
+        let econ = add(mut a, "Econ")?
+        let _ = start(mut a, econ)?
+        let at = feed(mut a, of(.Study), T0, 480)?
+        let done = store.sessions.stop_session(mut a, 0, at)?
+        assert done.stopped.session.focused_s == 2400 && done.stopped.session.points == 43
+
+        // 20 minutes, one idle sample, 20 minutes: no run passes 25 minutes.
+        let b = garden()?
+        defer store.Store.close(move b)
+        let econ = add(mut b, "Econ")?
+        let id = start(mut b, econ)?
+        let at = feed(mut b, of(.Study), T0, 240)?
+        at = feed(mut b, of(.Idle), at, 1)?
+        at = feed(mut b, of(.Study), at, 240)?
+        let done = store.sessions.stop_session(mut b, 0, at)?
+        assert done.stopped.session.focused_s == 2400 && done.stopped.session.points == 40
+        assert seconds_in(mut b, "longest_run_s", id)? == 1200
+
+        // A sleep gap ends the run too, and counts nothing.
+        let c = garden()?
+        defer store.Store.close(move c)
+        let econ = add(mut c, "Econ")?
+        let id = start(mut c, econ)?
+        let at = feed(mut c, of(.Study), T0, 240)?
+        at += 31 * SEC
+        apply_sample(mut c, of(.Study), at)?
+        at = feed(mut c, of(.Study), at, 240)?
+        let done = store.sessions.stop_session(mut c, 0, at)?
+        assert done.stopped.session.focused_s == 2400 && done.stopped.session.points == 40
+        std.test.assert_eq("runs", runs(mut c, id, T0)?, "0-1200 sleep, 1231-2431 stop")
+    }
+}
+
+test "with the tracker off a session keeps the clock" {
+    provide { std.sys.Host } {
+        for off in ["setting", "unavailable"] {
+            let s = garden()?
+            defer store.Store.close(move s)
+            if off == "setting" { set(mut s, "tracker.on", "0")? } else { store.settings.set_tracker_available(mut s, false) }
+            let econ = add(mut s, "Econ")?
+            let id = store.sessions.start_session(mut s, econ, T0)?.id.clone()
+            assert drive(mut s, T0)? == .Some(Driven { id: id.clone(), by: .Clock })
+            let _ = store.take_events(mut s)
+            // Samples count nothing and open nothing.
+            let _ = feed(mut s, of(.Idle), T0, 12)?
+            assert store.take_events(mut s).len() == 0
+            for m: i64 in 1..=12 { let _ = store.sessions.tick(mut s, 60, T0 + m * MIN_MS)? }
+            let done = store.sessions.stop_session(mut s, 0, T0 + 12 * MIN_MS)?
+            assert done.stopped.session.focused_s == 720 && done.stopped.session.points == 12 && done.stopped.session.idle_s == 0
+            std.test.assert_eq("runs", runs(mut s, id, T0)?, "0-720 stop")
+            std.test.assert_eq("row", row(mut s, id, T0)?, "planted manual 720/0/0 run 720 points 12 ends 720")
+        }
+    }
+}
+
+test "a manual session never ends before its own runs" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        set(mut s, "lockin.on", "0")?
+        let first = store.sessions.start_session(mut s, econ, T0)?.id.clone()
+        // 11 minutes, 20 asleep, 5 more.
+        let at = feed(mut s, of(.Study), T0, 132)?
+        at = feed(mut s, of(.Study), at + 20 * MIN_MS, 60)?
+        let _ = store.sessions.stop_session(mut s, 0, at)?
+        assert s.number("SELECT MAX(ended_at) FROM runs WHERE session_id = ?1", [store.text(first)])? == at
+        assert seconds_in(mut s, "ended_at", first)? == at
+        // A launch close with no memory ends it at its last run's saved end, at the least.
+        let second = store.sessions.start_session(mut s, econ, at + HOUR_MS)?.id.clone()
+        let t = feed(mut s, of(.Study), at + HOUR_MS, 132)?
+        t = feed(mut s, of(.Study), t + 20 * MIN_MS, 24)?
+        let _ = save(mut s, t)?
+        let _ = store.sessions.close_open_sessions(mut s, t + HOUR_MS)?
+        assert s.number("SELECT MAX(ended_at) FROM runs WHERE session_id = ?1", [store.text(second)])? == t
+        assert seconds_in(mut s, "ended_at", second)? == t
+    }
+}
+
+// ---- auto sessions ----
+
+test "an auto session opens on study and closes to the inbox" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let chinese = add(mut s, "Chinese")?
+        let hsk = map_rule(mut s, chinese, "HSK")?
+        let _ = store.take_events(mut s)
+        // NEUTRAL and IDLE open nothing.
+        let at = feed(mut s, of(.Neutral), T0, 3)?
+        at = feed(mut s, of(.Idle), at, 3)?
+        assert open_id(mut s)? == "none" && store.take_events(mut s).len() == 0
+        // A STUDY sample opens one at its time, and covers nothing.
+        let study = rules.classify.Class { state: .Study, subject_id: .Some(chinese.clone()), rule_id: .Some(hsk) }
+        let opened = at + STEP
+        at = feed(mut s, study, at, 145)?
+        let .Some(open) = store.live.open_session(mut s)? else { fail store.refused("none open") }
+        assert open.source == .Auto && open.started_at == opened && open.focused_s == 720 && open.subject_id == .Some(chinese.clone())
+        assert drive(mut s, at)? == .Some(Driven { id: open.id.clone(), by: .Auto })
+        let last_study = at
+        // NEUTRAL time is not focus and ends the run; five minutes on, it closes.
+        at = feed(mut s, of(.Neutral), at, 59)?
+        assert open_id(mut s)? == open.id
+        let _ = save(mut s, last_study + 300 * SEC - 1)?
+        assert open_id(mut s)? == open.id
+        assert save(mut s, last_study + 300 * SEC)?.is_none()
+        assert open_id(mut s)? == "none" && at < last_study + 300 * SEC
+        std.test.assert_eq("row", row(mut s, open.id, opened)?, "inbox auto 720/0/0 run 720 points 0 ends 720")
+        assert subject_in(mut s, open.id)? == .Some(chinese.clone())
+        std.test.assert_eq("runs", runs(mut s, open.id, opened)?, "0-720 neutral")
+        // It credits nothing until it is planted.
+        assert s.number("SELECT COALESCE(SUM(total_points), 0) FROM tree", [])? == 0 && store.rows.subject(mut s, chinese, at)?.points == 0
+        assert s.number("SELECT COUNT(*) FROM session_days", [])? == 0 && store.days.day_row(mut s, "2027-01-15")?.is_none()
+        let told = heard(mut s)
+        assert told.rest == "inbox 1" && told.manual == 0 && told.auto == 145 + 59
+        assert store.rows.inbox_count(mut s)? == 1 && store.read.get_garden(mut s, .None, at)?.inbox_count == 1
+        let inbox = store.inbox.list_inbox(mut s)?
+        assert inbox.len() == 1
+        assert inbox[0] == (rules.InboxSession {
+            id: open.id.clone(), subject_id: .Some(chinese.clone()), started_at: opened, ended_at: last_study, focused_s: 720, idle_s: 0, distracted_s: 0, longest_run_s: 720,
+            runs: [rules.Run { started_at: opened, ended_at: last_study }],
+        })
+    }
+}
+
+test "a short auto session is discarded and the next study opens another" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let at = feed(mut s, of(.Study), T0, 61)?
+        let first = open_id(mut s)?
+        let last_study = at
+        // Idle and distracted time after the last STUDY sample is not kept.
+        let _ = feed(mut s, of(.Idle), at, 6)?
+        assert seconds_in(mut s, "idle_s", first)? == 0
+        // Past five minutes, the next sample closes it first.
+        at = last_study + 300 * SEC + STEP
+        apply_sample(mut s, of(.Study), at)?
+        std.test.assert_eq("row", row(mut s, first, T0 + STEP)?, "discarded auto 300/0/0 run 300 points 0 ends 300")
+        assert subject_in(mut s, first)?.is_none() && seconds_in(mut s, "started_at", first)? == T0 + STEP
+        let second = open_id(mut s)?
+        assert second != first && second != "none" && seconds_in(mut s, "started_at", second)? == at
+        assert s.number("SELECT COUNT(*) FROM sessions", [])? == 2
+        assert heard(mut s).rest == ""
+    }
+}
+
+test "an auto session takes the subject it saw most" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = add(mut s, "A")?
+        let b = add(mut s, "B")?
+        // Opened by A, which covers nothing, then B 10 s and A 10 s: a tie goes to the one seen first.
+        let at = feed(mut s, studying(a), T0, 1)?
+        at = feed(mut s, studying(b), at, 2)?
+        assert open_subject(mut s)? == .Some(b.clone())
+        at = feed(mut s, studying(a), at, 2)?
+        assert open_subject(mut s)? == .Some(a.clone())
+        at = feed(mut s, studying(b), at, 1)?
+        assert open_subject(mut s)? == .Some(b.clone())
+        // Unmapped STUDY time counts as focus but names no subject.
+        at = feed(mut s, of(.Study), at, 100)?
+        assert open_subject(mut s)? == .Some(b.clone())
+        let id = open_id(mut s)?
+        let _ = save(mut s, at)?
+        assert subject_in(mut s, id)? == .Some(b.clone())
+
+        // With no map rule seen, it is Unsorted.
+        let t = garden()?
+        defer store.Store.close(move t)
+        let at = feed(mut t, of(.Study), T0, 200)?
+        let id = open_id(mut t)?
+        let _ = store.sessions.stop_session(mut t, 0, at)?
+        assert subject_in(mut t, id)?.is_none() && row(mut t, id, T0)?.starts_with("inbox ")
+    }
+}
+
+test "a manual start closes an open auto session" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let at = feed(mut s, of(.Study), T0, 145)?
+        let auto = open_id(mut s)?
+        at = feed(mut s, of(.Neutral), at, 4)?
+        let _ = store.take_events(mut s)
+        let manual = store.sessions.start_session(mut s, econ, at)?
+        std.test.assert_eq("row", row(mut s, auto, T0)?, "inbox auto 720/0/0 run 720 points 0 ends 725")
+        std.test.assert_eq("runs", runs(mut s, auto, T0)?, "5-725 neutral")
+        assert open_id(mut s)? == manual.id && drive(mut s, at)? == .Some(Driven { id: manual.id.clone(), by: .Samples })
+        assert heard(mut s).rest == "inbox 1"
+
+        // Archived subjects are refused before anything closes.
+        let t = garden()?
+        defer store.Store.close(move t)
+        let old = add(mut t, "Old")?
+        store.subjects.archive_subject(mut t, old, true, T0)?
+        let _ = feed(mut t, of(.Study), T0, 10)?
+        let auto = open_id(mut t)?
+        assert start_words(mut t, old, T0 + MIN_MS) == store.ARCHIVED
+        assert row(mut t, auto, T0)?.starts_with("open ")
+    }
+}
+
+// The first visit: a detected session left open.
+priv fn left_open(path: str) -> str needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = garden_at(path, T0)?
+    defer store.Store.close(move s)
+    let _ = feed(mut s, of(.Study), T0, 160)?
+    open_id(mut s)?
+}
+
+test "stop and a launch close an auto session" {
+    provide { std.sys.Host } {
+        // Stop: it closes at its last STUDY sample, crediting nothing.
+        let s = garden()?
+        defer store.Store.close(move s)
+        let at = feed(mut s, of(.Study), T0, 145)?
+        let id = open_id(mut s)?
+        let done = store.sessions.stop_session(mut s, 0, at + 20 * SEC)?
+        assert done.stopped.counted && done.stopped.planted.is_none() && done.goal.is_none()
+        assert done.stopped.session.source == .Auto && done.tick.points_delta == 0
+        std.test.assert_eq("row", row(mut s, id, T0)?, "inbox auto 720/0/0 run 720 points 0 ends 725")
+        std.test.assert_eq("runs", runs(mut s, id, T0)?, "5-725 stop")
+
+        // A launch: the next one closes it where its row stood at the last save, 13 minutes in.
+        let temp = std.test.TempDir.with_prefix("detect")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("garden.db")?
+        let id = left_open(path)?
+        let t = garden_at(path, T0 + HOUR_MS)?
+        defer store.Store.close(move t)
+        assert store.sessions.close_open_sessions(mut t, T0 + HOUR_MS)? == 1
+        std.test.assert_eq("row", row(mut t, id, T0)?, "inbox auto 775/0/0 run 775 points 0 ends 780")
+        std.test.assert_eq("runs", runs(mut t, id, T0)?, "5-780 restart")
+        assert open_id(mut t)? == "none"
+    }
+}
+
+test "an auto session never shows the overlay" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let yt = rule_named(mut s, "YouTube")?
+        let at = feed(mut s, of(.Study), T0, 20)?
+        at = feed(mut s, blocked(yt), at, 20)?
+        let id = open_id(mut s)?
+        assert answers(mut s)? == "" && heard(mut s).rest == ""
+        assert lockin_showing(mut s, at)?.is_none()
+        assert respond_words(mut s, .Back, at) == rules.engine.NOT_SHOWING
+        // Distracted time between STUDY samples is kept.
+        at = feed(mut s, of(.Study), at, 1)?
+        let _ = save(mut s, at)?
+        assert seconds_in(mut s, "distracted_s", id)? == 100
+    }
+}
+
+test "a refused start keeps the open auto session" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let gone = add(mut s, "Gone")?
+        let archived = add(mut s, "Resting")?
+        store.subjects.delete_subject(mut s, gone, T0)?
+        store.subjects.archive_subject(mut s, archived, true, T0)?
+        // 4 minutes, saved each minute, and 45 s more, not saved yet.
+        let at = feed(mut s, studying(econ), T0, 48)?
+        let id = open_id(mut s)?
+        at = feed(mut s, studying(econ), at, 9)?
+        assert start_words(mut s, gone, at + SEC) == "That subject is gone."
+        assert start_words(mut s, archived, at + 2 * SEC) != ""
+        apply_sample(mut s, studying(econ), at + STEP)?
+        assert open_id(mut s)? == id
+        // It goes on, and keeps its unsaved time.
+        let _ = save(mut s, at + STEP)?
+        assert seconds_in(mut s, "focused_s", id)? == 47 * 5 + 9 * 5 + 5
+    }
+}
+
+// ---- lock-in ----
+
+test "lock-in shows once per appearance and listens to its answers" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let yt = rule_named(mut s, "YouTube")?
+        let ig = rule_named(mut s, "Instagram")?
+        let on_yt = blocked(yt)
+        let id = start(mut s, econ)?
+        let at = feed(mut s, of(.Study), T0, 12)?
+        let _ = store.take_events(mut s)
+
+        // It shows, and a second sample of the same app adds nothing.
+        at = feed(mut s, on_yt, at, 3)?
+        assert answers(mut s)? == "showing" && block_rule(mut s, 0)? == yt
+        std.test.assert_eq("told", heard(mut s).rest, "+YouTube")
+        let .Some(shown) = lockin_showing(mut s, at)? else { fail store.refused("not showing") }
+        // Today's goal is 2 hours and nothing is counted yet.
+        assert shown.show && shown.label == "YouTube" && shown.goal_left_s == 7200
+        assert shown.block_id == s.rows("SELECT id FROM blocks", [])?.text(0, 0)?
+        // An IDLE sample leaves it up, and a NEUTRAL one closes it, ignored.
+        at = feed(mut s, of(.Idle), at, 1)?
+        assert answers(mut s)? == "showing" && heard(mut s).rest == ""
+        at = feed(mut s, of(.Neutral), at, 1)?
+        assert answers(mut s)? == "ignored" && heard(mut s).rest == "-YouTube"
+        assert lockin_showing(mut s, at)?.is_none()
+
+        // Back to work: quiet for 10 s, then a new appearance.
+        at = feed(mut s, on_yt, at, 1)?
+        lockin_respond(mut s, .Back, at)?
+        let answered = at
+        assert answers(mut s)? == "ignored back" && s.number("SELECT responded_at FROM blocks WHERE response = 'back'", [])? == at
+        at = feed(mut s, on_yt, at, 1)?
+        assert answers(mut s)? == "ignored back"
+        at = feed(mut s, on_yt, at, 1)?
+        assert at == answered + 10 * SEC && answers(mut s)? == "ignored back showing"
+        std.test.assert_eq("told", heard(mut s).rest, "+YouTube -YouTube +YouTube")
+
+        // Allow 5 min: that rule is quiet for 5 minutes, and another rule is not.
+        lockin_respond(mut s, .Allow5, at)?
+        let allowed = at
+        assert answers(mut s)? == "ignored back allow5"
+        at = feed(mut s, on_yt, at, 58)?
+        assert answers(mut s)? == "ignored back allow5"
+        at = feed(mut s, blocked(ig), at, 1)?
+        assert answers(mut s)? == "ignored back allow5 showing" && block_rule(mut s, 3)? == ig
+        // While one shows nothing new starts, whatever the rule: another blocked app keeps it up.
+        at = feed(mut s, on_yt, at, 1)?
+        assert at == allowed + 300 * SEC && answers(mut s)? == "ignored back allow5 showing"
+        let _ = store.take_events(mut s)
+        let words = ""
+        let _ = rules.engine.parse_answer("later") catch { rules.names.Refused { message } => { words = message.clone(); rules.BlockResponse.Ignored } }
+        assert words == rules.engine.BAD_ANSWER
+        assert respond_words(mut s, .Ignored, at) == rules.engine.BAD_ANSWER
+
+        // Lock-in off: the overlay goes and does not come back.
+        set(mut s, "lockin.on", "0")?
+        at = feed(mut s, on_yt, at, 3)?
+        assert answers(mut s)? == "ignored back allow5 ignored"
+        assert std.text.replace(heard(mut s).rest, " tick", "") == "-Instagram"
+        assert respond_words(mut s, .Back, at) == rules.engine.NOT_SHOWING
+        // On again; Stop while it shows closes it, ignored.
+        set(mut s, "lockin.on", "1")?
+        at = feed(mut s, on_yt, at, 1)?
+        assert answers(mut s)? == "ignored back allow5 ignored showing"
+        let done = store.sessions.stop_session(mut s, 0, at)?
+        assert answers(mut s)? == "ignored back allow5 ignored ignored"
+        std.test.assert_eq("told", std.text.replace(heard(mut s).rest, " tick", ""), "+YouTube -YouTube")
+        // Distracted time is the DISTRACT samples' time.
+        assert done.stopped.session.distracted_s == (3 + 1 + 1 + 1 + 58 + 1 + 1 + 3 + 1) * 5
+        assert s.number("SELECT COUNT(*) FROM blocks WHERE session_id = ?1", [store.text(id)])? == 5
+    }
+}
+
+test "sitting still in front of a blocked app counts as being there" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let on_yt = blocked(rule_named(mut s, "YouTube")?)
+        let _ = start(mut s, econ)?
+        let at = feed(mut s, on_yt, T0, 1)?
+        at = feed(mut s, of(.Idle), at, 30)?
+        assert answers(mut s)? == "showing"
+        // Allow 5 min, and a video watched with no hand on the mouse: it is back when they are over.
+        lockin_respond(mut s, .Allow5, at)?
+        at = feed(mut s, on_yt, at, 24)?
+        at = feed(mut s, of(.Idle), at, 35)?
+        assert answers(mut s)? == "allow5"
+        at = feed(mut s, of(.Idle), at, 1)?
+        assert answers(mut s)? == "allow5 showing"
+        at = feed(mut s, of(.Neutral), at, 1)?
+        at = feed(mut s, of(.Idle), at, 3)?
+        assert answers(mut s)? == "allow5 ignored"
+        // With the tracker let go, what was in front before is not known any more.
+        at = feed(mut s, on_yt, at, 1)?
+        to_clock(mut s, at)?
+        to_samples(mut s)?
+        at = feed(mut s, of(.Idle), at, 3)?
+        assert answers(mut s)? == "allow5 ignored ignored"
+        // Idle time is counted as before.
+        let done = store.sessions.stop_session(mut s, 0, at)?
+        assert done.stopped.session.distracted_s == (1 + 24 + 1) * 5 && done.stopped.session.idle_s == (30 + 35 + 1 + 3 + 2) * 5
+    }
+}
+
+test "allow 5 min is over at the next start" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let on_yt = blocked(rule_named(mut s, "YouTube")?)
+        let _ = store.sessions.start_session(mut s, econ, T0)?
+        let at = feed(mut s, on_yt, T0, 1)?
+        lockin_respond(mut s, .Allow5, at)?
+        at = feed(mut s, on_yt, at, 3)?
+        // It holds with the tracker off and on.
+        to_clock(mut s, at)?
+        to_samples(mut s)?
+        at = feed(mut s, on_yt, at, 3)?
+        assert answers(mut s)? == "allow5"
+        let _ = store.sessions.stop_session(mut s, 0, at)?
+        let _ = store.sessions.start_session(mut s, econ, at)?
+        let _ = feed(mut s, on_yt, at, 1)?
+        assert answers(mut s)? == "allow5 showing"
+    }
+}
+
+test "an appearance keeps the name its rule had when it came" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let yt = rule_named(mut s, "YouTube")?
+        let _ = start(mut s, econ)?
+        let at = feed(mut s, blocked(yt), T0, 1)?
+        let _ = store.take_events(mut s)
+        let _ = store.rulebook.update_rule(mut s, yt, rules.RulePatch { label: .Some("Videos") }, at)?
+        let .Some(shown) = lockin_showing(mut s, at)? else { fail store.refused("not showing") }
+        assert shown.label == "YouTube"
+        at = feed(mut s, of(.Neutral), at, 1)?
+        std.test.assert_eq("told", heard(mut s).rest, "-YouTube")
+        at = feed(mut s, blocked(yt), at, 1)?
+        std.test.assert_eq("told of the next", heard(mut s).rest, "+Videos")
+    }
+}
+
+test "a launch close ignores the appearance left showing" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let discord = rule_named(mut s, "Discord")?
+        let _ = store.sessions.start_session(mut s, econ, T0)?
+        let at = feed(mut s, of(.Study), T0, 12)?
+        let _ = feed(mut s, blocked(discord), at, 2)?
+        assert answers(mut s)? == "showing" && block_rule(mut s, 0)? == discord
+        let _ = store.sessions.close_open_sessions(mut s, at + HOUR_MS)?
+        assert answers(mut s)? == "ignored"
+    }
+}
+
+test "a sample that cannot be written changes nothing" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let yt = rule_named(mut s, "YouTube")?
+        let id = start(mut s, econ)?
+        let at = feed(mut s, of(.Study), T0, 11)?
+        let _ = store.take_events(mut s)
+        s.script("CREATE TRIGGER no_blocks BEFORE INSERT ON blocks BEGIN SELECT RAISE(ABORT, 'no'); END")?
+        let words = ""
+        apply_sample(mut s, blocked(yt), at + STEP) catch { rules.names.Refused { message } => { words = message.clone() } }
+        assert words != "" && store.take_events(mut s).len() == 0 && lockin_showing(mut s, at)?.is_none()
+        // The same sample counts once it can be written.
+        s.script("DROP TRIGGER no_blocks")?
+        at = feed(mut s, blocked(yt), at, 1)?
+        assert answers(mut s)? == "showing"
+        std.test.assert_eq("runs", runs(mut s, id, T0)?, "0-55 distract")
+    }
+}
+
+// ---- the clock and the tracker ----
+
+// Classes what the tracker read and applies it, as the app does.
+priv fn read_one(mut s: store.Store, app: str, title: str, idle_s: i64, at: i64) -> rules.SampleState needs { std.sys.Fs } fails { rules.names.Refused } {
+    let class = store.rulebook.classifier(mut s)?.classify(rules.classify.Sample { app: app.clone(), title: title.clone(), idle_s })
+    apply_sample(mut s, class, at)?
+    class.state
+}
+
+test "a session is handed between the clock and the tracker" {
+    let docs = "Essay - Google Docs"
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let _ = store.sessions.start_session(mut s, econ, T0)?
+        let _ = store.take_events(mut s)
+        // Five minutes on samples. The first covers 0 and sets the origin.
+        let at = T0
+        let _ = read_one(mut s, "chrome", docs, 0, at)?
+        for _ in 0..60 {
+            at += STEP
+            assert read_one(mut s, "chrome", docs, 0, at)? == .Study
+        }
+        assert save(mut s, at)?.is_some()
+        // The tracker goes away: the clock takes over from here.
+        store.settings.set_tracker_available(mut s, false)
+        to_clock(mut s, at)?
+        assert (if drive(mut s, at)? is .Some(d) { d.by == .Clock } else { false })
+        assert save(mut s, at)?.is_none()
+        // Samples now count nothing, and the clock ticks each minute.
+        let _ = read_one(mut s, "chrome", docs, 0, at + STEP)?
+        for m: i64 in 1..=4 { let _ = store.sessions.tick(mut s, 60, at + m * MIN_MS)? }
+        let last = store.sessions.tick(mut s, 60, at + 5 * MIN_MS)?
+        assert last.tick.focused_s == 600 && last.tick.total_points == 10
+        // The tracker is back: samples take over, and the first covers 0, as a session's first does.
+        at += 5 * MIN_MS
+        store.settings.set_tracker_available(mut s, true)
+        to_samples(mut s)?
+        assert (if drive(mut s, at)? is .Some(d) { d.by == .Samples } else { false })
+        for _ in 0..13 {
+            at += STEP
+            let _ = read_one(mut s, "chrome", docs, 0, at)?
+        }
+        let done = store.sessions.stop_session(mut s, 0, at)?
+        assert done.stopped.session.focused_s == 660 && done.stopped.session.points == 11
+        assert heard(mut s).manual == 74
+    }
+}
+
+// ---- privacy ----
+
+// Whether `marker`, in lower case, is among these bytes in any letter case, as UTF-8 or as UTF-16.
+priv fn holds(bytes: [u8], marker: str) -> bool {
+    let want: [u8] = marker
+    for step in [1u64, 2] {
+        let span = (want.len() - 1) * step + 1
+        if bytes.len() < span { continue }
+        for i in 0..(bytes.len() - span + 1) {
+            let k: u64 = 0
+            while k < want.len() && low(bytes[i + k * step]) == want[k] && (step == 1 || k == 0 || bytes[i + k * step - 1] == 0) { k += 1 }
+            if k == want.len() { return true }
+        }
+    }
+    false
+}
+
+priv fn low(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+// Reads every file of the folder, holds that the marker is in none of them, and gives their names.
+priv fn clean_files(dir: str, marker: str) -> Vec<str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(dir) catch { _ => fail store.refused("cannot list") } {
+        let name = entry.name.clone()
+        let bytes = std.sys.Fs.read("${dir}/${name}") catch { _ => fail store.refused("cannot read ${name}") }
+        if holds(bytes, marker) { fail store.refused("${name} holds the marker") }
+        out.push(name.clone())
+    }
+    out
+}
+
+// What the tracker reads through the privacy test: the marker in each title, as it is and in lower case, and in each app's name.
+priv struct Reader { n: i64, at: i64, told: Vec<str> }
+
+// Reads `count` samples. `title` picks one from the sample's number, or is always the first.
+priv fn read_many(mut s: store.Store, mut r: Reader, count: i64, mixed: bool) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let titles: Vec<str> = ["HSK 4 notes - Google Docs", "lecture - YouTube", "HSK listening - YouTube", "Instagram", "search - Google Search", "notepad"]
+    let lower = rules.classify.lower(MARKER)
+    for _ in 0..count {
+        r.at += STEP
+        r.n += 1
+        let k = if mixed { r.n } else { 0 }
+        let title = titles[(k % 6).to_u64()]
+        let _ = read_one(mut s, "chrome-${MARKER}-${k}", "${title} ${MARKER} ${k} ${lower}", if r.n % 17 == 0 { 500 } else { 0 }, r.at)?
+        if (r.at - T0) % MIN_MS == 0 { let _ = save(mut s, r.at)? }
+    }
+    keep_told(mut s, mut r)
+}
+
+priv fn keep_told(mut s: store.Store, mut r: Reader) { for e in store.take_events(mut s) { r.told.push("${e}") } }
+
+// A garden whose tracker read the marker in every title: detected and manual sessions, every class, lock-in and the inbox. All it says is checked while it is open.
+priv fn marked_visit(dir: str, path: str, lower: str) needs { std.sys.Fs, std.sys.Random, std.test.Asserts } fails { rules.names.Refused } {
+    let s = garden_at(path, T0)?
+    defer store.Store.close(move s)
+    // The 2,300 commits below write the same bytes whether or not each waits for the disk, and that wait is most of this test's time on a slow one.
+    s.script("PRAGMA synchronous = OFF")?
+    let chinese = add(mut s, "Chinese")?
+    let _ = map_rule(mut s, chinese, "HSK")?
+    let r = Reader { n: 0, at: T0, told: [] }
+    // A detected session of mostly STUDY, to the inbox; then a manual one of everything.
+    read_many(mut s, mut r, 400, false)?
+    read_many(mut s, mut r, 400, true)?
+    r.at += 6 * MIN_MS
+    let _ = save(mut s, r.at)?
+    let econ = add(mut s, "Econ")?
+    let _ = store.sessions.start_session(mut s, econ, r.at)?
+    read_many(mut s, mut r, 2000, true)?
+    let _ = respond_words(mut s, .Back, r.at)
+    read_many(mut s, mut r, 200, true)?
+    let _ = respond_words(mut s, .Allow5, r.at)
+    read_many(mut s, mut r, 200, true)?
+    let _ = store.sessions.stop_session(mut s, 0, r.at)?
+    // More detected sessions, then the inbox: split, plant, discard.
+    for _ in 0..3 {
+        read_many(mut s, mut r, 200, false)?
+        r.at += 6 * MIN_MS
+        let _ = save(mut s, r.at)?
+    }
+    let inbox = store.inbox.list_inbox(mut s)?
+    assert inbox.len() >= 3
+    let mid = (inbox[0].started_at + inbox[0].ended_at) / 2
+    let _ = store.inbox.resolve_inbox(mut s, inbox[0].id, .Split, .None, .Some(mid), r.at)?
+    let inbox = store.inbox.list_inbox(mut s)?
+    let _ = store.inbox.resolve_inbox(mut s, inbox[0].id, .Plant, .Some(chinese.clone()), .None, r.at)?
+    let _ = store.inbox.resolve_inbox(mut s, inbox[1].id, .Discard, .None, .None, r.at)?
+    keep_told(mut s, mut r)
+    // Lock-in ran.
+    assert s.number("SELECT COUNT(*) FROM blocks", [])? > 0
+
+    // Every text cell of every table.
+    let tables = s.rows("SELECT name FROM sqlite_master WHERE type = 'table'", [])?
+    let cells: i64 = 0
+    for t in 0..tables.len() {
+        let table = tables.text(t, 0)?
+        let set = s.db.query_params("SELECT * FROM \"${table}\"", []) catch { e => fail store.db_failed(e) }
+        for i in 0..set.rows.len() {
+            for c in 0..set.columns.len() {
+                if set.cell(i, c) is .Some(cell) {
+                    if cell is .Text(b) {
+                        cells += 1
+                        assert !holds(b.view_of(), lower)
+                    }
+                }
+            }
+        }
+    }
+    assert cells > 100
+    // Everything it told.
+    assert r.told.len() > 1000
+    for one in r.told { assert !holds(one, lower) }
+    // What the Stats screen reads, and the export, which holds those same rows.
+    let stats = "${store.stats.read(mut s, r.at)?}"
+    assert stats.len() > 1000 && !holds(stats, lower)
+    let saved = store.stats.save_new(dir, store.stats.export_name("2027-01-15"), store.stats.export(mut s, r.at)?)?
+    let size = std.sys.Fs.read(saved) catch { _ => fail store.refused("no export") }
+    assert size.len() > 10000
+    // The database and its journal, while it is open.
+    let names = clean_files(dir, lower)?
+    let found = ""
+    for name in names { if name.starts_with("garden.db") { found = "${found}${name};" } }
+    assert found.contains("garden.db;") && found.contains("garden.db-wal;")
+}
+
+test "no window title reaches the database" {
+    let lower = rules.classify.lower(MARKER)
+    // The search finds what it is meant to.
+    assert holds("x${MARKER}y", lower) && holds("${lower}", lower) && holds("Q\u{0}z\u{0}X\u{0}m\u{0}a\u{0}r\u{0}k\u{0}e\u{0}r\u{0}w\u{0}q", lower)
+    assert !holds("QZXMARKERW", lower) && !holds("", lower)
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("privacy")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("garden.db")?
+        marked_visit(temp.path(), path, lower)?
+        // And once it is closed.
+        assert clean_files(temp.path(), lower)?.len() >= 2
+    }
+}

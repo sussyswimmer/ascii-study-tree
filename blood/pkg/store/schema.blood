@@ -1,0 +1,206 @@
+/// Opening a garden: its schema brought up to date, this install's id, and the rules a new garden starts with. A garden.db is the same file in either Tilth:
+/// `PRAGMA user_version` is the number of migrations in it.
+namespace store.schema
+
+/// The schema this Tilth reads and writes.
+pub const SCHEMA: i64 = 6
+
+priv fn migration(version: i64) -> str {
+    match version {
+        1 => assets.M001.clone(),
+        2 => assets.M002.clone(),
+        3 => assets.M003.clone(),
+        4 => assets.M004.clone(),
+        5 => assets.M005.clone(),
+        _ => assets.M006.clone(),
+    }
+}
+
+/// Why a file would not open, in the words SQLite has for the most common reason.
+pub fn open_failed(e: bsqlite.Error) -> rules.names.Refused {
+    let why = if e is .InvalidHeader { "file is not a database" } else { bsqlite.error_text(e).clone() }
+    store.refused("${store.OPEN_FAILED}: ${why}.")
+}
+
+/// A number from the system that no other garden starts from, for `store.over`: ids and the tree's seed come from it.
+pub fn random_start() -> u64 needs { std.sys.Random } fails { rules.names.Refused } {
+    let random = std.sys.Random.bytes(8) catch { _ => fail store.refused("${store.OPEN_FAILED}: this computer gives no random numbers.") }
+    let seed: u64 = 0
+    for b: u8 in random { seed = (seed << 8) | b.to_u64() }
+    seed
+}
+
+/// Opens the garden's file, or makes it, and brings it up to date. Every error begins with "Could not open the garden", and the file is then as it was: never
+/// deleted, renamed, or changed when a newer Tilth wrote it.
+pub fn open(path: str, zone: base.zone.Zone, now: i64) -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let start = random_start()?
+    let db = bsqlite.Database.open_rw(path) catch { e => fail open_failed(e) }
+    let s = store.over(move db, zone, start)
+    s.path = .Some(path.clone())
+    try { prepare(mut s, now)? } catch {
+        rules.names.Refused { message } => {
+            let said = message.clone()
+            store.Store.close(move s)
+            fail store.refused(if said.starts_with(store.OPEN_FAILED) { said } else { "${store.OPEN_FAILED}: ${said}" })
+        }
+    }
+    s
+}
+
+/// A new garden in memory, for tests.
+pub fn open_in_memory(zone: base.zone.Zone, now: i64) -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let start = random_start()?
+    let db = bsqlite.Database.open_memory_rw() catch { e => fail store.db_failed(e) }
+    let s = store.over(move db, zone, start)
+    try { prepare(mut s, now)? } catch {
+        rules.names.Refused { message } => {
+            let said = message.clone()
+            store.Store.close(move s)
+            fail store.refused(said)
+        }
+    }
+    s
+}
+
+/// Makes an open database a garden that is ready to use: the pragmas, every migration it has not had, its device id, and its rule seeds.
+pub fn prepare(mut s: store.Store, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    connect(mut s)?
+    migrate_to(mut s, SCHEMA)?
+    set_device(mut s, now)?
+    seed(mut s, now)?
+}
+
+/// The pragmas that each connection to a garden is given.
+priv fn connect(mut s: store.Store) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.db.set_busy_timeout(std.time.seconds(5))
+    pragma(mut s, "PRAGMA foreign_keys = ON")?
+    // The first read of the file. A newer garden is refused before anything is written to it, its journal mode included.
+    let _ = version(mut s)?
+    pragma(mut s, "PRAGMA journal_mode = WAL")?
+    // A save is on the disk once it is said to be. On a Mac the database would otherwise leave that to the next checkpoint, and a power cut would take it.
+    pragma(mut s, "PRAGMA synchronous = FULL")?
+}
+
+/// Opens the garden's file again after the database gave its connection up. It does so when a save could not be written, on a full disk for one, and refuses
+/// everything from then on. What the store knows beside its rows stays, so the open session goes on. Called before each command, and does nothing while the
+/// connection is good; one that cannot be opened fails the command, and the next one tries again. Never inside a transaction.
+///
+/// Where a save's rows were written and only the flush failed, they are there after all, and the memory is a step behind them. Each step reads the rows first.
+pub fn mend(mut s: store.Store) needs { std.sys.Fs } fails { rules.names.Refused } {
+    if !s.lost && !s.db.is_poisoned() { return }
+    let .Some(path) = s.path.clone() else { return }
+    s.lost = true
+    // The old one is closed first: Windows lets nothing else open the file before that.
+    let none = bsqlite.Database.open_memory_rw() catch { e => fail store.db_failed(e) }
+    bsqlite.Database.close(std.mem.replace(mut s.db, move none))
+    // The whole file was read through when it was first opened, and only this connection has written to it since.
+    let again = bsqlite.Database.open_rw_trusted(path) catch { e => fail store.db_failed(e) }
+    bsqlite.Database.close(std.mem.replace(mut s.db, move again))
+    // A file that went missing opens as an empty one, and nothing is to be written to that.
+    if version(mut s)? != SCHEMA { fail store.refused("The garden's file is missing.") }
+    connect(mut s)?
+    s.lost = false
+}
+
+priv fn pragma(mut s: store.Store, sql: str) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let _ = s.db.exec(sql) catch { e => fail open_failed(e) }
+}
+
+/// How many migrations the garden has had. Refuses one that a newer Tilth saved.
+pub fn version(mut s: store.Store) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    let none: Vec<bsqlite.OwnedVal> = []
+    let set = s.db.query_params("PRAGMA user_version", none) catch { e => fail open_failed(e) }
+    let have = store.Rows { set: move set }.int(0, 0)?
+    if have > SCHEMA { fail store.refused(store.NEWER) }
+    have
+}
+
+/// Applies every migration up to `target` that the garden has not had, each in a transaction of its own. An import is read into the schema its file was written
+/// from, then brought up. Safe to do again.
+pub fn migrate_to(mut s: store.Store, target: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let have = version(mut s)?
+    for v: i64 in have + 1..=std.num.min(target, SCHEMA) {
+        s.write(|mut w: store.Store| {
+            w.script(migration(v))?
+            w.script("PRAGMA user_version = ${v}")?
+        })?
+    }
+}
+
+priv fn set_device(mut s: store.Store, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    if store.settings.value(mut s, store.DEVICE_KEY)? is .Some(id) {
+        s.device_id = id.clone()
+        return
+    }
+    let id = s.new_id(now)
+    s.run("INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)", [store.text(store.DEVICE_KEY), store.text(id), store.int(now)])?
+    s.device_id = id
+}
+
+// ---- rule seeds ----
+
+/// Where a new rule goes: after the last one.
+pub fn next_rule_sort(mut s: store.Store) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.number("SELECT COALESCE(MAX(sort) + 1, 0) FROM rules WHERE deleted_at IS NULL", [])?
+}
+
+/// Writes a rule that is fit to keep (`rules.engine.clean_rule`), and gives its id. Inside a transaction.
+pub fn insert_rule_tx(mut s: store.Store, r: rules.RuleInput, sort: i64, now: i64) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let id = s.new_id(now)
+    let flag: Option<str> = if r.flag is .Some(f) { .Some(f.word()) } else { .None }
+    s.run(
+        "INSERT INTO rules (id, kind, match_on, pattern, label, subject_id, enabled, updated_at, deleted_at, device_id, flag, sort)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, ?11)",
+        [
+            store.text(id), store.text(r.kind.word()), store.text(r.match_on.word()), store.text(r.pattern), store.text(r.label), store.opt_text(r.subject_id),
+            store.flag(r.enabled), store.int(now), store.text(s.device_id), store.opt_text(flag), store.int(sort),
+        ],
+    )?
+    id
+}
+
+// Gives the garden its rule seeds once, and one that had the first ones those that came after.
+priv fn seed(mut s: store.Store, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let what = rules.engine.seeding_of(store.settings.value(mut s, rules.engine.SEEDED_KEY)?)
+    if what == .Nothing { return }
+    let seeds = rules.engine.seed_rules()?
+    s.write(|mut w: store.Store| {
+        if what == .Second { second_tx(mut w, seeds, now)? } else {
+            let start = next_rule_sort(mut w)?
+            for i in 0..seeds.len() { let _ = insert_rule_tx(mut w, seeds[i], start + i.to_i64(), now)? }
+        }
+        store.settings.put_tx(mut w, rules.engine.SEEDED_KEY, rules.engine.SEEDED, now)?
+    })?
+}
+
+priv fn second_tx(mut s: store.Store, seeds: [rules.RuleInput], now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT id, kind, match_on, flag, pattern, label, enabled, deleted_at FROM rules WHERE kind = 'block' ORDER BY sort, id", [])?
+    let ids: Vec<str> = []
+    let kept: Vec<rules.engine.KeptRule> = []
+    for i in 0..rows.len() {
+        let rule = rules.engine.rule_of(rows.text(i, 1)?, rows.text(i, 2)?, rows.opt_text(i, 3)?, rows.text(i, 4)?, rows.text(i, 5)?)?
+        rule.enabled = rows.flag(i, 6)?
+        ids.push(rows.text(i, 0)?)
+        kept.push(rules.engine.KeptRule { rule, deleted: rows.opt_int(i, 7)?.is_some() })
+    }
+    let second = rules.engine.second_seeding(kept, seeds)
+    for i: u64 in second.repatterned {
+        s.run(
+            "UPDATE rules SET pattern = ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+            [store.text(ids[i]), store.text(second.pattern), store.int(now), store.text(s.device_id)],
+        )?
+    }
+    if second.added is .Some(rule) {
+        let sort = next_rule_sort(mut s)?
+        let _ = insert_rule_tx(mut s, rule, sort, now)?
+    }
+}
+
+// ---- the file ----
+
+/// Folds the write-ahead log into the file and removes it, so that the file is whole in itself and can be moved or replaced once this is closed. Fails, changing
+/// nothing, while another program has the file open.
+pub fn to_one_file(mut s: store.Store) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("PRAGMA journal_mode = DELETE", [])?
+    if rows.text(0, 0)? != "delete" { fail store.refused("Another program is using the garden's file.") }
+}

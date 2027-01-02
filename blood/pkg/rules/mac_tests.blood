@@ -1,0 +1,189 @@
+namespace rules.mac
+
+priv fn word_in(text: str, word: str) -> bool {
+    let b: [u8] = text
+    let w: [u8] = word
+    if w.len() > b.len() { return false }
+    for i in 0..b.len() - w.len() + 1 {
+        let same = true
+        for j in 0..w.len() {
+            if b[i + j] != w[j] { same = false }
+        }
+        if !same { continue }
+        let before = i == 0 || !letter(b[i - 1])
+        let after = i + w.len() == b.len() || !letter(b[i + w.len()])
+        if before && after { return true }
+    }
+    false
+}
+
+priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') }
+
+// Every character a plain printable one: no dash, no emoji.
+priv fn plain(text: str) -> bool {
+    let b: [u8] = text
+    for c in b {
+        if c < 32 || c > 126 { return false }
+    }
+    b.len() > 0
+}
+
+test "a Mac says menu bar where Windows says tray, and Option where it says Alt" {
+    assert tray_word(false) == "tray" && tray_word(true) == "menu bar"
+    assert alt_word(false) == "Alt" && alt_word(true) == "Option"
+    assert close_label(false) == "Close to the tray" && close_label(true) == "Close to the menu bar"
+    assert no_tray_note(false) == rules.settings_ui.NO_TRAY_NOTE
+    assert no_tray_note(true) == "There is no menu bar icon on this computer, so closing the window quits Tilth."
+    assert autostart_note(true, false, true, false) == rules.settings_ui.AUTOSTART_NOTE
+    assert autostart_note(true, false, false, false) == rules.settings_ui.AUTOSTART_NOTE_NO_TRAY
+    assert autostart_note(false, false, true, false) == rules.settings_ui.AUTOSTART_UNAVAILABLE
+    assert autostart_note(true, false, true, true) == "Tilth starts with your computer, hidden in the menu bar."
+    assert autostart_note(true, false, false, true) == rules.settings_ui.AUTOSTART_NOTE_NO_TRAY
+    // A Mac's Tilth in a folder that does not stay (spec 2.8); a debug build on a Mac, where moving it would not help.
+    assert autostart_note(false, true, true, true) == "Move Tilth to Applications first."
+    assert autostart_note(false, true, false, true) == "Move Tilth to Applications first."
+    assert autostart_note(false, false, true, true) == rules.settings_ui.AUTOSTART_UNAVAILABLE
+    assert login_lede(true, false) == "Tilth can start with your computer and wait in the tray, so study is noticed without opening it first."
+    assert login_lede(true, true) == "Tilth can start with your computer and wait in the menu bar, so study is noticed without opening it first."
+    assert login_lede(false, true) == login_lede(false, false)
+    let both: [bool; 2] = [true, false]
+    for mac in both {
+        for text in [close_label(mac), no_tray_note(mac), autostart_note(true, false, true, mac), login_lede(true, mac)] {
+            assert word_in(text, "tray") == !mac
+            assert text.contains("menu bar") == mac
+        }
+    }
+}
+
+test "window titles are asked for on a Mac alone, with what the permission is and is not" {
+    assert !titles_step_wanted(true, .On) && !titles_step_wanted(false, .On)
+    assert titles_step_wanted(true, .Off) && !titles_step_wanted(false, .Off)
+    assert titles_step_wanted(true, .Lost) && !titles_step_wanted(false, .Lost)
+    assert titles_row_shown(.Some(true), .On) && !titles_row_shown(.Some(false), .On) && !titles_row_shown(.None, .On)
+    assert titles_row_shown(.Some(true), .Off) && titles_row_shown(.Some(false), .Off) && titles_row_shown(.None, .Off)
+    assert titles_row_shown(.Some(true), .Lost) && titles_row_shown(.Some(false), .Lost) && titles_row_shown(.None, .Lost)
+    let lists: [Option<rules.TitlesList>; 4] = [.Some(.Accessibility), .Some(.Control), .Some(.Override), .None]
+    let picked: [bool; 4] = [false, false, true, true]
+    for i in 0..4 { assert apps_picked(lists[i]) == picked[i] }
+    for i in 0..4 { assert titles_note(.On, lists[i]).starts_with("Rules on titles work.") }
+    assert titles_note(.Off, .None).starts_with("Off. ") && titles_note(.Off, .None).contains("match nothing")
+    assert titles_note(.Lost, .None).starts_with("Off. ") && titles_note(.Lost, .None).contains("match nothing")
+    assert titles_note(.Off, .None) != titles_note(.Lost, .None)
+    assert restart_note(.None) == ""
+    assert restart_note(.Some(.Manual)) == "Your session ends when Tilth restarts."
+    assert restart_note(.Some(.Auto)) == "The tracked session ends when Tilth restarts."
+    assert lost_note_due(.Lost, false) && !lost_note_due(.Lost, true) && !lost_note_due(.Off, false) && !lost_note_due(.On, false)
+    // What the step must say (spec 2.8): what it is for, macOS's name for it and what macOS says of it, the front window only, nothing kept, no hands.
+    let said = "${titles_lede(.None)} ${std.text.join([TITLES_POINTS[0], TITLES_POINTS[1], TITLES_POINTS[2]], " ")} $TITLES_WITHOUT"
+    for must in ["any browser", "Accessibility", "control this computer", "only the title of the window in front", "No title is kept", "never types, clicks or reads pages", "app names still work", "sessions you start still count"] {
+        assert said.contains(must)
+    }
+    // The list by all its names, the way in for a Tilth that is not on it, and the restart as what is left to try.
+    let asked = titles_asked(.None)
+    for must in ["under Accessibility", "Device Control and Data Access", "System & App Protection Override", "At Any Time", "plus button", "within seconds"] {
+        assert asked.contains(must)
+    }
+    assert asked.ends_with("If not, restart Tilth.")
+    // Where this macOS is known, its one name and no other, and picking apps only where macOS lets them be picked.
+    let names: [str; 3] = ["Accessibility", "Device Control and Data Access", "System & App Protection Override"]
+    for i in 0..3 {
+        let l = lists[i]
+        for text in [titles_lede(l), titles_asked(l)] {
+            for k in 0..3 { assert text.contains(names[k]) == (k == i) }
+        }
+        let t = titles_asked(l)
+        assert t.contains("plus button") && t.ends_with("within seconds. If not, restart Tilth.")
+        assert t.contains("At Any Time") == (i == 2)
+        assert titles_note(.On, l).contains("only theirs") == (i == 2)
+    }
+    // From macOS 27.3 the permission can be there for some apps alone, and "On" must not promise the others.
+    assert titles_note(.On, .None).contains("If you picked apps ") && titles_note(.On, .None).contains("only theirs")
+    // A lost permission may still show as on in System Settings, for the build before an update: only taking that entry out brings it back.
+    assert titles_row_asked(.Off, .Some(.Control)) == titles_asked(.Some(.Control))
+    assert titles_row_asked(.Lost, .Some(.Control)).starts_with(titles_asked(.Some(.Control)))
+    assert titles_row_asked(.Lost, .Some(.Control)).contains("minus button and add it again")
+    let copy: Vec<str> = [said, TITLES_TITLE, TITLES_GIVEN, TITLES_OPEN, TITLES_RESTART, TITLES_LATER, TITLES_LOST_NOTE, AUTOSTART_MOVE]
+    let states: [rules.Titles; 3] = [.On, .Off, .Lost]
+    for t in states {
+        for l in lists {
+            copy.push(titles_note(t, l))
+            copy.push(titles_row_asked(t, l))
+            copy.push(titles_lede(l))
+        }
+    }
+    for i in 0..copy.len() { assert plain(copy[i]) }
+}
+
+test "a pinch zooms by how far the fingers spread" {
+    assert pinch_dist(12.0, 1.0) == 12.0
+    assert pinch_dist(12.0, 2.0) == 6.0
+    assert pinch_dist(12.0, 0.5) == 24.0
+    let odd: [f64; 4] = [0.0, -1.0, 0.0 / 0.0, 1.0 / 0.0]
+    for scale in odd { assert pinch_dist(12.0, scale) == 12.0 }
+}
+
+priv fn said_all() -> Vec<str> {
+    let out: Vec<str> = []
+    let both: [bool; 2] = [false, true]
+    let titles: [rules.Titles; 3] = [.On, .Off, .Lost]
+    let lists: [Option<rules.TitlesList>; 4] = [.Some(.Accessibility), .Some(.Control), .Some(.Override), .None]
+    for mac in both {
+        out.push(tray_word(mac))
+        out.push(alt_word(mac))
+        out.push(close_label(mac))
+        out.push(no_tray_note(mac))
+    }
+    for available in both {
+        for move_first in both {
+            for tray in both {
+                for mac in both { out.push(autostart_note(available, move_first, tray, mac)) }
+            }
+        }
+    }
+    for tray in both {
+        for mac in both { out.push(login_lede(tray, mac)) }
+    }
+    for mac in both {
+        for t in titles { out.push("${titles_step_wanted(mac, t)}") }
+    }
+    let macs: [Option<bool>; 3] = [.Some(false), .Some(true), .None]
+    for mac in macs {
+        for t in titles { out.push("${titles_row_shown(mac, t)}") }
+    }
+    for s in [TITLES_TITLE, TITLES_POINTS[0], TITLES_POINTS[1], TITLES_POINTS[2], TITLES_WITHOUT, TITLES_GIVEN, TITLES_OPEN, TITLES_RESTART, TITLES_LATER, TITLES_LOST_NOTE, AUTOSTART_MOVE] {
+        out.push(s.clone())
+    }
+    for l in lists {
+        out.push(titles_lede(l))
+        out.push(titles_asked(l))
+        out.push("${apps_picked(l)}")
+    }
+    for t in titles {
+        for l in lists {
+            out.push(titles_note(t, l))
+            out.push(titles_row_asked(t, l))
+        }
+    }
+    let opens: [Option<rules.Source>; 3] = [.None, .Some(.Manual), .Some(.Auto)]
+    for open in opens { out.push(restart_note(open)) }
+    for t in titles {
+        for told in both { out.push("${lost_note_due(t, told)}") }
+    }
+    out
+}
+
+test "every word a Mac's rules say is the page's" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Vec<str>>(std.sys.Fs.read_text("pkg/rules/vectors/mac.json")?)?
+        let got = said_all()
+        let pinches: [(f64, f64); 7] = [(12.0, 1.0), (12.0, 2.0), (12.0, 0.5), (12.0, 0.0), (12.0, -1.0), (7.0, 1.75), (3.0, 3.0)]
+        assert got.len() + 7 == want.len()
+        for i in 0..got.len() { assert "$i ${got[i]}" == "$i ${want[i]}" }
+        for k in 0..7 {
+            let (began, scale) = pinches[k]
+            let text: str = "${pinch_dist(began, scale)}"
+            let shown = want[got.len() + k].clone()
+            assert text == shown || text == "$shown.0"
+        }
+    }
+}

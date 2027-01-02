@@ -1,0 +1,299 @@
+namespace rules.shell_detect
+
+const MIN: i64 = 60000
+
+priv fn strs(all: Vec<str>) -> str { std.text.join(all, " ") }
+
+priv fn rule(id: str, kind: rules.RuleKind, sort: i64) -> rules.Rule {
+    rules.Rule { id: id.clone(), kind, match_on: .Title, pattern: id.clone(), label: rules.shell_fold.upper(id), subject_id: .None, enabled: true, flag: .None, sort }
+}
+
+priv fn ids(all: Vec<rules.Rule>, places: Vec<u64>) -> str {
+    let out: Vec<str> = []
+    for i in places { out.push(all[i].id.clone()) }
+    strs(out)
+}
+
+priv fn moved(m: Option<Vec<str>>) -> str {
+    match m {
+        .Some(x) => strs(x),
+        .None => "-",
+    }
+}
+
+test "rules: words, chips and order" {
+    assert match_text(.App) == "App"
+    assert match_text(.Title) == "Title"
+    assert flag_words(.Manual) == "Only in sessions you start"
+    assert flag_words(.Mapped) == "Study when the title matches a subject"
+    assert flag_of(.Allow) == .Some(.Manual)
+    assert flag_of(.Block) == .Some(.Mapped)
+    assert flag_of(.Map) is .None
+    assert flag_text(.Allow, .Some(.Manual)) == flag_words(.Manual)
+    assert flag_text(.Block, .Some(.Mapped)) == flag_words(.Mapped)
+    assert flag_text(.Block, .Some(.Manual)) == ""
+    assert flag_text(.Allow, .None) == ""
+
+    assert strs(pattern_words("Google Classroom|- Classroom")) == "Google Classroom - Classroom"
+    assert pattern_words("Google Classroom|- Classroom").len() == 2
+    assert strs(pattern_words(" a | | B ")) == "a B"
+    assert pattern_words("||").len() == 0
+    assert keyword_pattern("Econ, macro | Paper 1\nmacro", []) == "Econ|macro|Paper 1"
+    assert keyword_pattern(" , | ", []) == ""
+    assert keyword_text("Econ|macro|Paper 1") == "Econ, macro, Paper 1"
+    assert keyword_pattern(keyword_text("Econ|macro"), []) == "Econ|macro"
+    for text in ["HSK, Mandarin", "a|b,c", "  Paper 2  "] {
+        let pattern = keyword_pattern(text, [])
+        let lowered: Vec<str> = []
+        for w in pattern_words(pattern) { lowered.push(rules.classify.lower(w)) }
+        assert rules.classify.alternatives(pattern) == lowered
+    }
+
+    let all: Vec<rules.Rule> = [rule("a1", .Allow, 0), rule("b1", .Block, 1), rule("a2", .Allow, 2), rule("m1", .Map, 3), rule("a3", .Allow, 4), rule("b2", .Block, 5)]
+    assert ids(all, rules_of(all, .Allow)) == "a1 a2 a3"
+    let backwards: Vec<rules.Rule> = []
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        backwards.push(all[i].clone())
+    }
+    assert ids(backwards, rules_of(backwards, .Block)) == "b1 b2"
+    assert moved(with_kind_order(all, .Allow, ["a3", "a1", "a2"])) == "a3 b1 a1 m1 a2 b2"
+    assert with_kind_order(all, .Allow, ["a1", "a2"]) is .None
+    assert with_kind_order(all, .Allow, ["a1", "a1", "a2"]) is .None
+    assert with_kind_order(all, .Allow, ["a1", "a2", "b1"]) is .None
+    assert moved(step_rule(all, "a2", -1)) == "a2 b1 a1 m1 a3 b2"
+    assert moved(step_rule(all, "a2", 1)) == "a1 b1 a3 m1 a2 b2"
+    assert step_rule(all, "a1", -1) is .None
+    assert step_rule(all, "b2", 1) is .None
+    assert step_rule(all, "zz", 1) is .None
+    assert moved(step_rule(all, "b1", 1)) == "a1 b2 a2 m1 a3 b1"
+    assert moved(drop_rule(all, "a1", 2)) == "a2 b1 a3 m1 a1 b2"
+    assert drop_rule(all, "a1", 0) is .None
+    let once = step_rule(all, "a3", -1) ?? []
+    let renumbered: Vec<rules.Rule> = []
+    for at in 0..once.len() {
+        for r in all {
+            if r.id == once[at] { renumbered.push(rules.Rule { sort: at.to_i64(), ..r.clone() }) }
+        }
+    }
+    assert moved(step_rule(renumbered, "a3", 1)) == "a1 b1 a2 m1 a3 b2"
+}
+
+priv fn subject(id: str, name: str, archived: bool) -> rules.Subject {
+    rules.Subject { id: id.clone(), section_id: .None, name: name.clone(), color: "#3A6EA5", sort: 0, archived, points: 0, minutes7d: 0, last_studied_at: .None, week: [] }
+}
+
+priv fn tried_rule(id: str, kind: rules.RuleKind, match_on: rules.MatchOn, pattern: str, label: str, sort: i64) -> rules.Rule {
+    rules.Rule { id: id.clone(), kind, match_on, pattern: pattern.clone(), label: label.clone(), subject_id: .None, enabled: true, flag: .None, sort }
+}
+
+priv fn tried_rules() -> Vec<rules.Rule> {
+    let r2 = tried_rule("r2", .Allow, .Title, "- Google Search", "Google Search", 1)
+    r2.flag = .Some(.Manual)
+    let r3 = tried_rule("r3", .Block, .Title, "- YouTube", "YouTube", 2)
+    r3.flag = .Some(.Mapped)
+    let r5 = tried_rule("r5", .Map, .Title, "Econ|macro", "Econ", 4)
+    r5.subject_id = .Some("s1")
+    let r6 = tried_rule("r6", .Map, .Title, "Cicero", "Latin", 5)
+    r6.subject_id = .Some("s2")
+    let r7 = tried_rule("r7", .Allow, .Title, "Notion", "Notion", 6)
+    r7.enabled = false
+    [tried_rule("r1", .Allow, .Title, "- Google Docs", "Google Docs", 0), r2, r3, tried_rule("r4", .Block, .App, "discord", "Discord", 3), r5, r6, r7]
+}
+
+priv fn attempt(text: str, on: rules.MatchOn, manual: bool) -> Option<Tried> {
+    let subjects: Vec<rules.Subject> = [subject("s1", "Econ", false), subject("s2", "Latin", true)]
+    try_text(text, on, tried_rules(), subjects, manual, .None)
+}
+
+priv fn verdict(t: Option<Tried>) -> str {
+    match t {
+        .Some(x) => "${x.state.word()} ${x.verdict}: ${x.detail}",
+        .None => "-",
+    }
+}
+
+test "try a title" {
+    assert attempt("   ", .Title, true) is .None
+    assert verdict(attempt("Essay - Google Docs", .Title, false)) == "study Study: Counted by Google Docs."
+    assert verdict(attempt("cats - Google Search", .Title, true)) == "study Study: Counted by Google Search."
+    assert verdict(attempt("cats - Google Search", .Title, false)) == "neutral Neutral: No rule matches this title. It starts nothing on its own."
+    assert verdict(attempt("Funny cats - YouTube", .Title, true)) == "distract Distracting: Blocked by YouTube."
+    assert verdict(attempt("Macro lecture 3 - YouTube", .Title, true)) == "study Study: Counted by the keywords for Econ. Sorted to Econ."
+    assert verdict(attempt("Discord.exe", .App, true)) == "distract Distracting: Blocked by Discord."
+    assert verdict(attempt("Discord", .Title, true)) == "neutral Neutral: No rule matches this title. In a session you start it counts as focused."
+    assert verdict(attempt("Cicero - YouTube", .Title, true)) == "distract Distracting: Blocked by YouTube."
+    assert verdict(attempt("My Notion page", .Title, true)) == "neutral Neutral: No rule matches this title. In a session you start it counts as focused."
+    assert verdict(attempt("econ notes", .Title, false)) == "neutral Neutral: No allow or block rule matches. Sorted to Econ. It starts nothing on its own."
+    assert verdict(attempt("zzz", .App, true)) == "neutral Neutral: No rule matches. In a session you start it counts as focused."
+
+    let titles: Vec<rules.Titles> = [.Off, .Lost]
+    for t in titles {
+        for ruled in [attempt("Essay - Google Docs", .Title, false), attempt("Funny cats - YouTube", .Title, true), attempt("Macro lecture 3 - YouTube", .Title, true), attempt("econ notes", .Title, false)] {
+            assert title_caveat(ruled, t) == TITLES_UNREAD
+        }
+        assert title_caveat(attempt("My Notion page", .Title, true), t) == ""
+        assert title_caveat(.None, t) == ""
+    }
+    for ruled in [attempt("Essay - Google Docs", .Title, false), attempt("Funny cats - YouTube", .Title, true), attempt("econ notes", .Title, false)] {
+        assert title_caveat(ruled, .On) == ""
+    }
+    assert TITLES_UNREAD == "macOS does not let Tilth read window titles, so rules on titles match nothing for now."
+}
+
+priv fn seconds(typed: str) -> str {
+    match parse_idle(typed) {
+        .Ok(s) => "$s",
+        .Err(e) => e.clone(),
+    }
+}
+
+test "the idle limit" {
+    assert idle_text(30) == "30 s"
+    assert idle_text(120) == "2 min"
+    assert idle_text(150) == "2 min 30 s"
+    assert idle_field(120) == "2:00"
+    assert idle_field(1800) == "30:00"
+    assert idle_field(45) == "0:45"
+    assert seconds("2:30") == "150"
+    assert seconds(" 5 ") == "300"
+    assert seconds("45s") == "45"
+    assert seconds("45 sec") == "45"
+    assert seconds("3 min") == "180"
+    assert seconds("30:00") == "1800"
+    assert seconds("0:30") == "30"
+    for bad in ["0:29", "30:01", "31", "", "abc", "2:75", "-1", "10s"] { assert "$bad=${seconds(bad)}" == "$bad=$IDLE_TYPED_ERROR" }
+    assert step_idle(120, 1) == .Some(150)
+    assert step_idle(120, -1) == .Some(90)
+    assert step_idle(30, -1) is .None
+    assert step_idle(1800, 1) is .None
+    assert step_idle(45, 1) == .Some(60)
+    assert step_idle(45, -1) == .Some(30)
+    let s = rules.settings.IDLE_MIN_S
+    while s <= rules.settings.IDLE_MAX_S {
+        for d in [-1i64, 1] {
+            if step_idle(s, d) is .Some(next) { assert next >= rules.settings.IDLE_MIN_S && next <= rules.settings.IDLE_MAX_S }
+        }
+        assert seconds(idle_field(s)) == "$s"
+        s += 15
+    }
+    assert IDLE_STEP_S == 30
+}
+
+priv fn cells(c: [i64; 3]) -> str { "${c[0]} ${c[1]} ${c[2]}" }
+
+test "the focus bar and the composer" {
+    assert state_word(.None) is .None
+    assert state_word(.Some(.Study)) == .Some("Focused")
+    assert state_word(.Some(.Neutral)) == .Some("Focused")
+    assert state_word(.Some(.Idle)) == .Some("Idle")
+    assert state_word(.Some(.Distract)) == .Some("Distracted")
+    assert cells(bar_cells(0, 0, 0, 14)) == "14 0 0"
+    assert cells(bar_cells(600, 0, 0, 14)) == "14 0 0"
+    assert cells(bar_cells(700, 350, 350, 14)) == "7 4 3"
+    let cases: Vec<(i64, i64, i64)> = [(700, 350, 350), (3000, 10, 5), (1, 1, 1), (0, 600, 0), (2995, 600, 205)]
+    for (f, i, d) in cases {
+        let c = bar_cells(f, i, d, 14)
+        assert c[0] + c[1] + c[2] == 14
+        assert (c[0] > 0) == (f > 0) && (c[1] > 0) == (i > 0) && (c[2] > 0) == (d > 0)
+    }
+    assert cells(bar_cells(2800, 140, 60, 14)) == "12 1 1"
+    assert cells(bar_cells(500, 500, 0, 4)) == "2 2 0"
+    assert cells(bar_cells(4200, 720, 660, 8)) == "6 1 1"
+    let fitted: Vec<str> = []
+    for room in [0.0f64, 270.0, 132.0, 96.0, 79.2, 54.0, 30.0] { fitted.push("${fit_cells(room, 6.6, 8, 20)}") }
+    assert strs(fitted) == "20 20 20 14 12 8 8"
+    assert fit_cells(100.0, 0.0, 8, 20) == 20
+    assert bar_legend(2995, 600, 205) == "49 min focused \u{b7} 10 idle \u{b7} 3 distracted"
+    assert bar_aside(600, 205) == "10m idle \u{b7} 3m distracted"
+    assert tracked_seconds(300, 1000, 4000, true) == 303
+    assert tracked_seconds(300, 1000, 60000, true) == 310
+    assert tracked_seconds(300, 1000, 60000, false) == 300
+    assert tracked_seconds(300, 5000, 1000, true) == 300
+    assert tracking_text(.Some("Econ"), 754) == "Tracking Econ  12 min"
+    assert tracking_text(.None, 59) == "Tracking Unsorted  0 min"
+
+    let known: Vec<rules.Rule> = [tried_rule("k1", .Map, .Title, "macro|micro", "Econ", 0), tried_rule("k2", .Map, .Title, "Elasticity", "Econ", 1)]
+    known[1].enabled = false
+    assert known_text("Macro", known) == "That word is already here."
+    assert known_text("macro, MICRO", known) == "Those words are already here."
+    assert known_text("elasticity", known) == "That word is already here. Turn its rule on to use it."
+    assert known_text("macro, elasticity", known) == "Those words are already here. Turn their rules on to use them all."
+}
+
+priv fn session(started_at: i64, ended_at: i64, focused_s: i64, move runs: Vec<rules.Run>) -> rules.InboxSession {
+    rules.InboxSession { id: "a", subject_id: .None, started_at, ended_at, focused_s, idle_s: 0, distracted_s: 0, longest_run_s: 0, runs }
+}
+
+priv fn preview(p: Option<SplitPreview>) -> str {
+    match p {
+        .Some(x) => "${x.first} ${x.second} ${x.first_kept} ${x.second_kept}",
+        .None => "-",
+    }
+}
+
+priv fn range_of(a: i64, b: i64) -> str {
+    match split_range(a, b) {
+        .Some(r) => "${r.min} ${r.max} ${r.step}",
+        .None => "-",
+    }
+}
+
+test "the Review inbox" {
+    assert inbox_badge(0) == ""
+    assert inbox_badge(3) == "3"
+    assert inbox_badge(10) == "9+"
+    let z = base.zone.Zone.utc()
+    let midnight = z.day_start("2026-12-21")
+    let day = midnight + 14 * 3600000 + 5 * MIN
+    assert time_text(day, z) == "14:05"
+    assert time_text(midnight + 9 * 3600000, z) == "09:00"
+    let s = session(day, day + 65 * MIN, 50 * 60, [rules.Run { started_at: day, ended_at: day + 5 * MIN }, rules.Run { started_at: day + 20 * MIN, ended_at: day + 65 * MIN }])
+    assert inbox_when(s.started_at, s.ended_at, day + 70 * MIN, z) == "Today 14:05 to 15:10"
+    assert inbox_when(s.started_at, s.ended_at, midnight + 33 * 3600000, z) == "Yesterday 14:05 to 15:10"
+    assert inbox_when(s.started_at, s.ended_at, midnight + 81 * 3600000, z) == "Mon 21 Dec 14:05 to 15:10"
+    assert min_text(599) == "9 min"
+    assert min_text(3000) == "50 min"
+    assert range_of(s.started_at, s.ended_at) == "${day + MIN} ${day + 64 * MIN} $MIN"
+    assert split_range(day + 10000, day + 50000) is .None
+    assert range_of(day + 10000, day + 3 * MIN + 20000) == "${day + MIN} ${day + 3 * MIN} $MIN"
+    let mid = split_middle(s.started_at, s.ended_at) ?? 0
+    assert mid > s.started_at && mid < s.ended_at && mid % MIN == 0
+    let half = split_preview(s, day + 26 * MIN)
+    assert preview(half) == "11 39 true true"
+    assert preview(split_preview(s, day + 20 * MIN)) == "5 45 false true"
+    assert preview(split_preview(s, day + 25 * MIN)) == "10 40 true true"
+    let short = split_preview(s, day + 25 * MIN - 1000) ?? SplitPreview { first: 0, second: 0, first_kept: true, second_kept: false }
+    assert !short.first_kept && short.second_kept
+    assert split_text(half ?? short) == "Before: 11 min. After: 39 min."
+    assert split_text(split_preview(s, day + 20 * MIN) ?? short) == "Before: 5 min, discarded. After: 45 min."
+    let cut = day + 26 * MIN
+    let part = session(day, cut, 11 * 60, [rules.Run { started_at: day, ended_at: day + 5 * MIN }, rules.Run { started_at: day + 20 * MIN, ended_at: cut }])
+    assert split_preview(part, cut) is .None
+    assert split_cut(part.started_at, part.ended_at, cut) == .Some(day + 25 * MIN)
+    assert preview(split_preview(part, day + 25 * MIN)) == "10 1 true false"
+    assert split_cut(s.started_at, s.ended_at, cut) == .Some(cut)
+    assert split_cut(s.started_at, s.ended_at, day - 5 * MIN) == .Some(day + MIN)
+    assert split_cut(day + 10000, day + 50000, day + 30000) is .None
+    for at in [day - MIN, day, day + 1, day + 65 * MIN, day + 90 * MIN] {
+        assert split_preview(s, split_cut(s.started_at, s.ended_at, at) ?? 0) is .Some(_)
+    }
+}
+
+priv fn trashed(t: TrashText) -> str { "${t.kind}|${t.words}|${t.restore}" }
+
+test "the inbox's aside and the trash's rows" {
+    assert inbox_aside(240, 0) == "4 min idle"
+    assert inbox_aside(59, 120) == "2 min distracted"
+    assert inbox_aside(60, 61) == "1 min idle, 1 min distracted"
+    assert inbox_aside(30, 59) == ""
+    assert keyword_pattern("econ, Paper 2", ["Econ", "macro", "Paper 1"]) == "Paper 2"
+    assert keyword_pattern("ECON | macro", ["Econ", "macro"]) == ""
+    assert trashed(trash_text(.Rules, "Economics", .Some(.Map), .Some("macro|micro"))) == " rule|: macro, micro|Restore Economics rule: macro, micro"
+    assert trashed(trash_text(.Rules, "YouTube", .Some(.Block), .Some("- YouTube"))) == " rule||Restore YouTube rule"
+    assert trash_text(.Subjects, "Economics", .None, .None).restore == "Restore subject Economics"
+    assert trash_text(.Sections, "IB", .None, .None).restore == "Restore section IB"
+    assert trash_text(.Rules, "Economics", .Some(.Map), .Some("macro|micro")).restore != trash_text(.Rules, "Economics", .Some(.Map), .Some("solo")).restore
+    assert pattern_words(" | ").len() == 0
+}

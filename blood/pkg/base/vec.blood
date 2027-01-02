@@ -1,0 +1,45 @@
+/// Three numbers: a place, a direction or a colour.
+namespace base
+
+@derive(Copy, Eq, Show)
+pub struct V3 { x: f64, y: f64, z: f64 }
+
+pub const UP: base.V3 = base.V3 { x: 0.0, y: 1.0, z: 0.0 }
+
+pub fn v3(x: f64, y: f64, z: f64) -> base.V3 { base.V3 { x, y, z } }
+/// `a` plus `s` times `b`.
+pub fn V3.add_by(a: base.V3, b: base.V3, s: f64) -> base.V3 { base.V3 { x: a.x + b.x * s, y: a.y + b.y * s, z: a.z + b.z * s } }
+pub fn V3.add(a: base.V3, b: base.V3) -> base.V3 { base.V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn V3.sub(a: base.V3, b: base.V3) -> base.V3 { base.V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn V3.mul(a: base.V3, s: f64) -> base.V3 { base.V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+pub fn V3.dot(a: base.V3, b: base.V3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V3.cross(a: base.V3, b: base.V3) -> base.V3 { base.V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+pub fn V3.len(a: base.V3) -> f64 { (a.x * a.x + a.y * a.y + a.z * a.z).sqrt() }
+/// From `a` to `b` by the share `t`.
+pub fn V3.mix(a: base.V3, b: base.V3, t: f64) -> base.V3 { a.mul(1.0 - t).add_by(b, t) }
+/// `a` at length 1. Straight up when it has no length.
+pub fn V3.norm(a: base.V3) -> base.V3 {
+    let l = a.len()
+    if l < 0.000000001 { base.UP } else { a.mul(1.0 / l) }
+}
+/// A unit vector at right angles to `t`.
+pub fn V3.perp(t: base.V3) -> base.V3 { (if t.y.abs() < 0.9 { base.UP } else { base.v3(1.0, 0.0, 0.0) }).cross(t).norm() }
+/// `v` turned by an angle around a unit axis.
+pub fn V3.turn(v: base.V3, axis: base.V3, angle: f64) -> base.V3 {
+    let c = angle.cos()
+    v.mul(c).add_by(axis.cross(v), angle.sin()).add_by(axis, axis.dot(v) * (1.0 - c))
+}
+pub fn V3.clamp01(a: base.V3) -> base.V3 { base.V3 { x: base.clamp01(a.x), y: base.clamp01(a.y), z: base.clamp01(a.z) } }
+
+/// A colour written "#rrggbb", each part 0 to 1. Black when it is not one.
+pub fn hex(text: str) -> base.V3 {
+    let b: [u8] = text
+    if b.len() != 7 || b[0] != '#' { return base.v3(0.0, 0.0, 0.0) }
+    let n: u32 = 0
+    for i in 1..7 {
+        let c = b[i]
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return base.v3(0.0, 0.0, 0.0) }
+        n = n * 16 + d.to_u32()
+    }
+    base.v3((n >> 16).to_f64() / 255.0, ((n >> 8) & 255).to_f64() / 255.0, (n & 255).to_f64() / 255.0)
+}

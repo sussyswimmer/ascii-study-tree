@@ -1,0 +1,188 @@
+/// Lucky visitors (spec 2.15): a long stretch of study brings one to the garden, and while it stays the plants planted roll with luck. Nothing here reads a clock
+/// or a disk.
+///
+/// - A stretch is the focused time of the sessions the user started, run after run, across a Stop and a new Start. A pause keeps it while it is no longer than the
+///   catalogue's break minutes, or its slip minutes when the run before it ended on a blocked app; a pause adds nothing.
+/// - A visitor comes at the moment the stretch reaches its mark. A session counts toward one from its 10th focused minute, as it does for points, so one that
+///   has come is never taken back.
+/// - It stays for its hours, or until its plants have been planted since it came. A legendary is never rolled, so it uses up none.
+/// - The luck is that of the strongest visitor here; between two alike, the one that came last.
+/// - Nothing is stored: a visit is worked out from the runs and the plants.
+namespace rules.visitors
+
+const MINUTE_MS: i64 = 60000
+const HOUR_MS: i64 = 3600000
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Visitor {
+    id: str
+    name: str
+    /// How long a stretch brings it.
+    after_minutes: i64
+    /// What the chances of rare plants, epic plants and species not found yet are multiplied by while it is here: a whole number above 1.
+    luck: u32
+    /// How many plants it brings luck to.
+    plants: i64
+    /// How long it stays at most.
+    hours: i64
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct VisitorCatalog {
+    version: i64
+    break_minutes: i64
+    slip_minutes: i64
+    /// The strongest last.
+    visitors: Vec<rules.visitors.Visitor>
+}
+
+/// The visitor catalogue, read from its file. Read it once and keep it.
+pub fn visitor_catalog() -> rules.visitors.VisitorCatalog {
+    try { std.json.decode<rules.visitors.VisitorCatalog>(assets.VISITORS)? } catch {
+        std.json.Bad { .. } => {
+            assert false
+            rules.visitors.VisitorCatalog { version: 0, break_minutes: 0, slip_minutes: 0, visitors: [] }
+        }
+    }
+}
+
+/// What is wrong with a visitor catalogue, if anything: the rules this file relies on.
+pub fn check_visitors(c: rules.visitors.VisitorCatalog) -> Option<str> {
+    if c.slip_minutes <= 0 || c.break_minutes < c.slip_minutes { return .Some("breakMinutes must be slipMinutes or more, and both above 0") }
+    let ids: Set<str> = Set.new()
+    let mins: i64 = 0
+    let luck: u32 = 1
+    for v in c.visitors {
+        if v.id == "" || !ids.insert(v.id.clone()) { return .Some("visitor id \"${v.id}\" empty or repeated") }
+        if v.plants <= 0 || v.hours <= 0 { return .Some("${v.id} brings nothing") }
+        if v.after_minutes <= mins || v.luck <= luck { return .Some("${v.id} must need longer and bring more than the one before") }
+        mins = v.after_minutes
+        luck = v.luck
+    }
+    .None
+}
+
+/// How a run stands, as the stretch reads it: `Going` with no pause begun, `Slip` when a blocked app came to the front, `Break` any other end.
+@derive(Copy, Eq, Show)
+pub enum End { Going, Slip, Break }
+
+/// A closed run's end, from the word kept for what ended it.
+pub fn End.of(ended_by: str) -> rules.visitors.End { if ended_by == "distract" { .Slip } else { .Break } }
+
+/// A run as the stretch reads it.
+@derive(Copy, Eq, Show)
+pub struct StretchRun {
+    started_at: i64
+    ended_at: i64
+    end: rules.visitors.End = .Going
+    /// Whether its focus adds to the stretch. One of a session that was discarded (under 10 minutes) adds nothing, and is no pause either.
+    adds: bool = true
+}
+
+/// A visitor's coming.
+@derive(Eq, Show)
+pub struct Arrival {
+    /// Its id in the catalogue.
+    visitor: str
+    at: i64
+}
+
+/// The runs walked to the end: who came on the way, the focused ms of the last stretch, and the last run's end.
+@derive(Eq, Show)
+pub struct Walked {
+    arrivals: Vec<rules.visitors.Arrival>
+    focus_ms: i64 = 0
+    /// None with no run that holds time.
+    ended_at: Option<i64> = .None
+    ended_by: rules.visitors.End = .Going
+}
+
+// The longest pause that keeps a stretch after a run that ended so.
+priv fn pause_ms(c: rules.visitors.VisitorCatalog, end: rules.visitors.End) -> i64 {
+    let mins = match end {
+        .Slip => c.slip_minutes,
+        .Going | .Break => c.break_minutes,
+    }
+    mins * MINUTE_MS
+}
+
+/// Walks runs in time order (by start, then id). A run of no length only marks a sleep, so it is passed over.
+pub fn walk(c: rules.visitors.VisitorCatalog, runs: [rules.visitors.StretchRun]) -> rules.visitors.Walked {
+    let out = rules.visitors.Walked { arrivals: [] }
+    for run in runs {
+        let len = run.ended_at - run.started_at
+        if len <= 0 { continue }
+        if out.ended_at is .Some(at) {
+            if run.started_at - at > pause_ms(c, out.ended_by) { out.focus_ms = 0 }
+        }
+        out.ended_at = .Some(run.ended_at)
+        out.ended_by = run.end
+        if !run.adds { continue }
+        for visitor in c.visitors {
+            let need = visitor.after_minutes * MINUTE_MS
+            if out.focus_ms < need && out.focus_ms + len >= need {
+                out.arrivals.push(rules.visitors.Arrival { visitor: visitor.id.clone(), at: run.started_at + (need - out.focus_ms) })
+            }
+        }
+        out.focus_ms = out.focus_ms + len
+    }
+    out
+}
+
+/// The focused ms of the stretch still going at `at`: 0 once the pause since its last run is too long. A run that goes on has no pause after it.
+pub fn stretch_ms(c: rules.visitors.VisitorCatalog, walked: rules.visitors.Walked, at: i64) -> i64 {
+    let .Some(ended_at) = walked.ended_at else { return 0 }
+    if walked.ended_by == .Going || at - ended_at <= pause_ms(c, walked.ended_by) { walked.focus_ms } else { 0 }
+}
+
+/// A plant as a visit reads it.
+@derive(Copy, Eq, Show)
+pub struct PlantedAt { rarity: rules.Rarity, planted_at: i64 }
+
+/// The visitor here at `at`, or none. `plants` are all the garden's plants, deleted ones too.
+pub fn visit_at(c: rules.visitors.VisitorCatalog, arrivals: [rules.visitors.Arrival], plants: [rules.visitors.PlantedAt], at: i64) -> Option<rules.Visit> {
+    let here: Option<rules.Visit> = .None
+    let here_luck: i64 = 0
+    let here_since: i64 = 0
+    for a in arrivals {
+        for v in c.visitors {
+            if v.id != a.visitor { continue }
+            let leaves_at = a.at + v.hours * HOUR_MS
+            if at < a.at || at >= leaves_at { continue }
+            let used: i64 = 0
+            for p in plants {
+                if p.rarity != .Legendary && p.planted_at >= a.at { used = used + 1 }
+            }
+            if used >= v.plants { continue }
+            let luck = v.luck.to_i64()
+            if here is .Some(_) && (luck < here_luck || (luck == here_luck && a.at < here_since)) { continue }
+            here_luck = luck
+            here_since = a.at
+            here = .Some(rules.Visit { visitor: v.id.clone(), arrived_at: a.at, leaves_at, plants_left: v.plants - used, luck })
+        }
+    }
+    here
+}
+
+/// How far back a session can have ended and still matter to a visit: the longest stay, and a day before it for the stretch that led to it.
+pub fn look_back_ms(c: rules.visitors.VisitorCatalog) -> i64 {
+    let longest: i64 = 0
+    for v in c.visitors { longest = std.num.max(longest, v.hours) }
+    (longest + 24) * HOUR_MS
+}
+
+/// The next visitor a stretch of `s` focused seconds would bring, as its place in the catalogue; none past the last.
+pub fn next_visitor(c: rules.visitors.VisitorCatalog, s: i64) -> Option<u64> {
+    for i in 0..c.visitors.len() { if s < c.visitors[i].after_minutes * 60 { return .Some(i) } }
+    .None
+}
+
+/// The note that a visitor has come, in the garden's own words, for a notification.
+pub fn arrival_text(c: rules.visitors.VisitorCatalog, visit: rules.Visit) -> Option<str> {
+    for v in c.visitors {
+        if v.id == visit.visitor { return .Some("A ${std.text.lower(v.name)} has come. Luck x${v.luck} for ${v.plants} plants.") }
+    }
+    .None
+}

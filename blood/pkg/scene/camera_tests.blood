@@ -1,0 +1,403 @@
+namespace scene.camera
+
+const TAU: f64 = std.f64.TAU
+const LIMIT: f64 = 10.0
+
+@derive(std.Json)
+priv struct Move { op: str, a: Vec<f64>, cam: Vec<f64>, gliding: bool }
+@derive(std.Json)
+priv struct Run { bounds: Vec<f64>, moves: Vec<Move> }
+@derive(std.Json)
+priv struct BallCase { at: Vec<f64>, sees: bool }
+@derive(std.Json)
+priv struct UnderCase { at: Vec<f64>, point: Vec<f64>, ground: Vec<f64> }
+@derive(std.Json)
+priv struct ViewCase { cam: Vec<f64>, view: Vec<f64>, balls: Vec<BallCase>, under: Vec<UnderCase> }
+@derive(std.Json)
+priv struct Golden {
+    runs: Vec<Run>
+    views: Vec<ViewCase>
+    /// The composer's height and a row of glyphs, in logical pixels.
+    composer: f64
+    row: f64
+    /// The island's highest and lowest points, and its turf's edge.
+    top: f64
+    floor: f64
+    edge: Vec<f64>
+    /// Places on the ground, three numbers each: the turf's rim, the pond's shore and every island plant's foot.
+    rim: Vec<f64>
+    pond: Vec<f64>
+    plants: Vec<f64>
+}
+
+priv fn golden() -> Golden needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Golden>(std.sys.Fs.read_text("pkg/scene/vectors/camera.json")?)?
+}
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by * a.abs().max(1.0) }
+
+priv fn all_near(a: [f64], b: [f64]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !near(a[i], b[i], 0.000000001) { return false } }
+    true
+}
+
+priv fn numbers(c: scene.Camera) -> Vec<f64> {
+    [c.yaw, c.pitch, c.dist, c.target.x, c.target.y, c.target.z, c.focal, c.half_w, c.half_h, c.home, c.haze_from, c.haze_depth, c.far_from, c.far_depth]
+}
+
+priv fn camera_from(c: [f64]) -> scene.Camera {
+    scene.Camera {
+        yaw: c[0], pitch: c[1], dist: c[2], target: base.v3(c[3], c[4], c[5]), focal: c[6], half_w: c[7], half_h: c[8], home: c[9],
+        haze_from: c[10], haze_depth: c[11], far_from: c[12], far_depth: c[13], near: 1.0,
+    }
+}
+
+/// Top, floor, then the head and the edge where there are any.
+priv fn bounds_from(b: [f64]) -> Bounds {
+    Bounds {
+        top: b[0], floor: b[1],
+        head: if b.len() > 2 { .Some(b[2]) } else { .None },
+        edge: if b.len() > 3 { .Some(Edge { reach: b[3], height: b[4] }) } else { .None },
+    }
+}
+
+test "every move leaves the camera where the original does" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        assert g.runs.len() == 6
+        for run in g.runs {
+            let rig = Rig.new(bounds_from(run.bounds))
+            for m in run.moves {
+                let op: str = m.op.clone()
+                let cam: Option<scene.Camera> = .None
+                if op == "frame" { rig.frame(bounds_from(m.a)) }
+                else if op == "zoom" { rig.zoom_to(m.a[0]) }
+                else if op == "seen" { cam = .Some(rig.seen(m.a[0], m.a[1], m.a[2])) }
+                else if op == "turn" { rig.turn(m.a[0], m.a[1]) }
+                else if op == "fit" { let _ = rig.fit(m.a[0], m.a[1], m.a[2]) }
+                else if op == "aim" { rig.aim(m.a[0]) }
+                else if op == "travel" { rig.travel(m.a[0], m.a[1], m.a[2] == 1.0) }
+                else if op == "pan" { rig.pan(m.a[0], m.a[1], m.a[2] == 1.0) }
+                else if op == "settle" { rig.settle() }
+                else if op == "step" { rig.step(m.a[0]) }
+                else if op == "heading" { rig.heading = m.a[0] }
+                else if op == "round" { rig.limit = .Round(m.a[0]) }
+                else if op == "land" { rig.limit = .Land { seed: m.a[0].to_u32(), points: m.a[1] } }
+                else { assert op == "a move the rig has" }
+                assert all_near(numbers(cam ?? rig.cam), m.cam)
+                assert rig.gliding() == m.gliding
+            }
+        }
+    }
+}
+
+test "the view, what is in sight and what lies under a place match" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        assert g.views.len() == 4
+        for c in g.views {
+            let cam = camera_from(c.cam)
+            let v = view_of(cam)
+            assert all_near([v.bx, v.by, v.bz, v.rx, v.rz, v.ux, v.uy, v.uz], c.view)
+            let seen: u32 = 0
+            for b in c.balls {
+                assert sees(cam, v, b.at[0], b.at[1], b.at[2], b.at[3]) == b.sees
+                if b.sees { seen += 1 }
+            }
+            assert seen > 10 && seen < 110
+            for u in c.under {
+                let point: Vec<f64> = if point_under(cam, v, u.at[0], u.at[1], u.at[2]) is .Some(p) { [p.x, p.y, p.z] } else { [] }
+                assert all_near(point, u.point)
+                let ground: Vec<f64> = if ground_under(cam, v, u.at[0], u.at[1], u.at[2]) is .Some(p) { [p.0, p.1] } else { [] }
+                assert all_near(ground, u.ground)
+            }
+        }
+    }
+}
+
+// ---- travel: twice over, with nothing covered and fitted to a window over the composer ----
+
+priv fn made(band: bool) -> Rig {
+    let rig = Rig.new(Bounds { top: 12.0, floor: -3.0 })
+    if band { let _ = rig.fit(1100.0, 720.0, COMPOSER_PX + 10.0) }
+    rig.limit = .Round(LIMIT)
+    rig
+}
+
+test "a pan and its opposite return to the start" {
+    for band in [false, true] {
+        for heading in [0.0f64, 0.7, -2.1] {
+            for at in [(9.0f64, 0.0f64), (0.0, -9.5), (6.5, 6.5)] {
+                let rig = made(band)
+                rig.heading = heading
+                rig.aim(0.0)
+                rig.travel(at.0, at.1, false)
+                let from = rig.cam.target
+                for _ in 0..3 {
+                    rig.pan(2.4, 0.0, false)
+                    rig.pan(-2.4, 0.0, false)
+                    assert (rig.cam.target.x - from.x).abs() < 0.000000001
+                    assert (rig.cam.target.z - from.z).abs() < 0.000000001
+                }
+            }
+        }
+    }
+}
+
+test "a glide finishes on its goal, and travel without one is immediate" {
+    for band in [false, true] {
+        let rig = made(band)
+        let reference = made(band)
+        reference.travel(7.0, 3.0, false)
+        rig.travel(7.0, 3.0, true)
+        assert rig.gliding()
+        let calls: u32 = 0
+        while rig.gliding() && calls < 60 {
+            rig.step(33.0)
+            calls += 1
+        }
+        assert !rig.gliding()
+        assert rig.cam.target == reference.cam.target
+        let at_once = made(band)
+        at_once.travel(4.0, -2.0, false)
+        assert !at_once.gliding()
+        assert at_once.cam.target.x == 4.0 && at_once.cam.target.z == -2.0
+    }
+}
+
+test "no goal ends beyond the limit, however far it asks or however long a key is held" {
+    for band in [false, true] {
+        let rig = made(band)
+        for at in [(10.0f64, 0.0f64), (50.0, 50.0), (-1000000.0, 3.0), (0.0, -11.0)] {
+            rig.travel(at.0, at.1, false)
+            assert rig.cam.target.x.hypot(rig.cam.target.z) <= LIMIT
+        }
+        for _ in 0..500 { rig.pan(3.0, 0.0, false) }
+        assert rig.cam.target.x.hypot(rig.cam.target.z) <= LIMIT
+        for _ in 0..5 { rig.pan(-3.0, 0.0, false) }
+        // A held key does not leave the view wound up at the far side.
+        assert rig.cam.target.x < 0.0
+    }
+}
+
+// ---- framing ----
+
+/// Where a place is drawn, in pixels from the window's top left.
+priv fn project(cam: scene.Camera, v: scene.View, p: base.V3) -> (f64, f64) {
+    let d = p.sub(cam.target)
+    let k = cam.focal / (cam.dist - (d.x * v.bx + d.y * v.by + d.z * v.bz))
+    (cam.half_w + (d.x * v.rx + d.z * v.rz) * k, cam.half_h - (d.x * v.ux + d.y * v.uy + d.z * v.uz) * k)
+}
+
+/// The garden's bounds with a tree this tall: under a small one the island's specks are the scene's top.
+priv fn bounds_of(g: Golden, tree: f64) -> Bounds {
+    Bounds { top: g.top.max(tree), floor: g.floor, head: .Some(tree), edge: .Some(Edge { reach: g.edge[0], height: g.edge[1] }) }
+}
+
+const WINDOWS: [(f64, f64); 3] = [(1100.0, 720.0), (1366.0, 650.0), (1920.0, 1080.0)]
+
+/// A sprout to the tallest tree.
+priv fn trees(g: Golden) -> Vec<f64> { [0.6, 2.0, 4.0, 6.0, 8.0, 9.5, g.top, 11.0, 12.0, 13.5, 15.0, 16.5, 18.0, 19.5, 21.0] }
+
+/// The home distance with nothing covered: the scene's height alone.
+priv fn plain_home(top: f64, floor: f64) -> f64 { (top - floor + 1.8) / (2.0 * (FOV / 2.0).tan()) }
+
+test "with nothing covered the scene is framed by its height alone, in any window" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        assert g.composer == COMPOSER_PX
+        for top in trees(g) {
+            if top < g.top { continue }
+            for w in [(1100.0f64, 720.0f64), (1366.0, 650.0), (1920.0, 1080.0), (700.0, 900.0), (240.0, 200.0)] {
+                let plain = Rig.new(Bounds { top, floor: g.floor })
+                let zero = Rig.new(bounds_of(g, top))
+                let size = plain.fit(w.0, w.1)
+                let _ = zero.fit(w.0, w.1, 0.0)
+                let home = plain_home(top, g.floor)
+                assert plain.cam.home == home
+                assert plain.cam.dist == home
+                assert (plain.cam.target.y - ((top + g.floor) / 2.0 - 0.25)).abs() < 0.000000000001
+                assert size == w.1.min(w.0 * 0.65)
+                assert plain.cam.focal == size / (2.0 * (FOV / 2.0).tan())
+                // A band of 0, and an edge with no band to show over, change no number of the camera.
+                assert numbers(zero.cam) == numbers(plain.cam)
+            }
+        }
+        // A band taken away again leaves no trace.
+        let rig = Rig.new(bounds_of(g, 15.0))
+        let _ = rig.fit(1366.0, 650.0, COMPOSER_PX + g.row)
+        let covered = rig.cam.home
+        let _ = rig.fit(1366.0, 650.0)
+        assert rig.cam.home == plain_home(15.0, g.floor)
+        assert covered > rig.cam.home
+    }
+}
+
+/// The least any of these places stands over a line across the window, in pixels. Every one has to be inside the window's sides when `inside`.
+priv fn least_over(cam: scene.Camera, line: f64, places: [f64], inside: bool) -> f64 {
+    let v = view_of(cam)
+    let least = std.f64.INFINITY
+    let i: u64 = 0
+    while i < places.len() {
+        let (sx, sy) = project(cam, v, base.v3(places[i], places[i + 1], places[i + 2]))
+        if inside && (sx <= 0.0 || sx >= cam.half_w * 2.0) { return std.f64.NEG_INFINITY }
+        least = least.min(line - sy)
+        i += 3
+    }
+    least
+}
+
+test "over the composer the island's edge, the pond and every plant stand a row of glyphs clear" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        assert g.rim.len() == 720 * 3 && g.plants.len() == 48 * 8 * 3 && g.pond.len() > 0
+        let band = COMPOSER_PX + g.row
+        let whole: f64 = 0.0
+        let kept: f64 = 0.0
+        for w in WINDOWS {
+            for tree in trees(g) {
+                let top = g.top.max(tree)
+                let plain = Rig.new(Bounds { top, floor: g.floor })
+                let rig = Rig.new(bounds_of(g, tree))
+                let _ = plain.fit(w.0, w.1)
+                let _ = rig.fit(w.0, w.1, band)
+                let line = w.1 - COMPOSER_PX
+                let nearest = std.f64.INFINITY
+                // At rest, at both ends of the idle drift and between them, and after Back to the tree, which is the same camera by another road.
+                for turn in 0..6 {
+                    if turn == 5 {
+                        rig.limit = .Round(60.0)
+                        rig.zoom_to(rig.cam.home * 0.4)
+                        rig.travel(9.0, -4.0, false)
+                        rig.zoom_to(rig.cam.home)
+                        rig.travel(0.0, 0.0, false)
+                        rig.cam.yaw = 0.0
+                    } else {
+                        rig.cam.yaw = DRIFT * [0.0f64, -1.0, 1.0, -0.5, 0.5][turn]
+                    }
+                    let rim = least_over(rig.cam, line, g.rim, false)
+                    nearest = nearest.min(rim)
+                    assert rim >= g.row - 0.000001
+                    assert least_over(rig.cam, line, g.pond, true) >= g.row - 0.000001
+                    assert least_over(rig.cam, line, g.plants, true) >= g.row - 0.000001
+                }
+                rig.cam.yaw = 0.0
+                // The tree's head is drawn no higher than the scene's top was, so it and the labels over it fit as they did.
+                let was = project(plain.cam, view_of(plain.cam), base.v3(0.0, top, 0.0)).1
+                let now = project(rig.cam, view_of(rig.cam), base.v3(0.0, tree, 0.0)).1
+                assert now > was - 0.01 && was > 0.0
+                // No more of the tree's size is given up than that asks: the nearest of the edge stands on the row over the composer, and no higher.
+                assert nearest < g.row + 0.5
+                let size = plain.cam.home / rig.cam.home
+                kept = kept.max(size)
+                // Size is given up only when the head has come up to that line: with sky to spare over it, the camera only looks lower.
+                if now > was + 0.01 {
+                    assert rig.cam.home == plain.cam.home
+                    whole = whole.max(tree)
+                }
+                assert size > 0.88 && size <= 1.0
+                assert 1.0 - size <= band / (2.0 * rig.cam.half_h) + 0.002
+            }
+        }
+        // A young tree keeps all its size.
+        assert whole >= 6.0 && kept == 1.0
+    }
+}
+
+test "the view never jumps as a tree grows, and its tilt does not change the framing" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        let band = COMPOSER_PX + g.row
+        for w in WINDOWS {
+            let rig = Rig.new(bounds_of(g, 0.45))
+            let _ = rig.fit(w.0, w.1, band)
+            for k in 46..2101 {
+                let home = rig.cam.home
+                let gaze = rig.cam.target.y
+                rig.frame(bounds_of(g, k.to_f64() * 0.01))
+                assert (rig.cam.home - home).abs() < 0.04 && (rig.cam.target.y - gaze).abs() < 0.04
+            }
+        }
+        for tilt in [-30.0f64, 90.0, 200.0] {
+            let level = Rig.new(bounds_of(g, 12.0))
+            let tilted = Rig.new(bounds_of(g, 12.0))
+            tilted.turn(0.0, tilt)
+            let _ = level.fit(1366.0, 650.0, band)
+            let _ = tilted.fit(1366.0, 650.0, band)
+            level.frame(bounds_of(g, 15.0))
+            tilted.frame(bounds_of(g, 15.0))
+            assert tilted.cam.pitch != level.cam.pitch
+            assert tilted.cam.home == level.cam.home
+            assert tilted.cam.target.y == level.cam.target.y
+        }
+    }
+}
+
+test "a window the scene does not fill is framed as before, and a band counts to a quarter of the window at most" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        for top in trees(g) {
+            if top < g.top { continue }
+            let plain = Rig.new(Bounds { top, floor: g.floor })
+            let rig = Rig.new(bounds_of(g, top))
+            let _ = plain.fit(700.0, 1200.0)
+            let _ = rig.fit(700.0, 1200.0, COMPOSER_PX + g.row)
+            assert rig.cam.home == plain.cam.home
+            assert rig.cam.target.y == plain.cam.target.y
+        }
+        let half = Rig.new(bounds_of(g, 15.0))
+        let all = Rig.new(bounds_of(g, 15.0))
+        let _ = half.fit(1100.0, 720.0, 180.0)
+        let _ = all.fit(1100.0, 720.0, 5000.0)
+        assert all.cam.home == half.cam.home
+    }
+}
+
+test "over the band the zoom keeps its share, and a click lands on what is under the pointer" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        let band = COMPOSER_PX + g.row
+        let rig = Rig.new(bounds_of(g, 13.0))
+        rig.limit = .Round(40.0)
+        let _ = rig.fit(1100.0, 720.0, band)
+        rig.zoom_to(rig.cam.home * 0.5)
+        for step in 0..4 {
+            if step == 0 { rig.frame(bounds_of(g, 17.0)) }
+            else if step == 1 { let _ = rig.fit(1366.0, 650.0, band) }
+            else if step == 2 { let _ = rig.fit(1920.0, 1080.0, band * 2.0) }
+            else { rig.frame(bounds_of(g, 11.0)) }
+            assert (rig.cam.dist / rig.cam.home - 0.5).abs() < 0.000000000001
+        }
+        rig.zoom_to(0.0)
+        assert (rig.cam.dist - rig.cam.home * 0.3).abs() < 0.000000001
+        rig.zoom_to(1000000000.0)
+        assert (rig.cam.dist - rig.cam.home * 1.4).abs() < 0.000000001
+        for turned in [(1.0f64, 0.0f64, 0.0f64), (0.3, 0.0, 0.0), (0.5, 0.9, 40.0), (1.4, -2.2, -10.0), (0.7, 0.3, 120.0)] {
+            let (zoom, heading, tilt) = turned
+            rig.zoom_to(rig.cam.home * zoom)
+            rig.heading = heading
+            rig.turn(0.0, tilt)
+            rig.aim(0.0)
+            rig.travel(6.0 * zoom, -3.0, false)
+            let v = view_of(rig.cam)
+            for p in [base.v3(1.5, GROUND, 2.0), base.v3(-4.0, GROUND, -3.0), base.v3(6.0, GROUND, 5.5), base.v3(0.3, 2.4, -1.0), base.v3(-2.0, 7.0, 0.5)] {
+                let (sx, sy) = project(rig.cam, v, p)
+                let right = sx - rig.cam.half_w
+                let up = rig.cam.half_h - sy
+                let d = p.sub(rig.cam.target)
+                let depth = rig.cam.dist - (d.x * v.bx + d.y * v.by + d.z * v.bz)
+                // The ground plane where nothing is drawn, and the surface's own depth where something is.
+                if p.y == GROUND {
+                    let .Some(at) = point_under(rig.cam, v, right, up) else { assert false; return }
+                    assert at.sub(p).len() < 0.000001
+                    let .Some(deep) = point_under(rig.cam, v, right, up, depth) else { assert false; return }
+                    assert deep.sub(p).len() < 0.000001
+                } else if point_under(rig.cam, v, right, up, depth) is .Some(at) {
+                    assert at.sub(p).len() < 0.000001
+                }
+            }
+            rig.turn(0.0, -tilt)
+        }
+    }
+}

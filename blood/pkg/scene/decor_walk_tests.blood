@@ -1,0 +1,352 @@
+/// Every decoration's place in hundreds of gardens, held to what it must keep clear of and to the camera the garden opens with.
+namespace scene.decor
+
+/// Gardens found hard on the way here. In the first and in 920, 1065, 2094, 603 and 2762 a wood fills one side of the belt, and a lantern once fell to the other side; in 24405847, 1950, 3204
+/// and 4816 the back is so grown over that the fence once had 5 panels, 4 or 3.
+const HARD_SEEDS: [u32; 11] = [3099278209, 24405847, 603, 920, 1065, 1950, 2094, 2762, 3204, 4816, 7862]
+/// The one garden found in 12,800 whose fence is still short of 6 panels: its back and both flanks are grown over at every line the fence tries. It has 5, and is walked so that it gets no shorter.
+const SHORT_FENCE: u32 = 7862
+const EVERYDAY: u32 = 320
+/// The tallest tree the opening is held to. The tallest that grows stands a little under it.
+const TREE_MOST: f64 = 21.0
+/// The points of a garden that has just earned its first decoration: 30 hours.
+const FIRST_LAND: f64 = 1800.0
+const DEG: f64 = 360.0 / std.f64.TAU
+
+/// The opening camera in one window, under one tree, with the view where the idle drift has it.
+priv struct Sight { w: f64, h: f64, top: f64, yaw: f64, cam: scene.Camera, view_: scene.View }
+
+/// Where a place is drawn, in CSS px from the window's top left.
+priv fn Sight.project(s: Sight, x: f64, y: f64, z: f64) -> (f64, f64) {
+    let (c, v) = (s.cam, s.view_)
+    let (dx, dy, dz) = (x - c.target.x, y - c.target.y, z - c.target.z)
+    let k = c.focal / (c.dist - (dx * v.bx + dy * v.by + dz * v.bz))
+    (c.half_w + (dx * v.rx + dz * v.rz) * k, c.half_h - (dx * v.ux + dy * v.uy + dz * v.uz) * k)
+}
+
+/// How far a place is drawn under the composer's top edge, or past a side of the window, in CSS px: below 0 it shows.
+priv fn hidden(s: Sight, p: base.V3) -> f64 {
+    let (x, y) = s.project(p.x, p.y, p.z)
+    (y - (s.h - scene.camera.COMPOSER_PX)).max(-x).max(x - s.w).max(-y)
+}
+
+/// The camera as the garden frames it: over the island's mesh and the tree's, fitted over the composer and a row of glyphs.
+priv fn sights(isle: scene.Mesh) -> Vec<Sight> {
+    let out: Vec<Sight> = []
+    let windows: [(f64, f64); 3] = [(1100.0, 720.0), (1366.0, 650.0), (1920.0, 1080.0)]
+    for (w, h) in windows {
+        // A sprout, a young tree and one as high as the island's specks, then the taller ones: under the first three the camera looks lower.
+        for head in [0.6f64, 6.0, isle.top, 12.0, 13.5, 15.5, 17.0, 18.5, 20.0, TREE_MOST] {
+            for yaw in [0.0f64, -scene.camera.DRIFT, scene.camera.DRIFT] {
+                let rig = scene.camera.Rig.new(.{ top: isle.top.max(head), floor: isle.floor, head: .Some(head), edge: .Some(.{ reach: scene.mesh.ISLAND_EDGE.0, height: scene.mesh.ISLAND_EDGE.1 }) })
+                rig.fit(w, h, scene.camera.COMPOSER_PX + 10.0)
+                rig.cam.yaw = yaw
+                out.push(.{ w, h, top: head, yaw, cam: rig.cam, view_: scene.camera.view_of(rig.cam) })
+            }
+        }
+    }
+    out
+}
+
+/// The garden as the check sees it, gathered here and not asked of the placement: its plots, its trees and solid things, and its soft growth, each with its full reach.
+priv struct Scenery { land: scene.world.Land, plots: Vec<scene.world.Plot>, hard: Vec<Circle>, soft: Vec<Circle> }
+
+priv fn by_belt(mut list: Vec<Circle>, x: f64, z: f64, r: f64) {
+    if x.hypot(z) - r < OUT_MAX + 0.5 { list.push(.{ x, z, r }) }
+}
+
+priv fn scenery_of(seed: u32, points: f64) -> Scenery {
+    let land = scene.world.Land.of(seed)
+    let span = OUT_MAX + scene.world.REACH_MAX + 1.0
+    let (plots, hard, soft): (Vec<scene.world.Plot>, Vec<Circle>, Vec<Circle>) = ([], [], [])
+    for p in land.plots_in(points, -span, -span, span, span) {
+        for t in p.trees { by_belt(mut hard, t.x, t.z, t.reach) }
+        for q in p.props { if q.kind == .Fern || q.kind == .Grass { by_belt(mut soft, q.x, q.z, q.reach) } else { by_belt(mut hard, q.x, q.z, q.reach) } }
+        for f in p.flowers { by_belt(mut soft, f.x, f.z, f.reach) }
+        if p.x.hypot(p.z) - p.radius < OUT_MAX + 0.5 { plots.push(p.clone()) }
+    }
+    .{ land, plots: move plots, hard: move hard, soft: move soft }
+}
+
+priv fn gap(a: Circle, b: Circle) -> f64 { (a.x - b.x).hypot(a.z - b.z) - a.r - b.r }
+
+/// Nine places on a circle: its middle and eight round its edge.
+priv fn round_it(c: Circle) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = [(c.x, c.z)]
+    for k in 0..8 {
+        let a = k.to_f64() / 8.0 * std.f64.TAU
+        out.push((c.x + c.r * a.sin(), c.z + c.r * a.cos()))
+    }
+    out
+}
+
+/// The ground a decoration takes and the air over it: each foot's middle and rim on the turf, and the same at its full height.
+priv fn stands_on(g: Scenery, p: Place) -> Vec<base.V3> {
+    let out: Vec<base.V3> = []
+    for foot in p.feet {
+        for (x, z) in round_it(foot) {
+            let y = ground_top(g.land, g.plots, x, z) ?? (ground_top(g.land, g.plots, foot.x, foot.z) ?? 0.0)
+            out.push(base.v3(x, y, z))
+            out.push(base.v3(x, y + p.tall, z))
+        }
+    }
+    out
+}
+
+/// The forms the first camera sees whole and alone: nothing stands before one of them or behind it on the screen.
+priv fn seen_alone(form: Form) -> bool { form == .Bench || form == .Birdbath || form == .Beehive }
+
+priv fn from_front(x: f64, z: f64) -> f64 { x.atan2(z).abs() }
+
+/// What a walk over gardens adds up to.
+priv struct Tally {
+    wrong: Vec<str> = []
+    gardens: u32 = 0
+    brushed: u32 = 0
+    round_back: u32 = 0
+    same_side: u32 = 0
+    overlapped: u32 = 0
+    forward: u32 = 0
+    slowest: f64 = 0.0
+}
+
+priv fn Tally.bad(mut t: Tally, what: str) { if t.wrong.len() < 12 { t.wrong.push(what.clone()) } }
+
+/// The widest gap between neighbours of the first n lanterns along the horseshoe, measured round the back, in degrees. The open front is not a gap of it.
+priv fn widest_gap(lanterns: [Place], n: u64) -> f64 {
+    let turns: Vec<f64> = []
+    for i in 0..n { turns.push((-lanterns[i].x).atan2(-lanterns[i].z)) }
+    turns.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    let widest: f64 = 0.0
+    for i in 1..n { widest = widest.max(turns[i] - turns[i - 1]) }
+    widest * DEG
+}
+
+/// A decoration keeps off the trunk, every plant's place, the trees and solid things, the roots of soft growth and the island's turf, and has ground under it from the day it is earned.
+priv fn Tally.feet(mut t: Tally, seed: u32, p: Place, g: Scenery, young: Scenery, slots: [(f64, f64)]) {
+    let who = "garden ${seed}: ${p.id}"
+    if !p.clear { t.bad("${who} finds no clear place") }
+    if p.feet.is_empty() { t.bad("${who} has no feet") }
+    if p.brushed {
+        t.brushed += 1
+        if p.form == .Fence || p.form == .Pond { t.bad("${who} is among soft growth") }
+    }
+    for foot in p.feet {
+        if (foot.x - p.x).hypot(foot.z - p.z) + foot.r > p.reach + 1e-9 { t.bad("${who} reaches further than it says") }
+        let out = foot.x.hypot(foot.z)
+        if out - foot.r < TRUNK_KEEP - 1e-9 { t.bad("${who} is on the trunk") }
+        if out + foot.r > OUT_MAX + 1e-9 { t.bad("${who} is past the belt") }
+        for (x, z) in slots { if (x - foot.x).hypot(z - foot.z) - scene.plants.PLANT_REACH - foot.r < -1e-9 { t.bad("${who} is on a plant's place") } }
+        for h in g.hard { if gap(foot, h) < -1e-9 { t.bad("${who} is on a tree or a solid thing") } }
+        for s in g.soft {
+            let root = Circle { x: s.x, z: s.z, r: s.r * (if p.brushed { SOFT_ROOT } else { 1.0 }) }
+            if gap(foot, root) < -1e-9 { t.bad("${who} is on soft growth") }
+        }
+        if p.form == .Pond {
+            for (x, z) in round_it(foot) { if scene.mesh.island_top(x, z) is .None { t.bad("${who} is off the island") } }
+            continue
+        }
+        for k in 0..32 {
+            let a = k.to_f64() / 32.0 * std.f64.TAU
+            let (x, z) = (foot.x + foot.r * a.sin(), foot.z + foot.r * a.cos())
+            if x.hypot(z) - scene.mesh.island_rim(x.atan2(z)) < RIM_GAP * 0.7 { t.bad("${who} is on the island's turf") }
+        }
+        for (x, z) in round_it(foot) { if land_top(young.land, young.plots, x, z) is .None { t.bad("${who} has no ground under it at 30 hours") } }
+        // The front stays open: there the opening camera sees the earned plants and the young tree.
+        if from_front(foot.x, foot.z) - (foot.r / out).min(1.0).asin() < FRONT_OPEN { t.bad("${who} is in the front arc") }
+    }
+}
+
+/// The fence is a run of panels, none alone, each post to post along the rim.
+priv fn Tally.fence(mut t: Tally, seed: u32, p: Place) {
+    let run = p.panels.clone()
+    if run.len() < (if seed == SHORT_FENCE { 5 } else { 6 }) { t.bad("garden ${seed}: the fence has ${run.len()} panels") }
+    for i in 0..run.len() {
+        let q = run[i]
+        let len = (q.x1 - q.x0).hypot(q.z1 - q.z0)
+        if !(len > 0.5 && len < 1.2) { t.bad("garden ${seed}: a panel is ${len} long") }
+        let joined = false
+        for j in 0..run.len() {
+            let o = run[j]
+            if j != i && ((o.x1 - q.x0).hypot(o.z1 - q.z0) < 1e-6 || (o.x0 - q.x1).hypot(o.z0 - q.z1) < 1e-6) { joined = true }
+        }
+        if !joined { t.bad("garden ${seed}: a panel stands alone") }
+    }
+}
+
+/// The lanterns make a horseshoe round the sides and the back. They come to the two sides in turn, so its sides hold the same number or one apart; each new one stands in the widest gap of its
+/// side, so the widest gap between neighbours shrinks as they come.
+priv fn Tally.lanterns(mut t: Tally, seed: u32, list: [Place], hard: bool) {
+    if list.len() != RING { t.bad("garden ${seed} has ${list.len()} lanterns") }
+    let right: i64 = 0
+    for n: i64 in 1..list.len().to_i64() + 1 {
+        let p = list[(n - 1).to_u64()]
+        if p.x > 0.0 { right += 1 }
+        if (2 * right - n).abs() > 1 { t.bad("garden ${seed}: with ${n} lanterns the sides are uneven") }
+        if n > 1 && (p.x > 0.0) == (list[(n - 2).to_u64()].x > 0.0) { t.bad("garden ${seed}: lantern ${n} comes to the side of the one before") }
+    }
+    if widest_gap(list, 2) > 2.0 * (180.0 - FRONT_OPEN * DEG) { t.bad("garden ${seed}: the first two lanterns stand on one side") }
+    // In a hard garden a wood fills part of one side, and the string has a gap as wide as the wood: there it is held to no gap twice as wide.
+    let slack = if hard { 2.0 } else { 1.0 }
+    if widest_gap(list, 4) > 84.0 * slack || widest_gap(list, 8) > 56.0 * slack || widest_gap(list, 16) > 34.0 * slack {
+        t.bad("garden ${seed}: the lanterns' widest gaps are ${widest_gap(list, 4)}, ${widest_gap(list, 8)} and ${widest_gap(list, 16)}")
+    }
+    let forward = false
+    for i in 0..list.len() {
+        if from_front(list[i].x, list[i].z) < ARC_FROM - 6.0 / DEG { forward = true }
+        for j in i + 1..list.len() { if (list[i].x - list[j].x).hypot(list[i].z - list[j].z) < LANTERN_APART - 1e-9 { t.bad("garden ${seed}: two lanterns stand too near") } }
+    }
+    if forward { t.forward += 1 }
+}
+
+/// A box round what one camera sees of a decoration: left, top, right, bottom.
+priv fn box_of(s: Sight, at: [base.V3]) -> (f64, f64, f64, f64) {
+    let (x0, y0, x1, y1) = (std.f64.INFINITY, std.f64.INFINITY, std.f64.NEG_INFINITY, std.f64.NEG_INFINITY)
+    for p in at {
+        let (x, y) = s.project(p.x, p.y, p.z)
+        x0 = x0.min(x)
+        y0 = y0.min(y)
+        x1 = x1.max(x)
+        y1 = y1.max(y)
+    }
+    (x0, y0, x1, y1)
+}
+
+priv fn walk(mut t: Tally, seed: u32, cams: [Sight], slots: [(f64, f64)]) {
+    let hard = false
+    for s in HARD_SEEDS { if s == seed { hard = true } }
+    let t0 = std.perf.now_ns()
+    let l = Layout.of(seed)
+    t.slowest = t.slowest.max((std.perf.now_ns() - t0).to_f64() / 1e6)
+    t.gardens += 1
+    let places = l.places.clone()
+    let g = scenery_of(seed, 100000.0)
+    let young = scenery_of(seed, FIRST_LAND)
+    if places.len() != l.entries.len() { t.bad("garden ${seed} places ${places.len()}") }
+    for i in 0..places.len() {
+        let p = places[i].clone()
+        if p.id != l.entries[i].id { t.bad("garden ${seed}: ${p.id} is out of order") }
+        t.feet(seed, p, g, young, slots)
+        for j in i + 1..places.len() {
+            for a in p.feet { for b in places[j].feet { if gap(a, b) < DECOR_GAP - 1e-9 { t.bad("garden ${seed}: ${p.id} and ${places[j].id} are too near") } } }
+        }
+        if p.form == .Fence { t.fence(seed, p) }
+    }
+    // Every decoration, the pond as the rest, shows whole above the composer and inside the window, in the three windows, under every tree, wherever the drift has the view.
+    let boxes: Vec<(f64, f64, f64, f64)> = []
+    for p in places {
+        let at = stands_on(g, p)
+        for s in cams {
+            let under = std.f64.NEG_INFINITY
+            for v in at { under = under.max(hidden(s, v)) }
+            if under >= 0.0 { t.bad("garden ${seed}: ${p.id} is ${under} px out of sight at ${s.w} x ${s.h} under a tree of ${s.top}, turned ${s.yaw}") }
+            // At rest under a middling tree.
+            if s.w == 1100.0 && s.top == 15.5 && s.yaw == 0.0 { boxes.push(box_of(s, at)) }
+        }
+    }
+    let hit = false
+    for i in 0..places.len() {
+        if !seen_alone(places[i].form) { continue }
+        for j in 0..places.len() {
+            if i == j || places[j].form == .Fence || places[j].form == .Pond { continue }
+            let (a, b) = (boxes[i], boxes[j])
+            if a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3 { hit = true }
+        }
+    }
+    if hit { t.overlapped += 1 }
+    // The bench on one flank, the birdbath and the beehive on the other, behind the trunk's line.
+    let flank: Vec<Place> = []
+    let lanterns: Vec<Place> = []
+    for p in places {
+        if seen_alone(p.form) { flank.push(p.clone()) }
+        if p.form == .Lantern { lanterns.push(p.clone()) }
+    }
+    for p in flank {
+        if from_front(p.x, p.z) < std.f64.TAU / 4.0 { t.bad("garden ${seed}: ${p.id} stands before the trunk's line") }
+        if from_front(p.x, p.z) > 130.0 / DEG { t.round_back += 1 }
+    }
+    if (flank[0].x > 0.0) == (flank[1].x > 0.0) || (flank[0].x > 0.0) == (flank[2].x > 0.0) { t.same_side += 1 }
+    t.lanterns(seed, lanterns, hard)
+}
+
+priv fn slots_near() -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let n = scene.plants.ISLAND_CAPACITY + 40 * scene.plants.BED_SEATS
+    for i in 0..n {
+        let p = scene.plants.place_for(i.to_i64())
+        if p.x.hypot(p.z) < OUT_MAX + 1.0 { out.push((p.x, p.z)) }
+    }
+    out
+}
+
+test "decor walk: in 331 gardens everything stands clear, in sight and where it belongs" {
+    let pal = scene.mesh.palette()
+    let (isle, _) = scene.land.build_island(mut pal)
+    let (cams, slots) = (sights(isle), slots_near())
+    assert cams.len() == 90
+    let t = Tally { }
+    // Beside the gardens, so that both meet the same load.
+    let yards: Vec<f64> = []
+    for seed: u32 in 1..EVERYDAY + 1 {
+        if seed % 6 == 1 { yards.push(base.yardstick.yard()) }
+        walk(mut t, seed, cams, slots)
+    }
+    for seed in HARD_SEEDS { walk(mut t, seed, cams, slots) }
+    std.test.assert_eq("gardens laid out wrong", "${t.wrong}", "[]")
+    let n = t.gardens.to_f64()
+    std.test.assert_eq("gardens", t.gardens, 331)
+    assert t.forward.to_f64() <= 11.0 + 0.02 * n
+    assert t.brushed.to_f64() < 0.05 * n * 21.0
+    assert t.round_back.to_f64() <= 0.02 * n
+    assert t.same_side.to_f64() <= 0.2 * n
+    assert t.overlapped.to_f64() <= 0.05 * n
+    std.test.assert_eq("forward, among soft growth, round the back, one side, overlapped", "${t.forward} ${t.brushed} ${t.round_back} ${t.same_side} ${t.overlapped}", "8 108 1 33 12")
+    assert t.slowest < 400.0 * base.yardstick.slowness(yards)
+}
+
+test "decor walk: the trees the places are held to are the trees there are" {
+    let pal = scene.mesh.palette()
+    let (isle, _) = scene.land.build_island(mut pal)
+    assert isle.top < 12.0
+    let (tallest, between, roots): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    // The tallest tree: one subject with all the study there could be, its bough standing as the crown.
+    for seed: u32 in 1..13 {
+        let shape = scene.tree.tree_shape(.{ seed, subjects: [.{ key: "crown-${seed}", points: 1e6, leaf: 1.0 }], total: 1e7 })
+        let tree = scene.skin.build_tree(mut pal, shape, ["#88cc88"], seed, Set.new())
+        tallest = tallest.max(tree.top)
+        // Its foot: how far the wood standing over the turf reaches from the trunk's middle, by direction, 24 degrees at a time (its skin has a vertex every 18).
+        let reach: [f64; 15] = [0.0; 15]
+        for v in 0..tree.verts.to_u64() {
+            let (x, y, z) = (tree.pos[v * 3].to_f64(), tree.pos[v * 3 + 1].to_f64(), tree.pos[v * 3 + 2].to_f64())
+            let r = x.hypot(z)
+            if r > 3.2 { continue }
+            let up = y - (scene.mesh.island_top(x, z) ?? 0.0)
+            if up < 0.02 || up > 0.8 { continue }
+            let turned = x.atan2(z) * DEG + 360.0
+            let at = ((if turned >= 360.0 { turned - 360.0 } else { turned }) / 24.0).floor().to_u64()
+            reach[at] = reach[at].max(r)
+        }
+        let (found, least): (u32, f64) = (0, std.f64.INFINITY)
+        for r in reach {
+            if r == 0.0 { continue }
+            found += 1
+            least = least.min(r)
+            roots = roots.max(r)
+        }
+        assert found >= 12
+        between = between.max(least)
+    }
+    // The pond keeps off the trunk itself; the roots run on over the turf, and one may lie over its far shore.
+    assert between > 1.2 && between < TRUNK_KEEP
+    assert roots > TRUNK_KEEP && roots < 2.75
+    assert tallest <= TREE_MOST && tallest > TREE_MOST - 3.0
+}
+
+test "decor walk: a place asks no camera" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("pkg/scene/decor.blood")?
+        for word in ["Rig", "view_of", "COMPOSER_PX", "DRIFT", "FOV"] { assert !text.contains(word) }
+        // What it takes from the camera is the bed's test of what a frame shows.
+        assert !text.replace("scene.camera.sees(", "").contains("scene.camera.")
+    }
+}

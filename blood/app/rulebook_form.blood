@@ -1,0 +1,285 @@
+/// The form that adds a rule to the allowlist or the blocklist, or edits one: its name, what it matches, its words and its flag.
+/// Enter saves and Escape cancels. It is opened in place, as a raised slip.
+namespace app.rulebook_form
+
+pub const NAME: str = "Name"
+pub const NAME_HINT: str = "YouTube"
+pub const MATCHES: str = "Matches"
+pub const MATCH_TITLE: str = "Window title"
+pub const MATCH_APP: str = "App name"
+pub const WORDS: str = "Words"
+pub const WORDS_HINT: str = "- YouTube"
+pub const NO_APP: str = "No app here by that name."
+pub const NO_ROOM: str = "There is no room for another app. Add a rule of its own for it."
+pub const NO_WORD: str = "Type at least one word."
+pub const HINT_APP: str = "Matches any part of the app's own name, in any case. Put | between two to match either."
+pub const HINT_TITLE: str = "Matches any part of the title, in any case. Put | between words to match any of them."
+pub const SAVE: str = "Save"
+pub const CANCEL: str = "Cancel"
+
+/// The name of what a rule is matched on, in the form's own words.
+pub fn match_word(m: rules.MatchOn) -> str { match m { .Title => MATCH_TITLE, .App => MATCH_APP } }
+
+/// `No app here matches "dia". Save again to keep it as it is.`
+pub fn unknown_text(word: str) -> str { "No app here matches \"$word\". Save again to keep it as it is." }
+
+/// "Did you mean Google Chrome?"
+pub fn meant_text(name: str) -> str { "Did you mean $name?" }
+
+/// A word no app here matches, which held the save back, and the words as they stood then.
+@derive(Eq, Show)
+pub struct Held { word: str, meant: Option<rules.App>, pattern: str }
+
+@derive(Eq, Show)
+pub struct Form {
+    pub kind: rules.RuleKind
+    /// The rule being edited; none for a new one.
+    pub rule: Option<rules.Rule> = .None
+    pub label: str = ""
+    pub match_on: rules.MatchOn = .Title
+    pub pattern: str = ""
+    pub flagged: bool = false
+    pub error: str = ""
+    pub busy: bool = false
+    /// The app last picked, so its name follows a change of mind while the user has not named the rule.
+    pub picked: Option<rules.App> = .None
+    pub unknown: Option<Held> = .None
+    /// Whether the words stand as chosen, not half typed: the picker then lists every app.
+    pub chosen: bool = false
+    pub pick: app.rulebook_apps.Picker = app.rulebook_apps.Picker {}
+}
+
+/// A form for a new rule of this kind.
+pub fn Form.add(kind: rules.RuleKind) -> Form { Form { kind } }
+
+/// A form for this rule.
+pub fn Form.edit(r: rules.Rule) -> Form {
+    Form { kind: r.kind, rule: .Some(r.clone()), label: r.label.clone(), match_on: r.match_on, pattern: r.pattern.clone(), flagged: r.flag.is_some(), chosen: r.pattern != "" }
+}
+
+@derive(Eq, Show)
+pub enum FormMsg {
+    Label(str)
+    Words(str)
+    /// The words' field when the rule is on an app.
+    Pick(app.rulebook_apps.PickMsg)
+    /// The list of what a rule can match on is asked for.
+    OpenMatch
+    SetMatch(rules.MatchOn)
+    /// "Did you mean Google Chrome?"
+    Meant
+    Flag
+    Save
+    Cancel
+    /// Enter in a field saves, and Escape in the form gives up.
+    Enter
+    Escape
+}
+
+/// What the form asks of whoever holds it.
+pub enum Out {
+    Nothing
+    Cancel
+    /// The rule is to be made or changed.
+    Save(app.Ask)
+    /// Show the list of what a rule can match on.
+    Menu
+    /// Give the words' field the keyboard.
+    ToWords
+}
+
+/// What narrows the picker's list: the word being typed, or all of them once the words stand as chosen.
+pub fn Form.query(f: Form) -> str { if f.chosen { "" } else { rules.apps.last_word(f.pattern) } }
+
+/// What the picker shows now.
+pub fn Form.see(f: Form, apps: Option<Vec<rules.App>>) -> app.rulebook_apps.Seen { f.pick.see(apps, f.query(), NO_APP) }
+
+priv fn Form.words(mut f: Form, move next: str, whole: bool) {
+    f.pattern = move next
+    f.chosen = whole
+    f.unknown = .None
+    f.error = ""
+}
+
+priv fn Form.picked_app(mut f: Form, a: rules.App) {
+    // In place of what is half typed, or of the last pick, which was a change of mind. Words the rule had stay, and it goes after them.
+    let last = rules.apps.last_word(f.pattern)
+    let same = match f.picked { .Some(p) => last == p.key, .None => false }
+    let over = !f.chosen || same
+    let from = if over { f.pattern.clone() } else { "${f.pattern}|" }
+    let .Some(next) = rules.apps.put_word(from, a.key) else {
+        f.error = NO_ROOM
+        return
+    }
+    f.words(move next, true)
+    let named = match f.picked { .Some(p) => f.label == p.name, .None => false }
+    if rules.classify.trim(f.label) == "" || named { f.label = a.name.clone() }
+    f.picked = .Some(a.clone())
+}
+
+priv fn Form.save(mut f: Form, apps: Option<Vec<rules.App>>) -> Out {
+    if f.busy { return .Nothing }
+    // A pattern of only bars and spaces would never match anything.
+    if rules.classify.trim(f.pattern) != "" && rules.shell_detect.pattern_words(f.pattern).len() == 0 {
+        f.error = NO_WORD
+        return .Nothing
+    }
+    if f.match_on == .App {
+        let had: Vec<str> = match f.rule {
+            .Some(r) => if r.match_on == .App { rules.shell_detect.pattern_words(r.pattern) } else { [] }
+            .None => []
+        }
+        let none: Vec<rules.App> = []
+        let settled = match apps {
+            .Some(list) => rules.apps.settle_words(f.pattern, list, had)
+            .None => rules.apps.settle_words(f.pattern, none, had)
+        }
+        // Saved again as it stands, a word that no app here matches is kept, for an app that is not on this computer yet.
+        let kept = match f.unknown { .Some(u) => u.pattern == settled.pattern, .None => false }
+        f.pattern = settled.pattern.clone()
+        f.error = ""
+        f.unknown = .None
+        if !kept {
+            if settled.unknown is .Some(u) {
+                f.unknown = .Some(Held { word: u.word.clone(), meant: u.meant.clone(), pattern: settled.pattern.clone() })
+                return .Nothing
+            }
+        }
+    }
+    f.busy = true
+    f.error = ""
+    let flag: Option<rules.RuleFlag> = if f.flagged { rules.shell_detect.flag_of(f.kind) } else { .None }
+    match f.rule {
+        .Some(r) => .Save(app.Ask.UpdateRule { id: r.id.clone(), patch: rules.RulePatch { label: .Some(f.label.clone()), match_on: .Some(f.match_on), pattern: .Some(f.pattern.clone()), flag: .Some(flag) } })
+        .None => .Save(app.Ask.CreateRule { input: rules.RuleInput { kind: f.kind, match_on: f.match_on, pattern: f.pattern.clone(), label: f.label.clone(), flag } })
+    }
+}
+
+/// The store would not have it.
+pub fn Form.refused(mut f: Form, why: str) {
+    f.busy = false
+    f.error = why.clone()
+}
+
+/// Takes what the user did. `apps` is the list of this computer's apps, none while it is read.
+pub fn Form.on(mut f: Form, move m: FormMsg, apps: Option<Vec<rules.App>>) -> Out {
+    let most = rules.engine.RULE_TEXT_MAX
+    match move m {
+        .Label(t) => { f.label = app.rulebook_parts.clip(t, most) }
+        .Words(t) => { f.words(app.rulebook_parts.clip(t, most), false) }
+        .Pick(pm) => {
+            let back = app.rulebook_apps.wants_focus(pm)
+            let see = f.see(apps)
+            match f.pick.on(move pm, see) {
+                .Typed(t) => { f.words(app.rulebook_parts.clip(t, most), false) }
+                .Picked(a) => { f.picked_app(a) }
+                .Submit => { return f.save(apps) }
+                .Cancel => { return .Cancel }
+                .Nothing => {}
+            }
+            if back { return .ToWords }
+        }
+        .OpenMatch => { return .Menu }
+        .SetMatch(to) => {
+            if f.match_on != to {
+                f.match_on = to
+                f.unknown = .None
+                f.pick = app.rulebook_apps.Picker {}
+            }
+        }
+        .Meant => {
+            let next: Option<str> = .None
+            if f.unknown is .Some(u) {
+                if u.meant is .Some(a) { next = .Some(rules.apps.swap_word(f.pattern, u.word, a.key)) }
+            }
+            if move next is .Some(words) {
+                f.words(move words, true)
+                return .ToWords
+            }
+        }
+        .Flag => { f.flagged = !f.flagged }
+        .Save | .Enter => { return f.save(apps) }
+        .Cancel | .Escape => { return .Cancel }
+    }
+    .Nothing
+}
+
+priv fn label_typed(move t: str) -> FormMsg { FormMsg.Label(move t) }
+priv fn words_typed(move t: str) -> FormMsg { FormMsg.Words(move t) }
+priv fn in_pick(move m: app.rulebook_apps.PickMsg) -> FormMsg { FormMsg.Pick(move m) }
+
+/// A row of the form: its name, then its control. The name over the picker of apps is a little heavier, as the original's is.
+priv fn line(mut v: ui.View<FormMsg>, key: str, name: str, heavy: bool, under: f32, control: |mut ui.View<FormMsg>| -> ()) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        let st = v.style(app.theme.text(if heavy { app.theme.medium(app.theme.T_SMALL) } else { app.theme.sans(app.theme.T_SMALL) }, app.theme.ink2()))
+        v.text_box("name", name, .Fixed(64.0), .Hug, st)
+        v.decorative()
+        control(mut v)
+    }
+    v.spacer("${key}-gap", .Fill, .Fixed(under))
+}
+
+/// The room under a row of the form, and under the row that the hint follows at once: the hint stands two points nearer.
+pub const LINE_UNDER: f32 = 8.0
+pub const HINT_OVER: f32 = 6.0
+/// The form's own edge, its line included.
+pub const PAD: f32 = 12.0
+
+/// The form, as wide as it is given. `add` names a form for a new rule ("Add to allowlist").
+/// Its fields are "name" / "field" / "in" and "words" / "field" / "in" (on an app: "words" / "pick" / "field" / "in"), its choice "match" / "pick" /
+/// "action", and its buttons "acts" / "save" / "action" and "acts" / "cancel" / "action".
+pub fn draw(mut v: ui.View<FormMsg>, key: str, f: Form, apps: Option<Vec<rules.App>>, add: str) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(PAD), radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.line_raised()), bg: .Some(app.theme.raise()) })
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+        v.describe_label(match f.rule { .Some(r) => "Edit ${r.label}", .None => add.clone() })
+        // The hint comes right under the words unless something is said between them.
+        let words_under = if f.unknown is .Some(_) { LINE_UNDER } else { HINT_OVER }
+        line(mut v, "name", NAME, false, LINE_UNDER) { mut v =>
+            app.kit.field_keys(mut v, "field", NAME, f.label, NAME_HINT, .Fill, label_typed, .Some(FormMsg.Enter), .Some(FormMsg.Escape))
+        }
+        line(mut v, "match", MATCHES, false, LINE_UNDER) { mut v =>
+            app.rulebook_parts.choice(mut v, "pick", MATCHES, match_word(f.match_on), .Fill, FormMsg.OpenMatch, FormMsg.SetMatch(.Title), FormMsg.SetMatch(.App))
+        }
+        if f.match_on == .App {
+            let none: Vec<rules.App> = []
+            let also = match apps {
+                .Some(list) => rules.apps.also_text(rules.apps.also_matched(f.pattern, list))
+                .None => rules.apps.also_text(rules.apps.also_matched(f.pattern, none))
+            }
+            line(mut v, "words", WORDS, true, if also != "" { LINE_UNDER } else { words_under }) { mut v =>
+                v.scope("pick", in_pick) { mut v =>
+                    app.rulebook_apps.field(mut v, "field", f.see(apps), app.rulebook_apps.Spec { label: WORDS, value: f.pattern.clone(), form: true })
+                }
+            }
+            if also != "" {
+                app.rulebook_parts.said(mut v, "also", also, app.theme.ink())
+                v.spacer("also-gap", .Fill, .Fixed(6.0))
+            }
+        } else {
+            line(mut v, "words", WORDS, false, words_under) { mut v =>
+                app.kit.field_keys(mut v, "field", WORDS, f.pattern, WORDS_HINT, .Fill, words_typed, .Some(FormMsg.Enter), .Some(FormMsg.Escape))
+            }
+        }
+        if f.unknown is .Some(u) {
+            v.col("unknown", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                app.kit.problem(mut v, "words", unknown_text(u.word))
+                if u.meant is .Some(a) { app.kit.button(mut v, "meant", meant_text(a.name), app.kit.Btn { on: .Some(app.theme.raise()), small: true }, FormMsg.Meant) }
+            }
+            v.spacer("unknown-gap", .Fill, .Fixed(10.0))
+        }
+        app.rulebook_parts.note(mut v, "hint", if f.match_on == .App { HINT_APP } else { HINT_TITLE }, app.theme.ink3())
+        v.spacer("hint-gap", .Fill, .Fixed(6.0))
+        if rules.shell_detect.flag_of(f.kind) is .Some(flag) {
+            app.rulebook_parts.check_row(mut v, "flag", rules.shell_detect.flag_words(flag), f.flagged, FormMsg.Flag)
+        }
+        v.spacer("acts-gap", .Fill, .Fixed(12.0))
+        v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            app.kit.button(mut v, "save", SAVE, app.kit.Btn { kind: .Primary, small: true, disabled: f.busy }, FormMsg.Save)
+            app.kit.button(mut v, "cancel", CANCEL, app.kit.Btn { on: .Some(app.theme.raise()), small: true }, FormMsg.Cancel)
+        }
+        if f.error != "" {
+            v.spacer("error-gap", .Fill, .Fixed(10.0))
+            app.kit.problem(mut v, "error", f.error)
+        }
+    }
+}

@@ -1,0 +1,257 @@
+/// The tour (spec 2.11): 4 steps, each pointing at the real thing on screen. The garden dims but for what the step is about, which
+/// stays lit in a frame; a card beside it says what it is. Nothing under it takes the pointer or the keyboard, and the garden's own keys
+/// rest. Where the frames and the card stand is worked out from the window as it is drawn, so they follow its size and the view.
+namespace app.visits_tour
+
+pub const CARD_W: f64 = 324.0
+pub const CARD_W_NARROW: f64 = 272.0
+/// A window up to this wide has the narrower card.
+pub const NARROW_AT: f64 = 800.0
+pub const HEAD_H: f64 = 18.0
+pub const TITLE_H: f64 = 22.1
+pub const TEXT_LINE: f64 = 21.7
+pub const GAP: f64 = 12.0
+/// The corner ticks of a frame: how long, and how heavy.
+pub const TICK: f32 = 14.0
+pub const TICK_W: f32 = 2.0
+
+pub fn wrap_id() -> ui.Id { app.over_at("visits").child("tour") }
+pub fn card_id() -> ui.Id { wrap_id().child("place").child("card") }
+pub fn next_id() -> ui.Id { card_id().child("foot").child("next").child("action") }
+pub fn back_id() -> ui.Id { card_id().child("foot").child("back").child("action") }
+pub fn skip_id() -> ui.Id { card_id().child("foot").child("skip").child("action") }
+
+/// How the card is set in a window this wide: its width and its pads.
+@derive(Copy, Eq, Show)
+pub struct Look { w: f64, pad_x: f64, pad_top: f64, pad_bottom: f64 }
+
+pub fn look(win_w: f64) -> Look {
+    if win_w <= NARROW_AT { Look { w: CARD_W_NARROW, pad_x: 16.0, pad_top: 14.0, pad_bottom: 12.0 } } else { Look { w: CARD_W, pad_x: 20.0, pad_top: 18.0, pad_bottom: 16.0 } }
+}
+
+/// A step's words broken to the card's width.
+pub fn broken(step: rules.visits.TourStep, k: Look) -> Vec<str> {
+    app.visits_words.wrap(step.text, (k.w - 2.0 * k.pad_x).to_f32(), app.theme.T_BODY, .Sans)
+}
+
+/// The card's size at a step.
+pub fn size(step: rules.visits.TourStep, win_w: f64) -> rules.visits.Size {
+    let k = look(win_w)
+    let h = k.pad_top + HEAD_H + GAP + TITLE_H + 6.0 + broken(step, k).len().to_f64() * TEXT_LINE + GAP + 6.0 + app.theme.BTN_H.to_f64() + k.pad_bottom
+    rules.visits.Size { w: k.w, h: base.round_up(h) }
+}
+
+priv fn whole(b: rules.visits.Box) -> rules.visits.Box {
+    rules.visits.Box { x: base.round_up(b.x), y: base.round_up(b.y), w: base.round_up(b.w), h: base.round_up(b.h) }
+}
+
+/// A box framed `pad` outside its own edge and kept inside `room`. A small thing gets a frame of a size that can be seen, about its
+/// middle: `least` across.
+priv fn framed(found: Option<rules.visits.Box>, pad: f64, least: f64, room: rules.visits.Box) -> Vec<rules.visits.Box> {
+    let .Some(b) = found else { return [] }
+    let w = b.w.max(least - 2.0 * pad)
+    let h = b.h.max(least - 2.0 * pad)
+    match rules.visits.fitted(rules.visits.Box { x: b.x + b.w / 2.0 - w / 2.0, y: b.y + b.h / 2.0 - h / 2.0, w, h }, pad, room) {
+        .Some(cut) => [whole(cut)]
+        .None => []
+    }
+}
+
+/// The boxes a step points at, as they stand in a window of this size, the first one being where its card goes. Empty when its thing
+/// is not there.
+pub fn holes(s: app.State, target: rules.visits.TourTarget, win_w: f64, win_h: f64) -> Vec<rules.visits.Box> {
+    let within = rules.visits.Box { x: 4.0, y: 4.0, w: win_w - 8.0, h: win_h - 8.0 }
+    // What is framed in the garden ends above the composer, which floats over the garden's foot: a frame never runs through it.
+    let composer = app.visits.composer_box(s, win_w, win_h)
+    let garden = rules.visits.Box { x: within.x, y: within.y, w: within.w, h: (composer.y - app.visits.FRAME_PAD - within.y).max(0.0) }
+    match target {
+        .Tree => framed(rules.visits.around(s.garden.tree_boxes(false)), app.visits.TREE_PAD, app.visits.FRAME_MIN, garden)
+        .Composer => framed(.Some(composer), app.visits.FRAME_PAD, 0.0, within)
+        .Rail => {
+            match rules.visits.fitted(app.visits.rail_box(s, win_w, win_h), -4.0, within) {
+                .Some(cut) => [whole(cut)]
+                .None => []
+            }
+        }
+        .Plants => {
+            let out = framed(.Some(app.visits.inbox_box(s, win_w, win_h)), 3.0, 0.0, within)
+            for b in framed(s.garden.foot_box(), app.visits.FRAME_PAD, app.visits.FRAME_MIN, garden) { out.push(b) }
+            out
+        }
+    }
+}
+
+/// Where the card stands: for the tree, in a corner the tree never reaches as the view sways, so it holds still; for anything else,
+/// beside it. With nothing to stand beside, or no room anywhere, the middle of the window.
+pub fn place(s: app.State, step: rules.visits.TourStep, cut: [rules.visits.Box], win_w: f64, win_h: f64) -> rules.visits.At {
+    let card = size(step, win_w)
+    let edge = app.visits.TIP_EDGE
+    let room = rules.visits.Box { x: edge, y: edge, w: win_w - 2.0 * edge, h: win_h - 2.0 * edge }
+    let placed: Option<rules.visits.Placed> = if step.target is .Tree {
+        rules.visits.place_card(card, rules.visits.corner_places(room, card), s.garden.tree_boxes(true), app.visits.TIP_GAP, .None)
+    } else if cut.len() > 0 {
+        rules.visits.place_card(card, rules.visits.beside_places(room, card, cut[0], app.visits.TIP_GAP), cut, app.visits.TIP_GAP / 2.0, .None)
+    } else {
+        .None
+    }
+    match placed {
+        .Some(p) => rules.visits.At { x: p.x, y: p.y }
+        .None => rules.visits.At { x: base.round_up(((win_w - card.w) / 2.0).max(0.0)), y: base.round_up(((win_h - card.h) / 2.0).max(0.0)) }
+    }
+}
+
+/// The scrim as boxes: the shape rules.visits.scrim_points goes round, filled by the even-odd rule, cut into the bands between its
+/// corners' heights. The way out to a hole and back along the same line cancels itself.
+pub fn scrim_boxes(points: [rules.visits.At]) -> Vec<rules.visits.Box> {
+    let out: Vec<rules.visits.Box> = []
+    let ys: Vec<f64> = []
+    for p in points { put_sorted(mut ys, p.y, true) }
+    if ys.len() < 2 { return out }
+    for band in 0..ys.len() - 1 {
+        let (top, bottom) = (ys[band], ys[band + 1])
+        let mid = (top + bottom) / 2.0
+        let xs: Vec<f64> = []
+        for i in 0..points.len() {
+            let a = points[i]
+            let b = points[(i + 1) % points.len()]
+            if (a.y <= mid) == (b.y <= mid) { continue }
+            put_sorted(mut xs, a.x + (mid - a.y) * (b.x - a.x) / (b.y - a.y), false)
+        }
+        // A line crossed twice at one place is crossed not at all.
+        let kept: Vec<f64> = []
+        for x in xs {
+            if kept.len() > 0 && (kept[kept.len() - 1] - x).abs() < 0.001 { kept.truncate(kept.len() - 1) } else { kept.push(x) }
+        }
+        let i: u64 = 0
+        while i + 1 < kept.len() {
+            if kept[i + 1] - kept[i] >= 0.5 { out.push(rules.visits.Box { x: kept[i], y: top, w: kept[i + 1] - kept[i], h: bottom - top }) }
+            i += 2
+        }
+    }
+    out
+}
+
+/// Puts a number in its place in a rising list. `once`: one that is there already is not put in again.
+priv fn put_sorted(mut list: Vec<f64>, n: f64, once: bool) {
+    let at: u64 = 0
+    while at < list.len() && list[at] < n { at += 1 }
+    if once && at < list.len() && list[at] == n { return }
+    // It goes on the end and changes places down to its own.
+    list.push(n)
+    let i = list.len() - 1
+    while i > at {
+        list[i] = list[i - 1]
+        i -= 1
+    }
+    list[at] = n
+}
+
+/// A filled box at a place in the window.
+priv fn slab(mut v: ui.View<app.visits.Msg>, i: u64, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let place = v.style(ui.Style { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } })
+    v.col_ix(i, ui.Box { style: place, w: .Fill, h: .Fill }) { mut v =>
+        let fill = v.style(ui.Style { bg: .Some(ink) })
+        v.rect("box", ui.Box { style: fill, w: .Fixed(w), h: .Fixed(h) })
+    }
+}
+
+/// One thing pointed at: a hairline round the hole the scrim leaves for it, with a tick at each corner.
+priv fn frame(mut v: ui.View<app.visits.Msg>, i: u64, b: rules.visits.Box) {
+    let (x, y, w, h) = (b.x.to_f32(), b.y.to_f32(), b.w.to_f32(), b.h.to_f32())
+    v.stack_ix(i, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let place = v.style(ui.Style { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } })
+        v.col("line", ui.Box { style: place, w: .Fill, h: .Fill }) { mut v =>
+            let edge = v.style(ui.Style { border_w: 1.0, border: .Some(app.theme.edge_line()) })
+            v.rect("box", ui.Box { style: edge, w: .Fixed(w), h: .Fixed(h) })
+        }
+        let ink = app.theme.ink()
+        let (left, top, right, bottom) = (x - 1.0, y - 1.0, x + w + 1.0, y + h + 1.0)
+        slab(mut v, 0, left, top, TICK, TICK_W, ink)
+        slab(mut v, 1, left, top, TICK_W, TICK, ink)
+        slab(mut v, 2, right - TICK, top, TICK, TICK_W, ink)
+        slab(mut v, 3, right - TICK_W, top, TICK_W, TICK, ink)
+        slab(mut v, 4, left, bottom - TICK_W, TICK, TICK_W, ink)
+        slab(mut v, 5, left, bottom - TICK, TICK_W, TICK, ink)
+        slab(mut v, 6, right - TICK, bottom - TICK_W, TICK, TICK_W, ink)
+        slab(mut v, 7, right - TICK_W, bottom - TICK, TICK_W, TICK, ink)
+    }
+}
+
+priv fn card(mut v: ui.View<app.visits.Msg>, at: i64, steps: [rules.visits.TourStep], win_w: f64) {
+    let step = steps[at.to_u64()]
+    let k = look(win_w)
+    let card = size(step, win_w)
+    let pad = ui.Insets { left: k.pad_x.to_f32(), top: k.pad_top.to_f32(), right: k.pad_x.to_f32(), bottom: 0.0 }
+    app.kit.card(mut v, "card", ui.Box { w: .Fixed(card.w.to_f32() + 2.0), h: .Fixed(card.h.to_f32() + 2.0) }, pad) { mut v =>
+        v.describe_dialog()
+        v.describe_label("${step.title}. ${step.text}")
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD_H.to_f32()), align: .Center }) { mut v =>
+            app.kit.text(mut v, "mark", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
+            v.decorative()
+            v.spacer("room", .Fill, .Fixed(0.0))
+            app.kit.steps(mut v, "steps", (at + 1).to_u64(), steps.len())
+        }
+        v.spacer("g-title", .Fill, .Fixed(GAP.to_f32()))
+        v.row("title", ui.Box { w: .Fill, h: .Fixed(TITLE_H.to_f32()), align: .Center }) { mut v =>
+            app.kit.text(mut v, "words", step.title, app.theme.text(app.theme.mono(17.0), app.theme.ink()))
+            v.describe_heading()
+        }
+        v.spacer("g-text", .Fill, .Fixed(6.0))
+        v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.describe_label(step.text)
+            let st = v.style(app.theme.text(ui.Font { line_height: TEXT_LINE.to_f32(), trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }, app.theme.ink2()))
+            let parts = broken(step, k)
+            for j in 0..parts.len() {
+                v.row_ix(j, ui.Box { w: .Fill, h: .Fixed(TEXT_LINE.to_f32()) }) { mut v =>
+                    v.decorative()
+                    v.text("t", parts[j], st)
+                }
+            }
+        }
+        v.spacer("g-foot", .Fill, .Fixed(GAP.to_f32() + 6.0))
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            app.kit.button(mut v, "skip", "Skip", app.kit.Btn { kind: .Quiet }, app.visits.Msg.Skip)
+            // The quiet way out stands at the card's left, its word in line with the text above it.
+            v.margin_x(-14.0, 0.0)
+            v.spacer("room", .Fill, .Fixed(0.0))
+            if at > 0 { app.kit.button(mut v, "back", "Back", app.kit.Btn {}, app.visits.Msg.Back) }
+            let word = if at + 1 == steps.len().to_i64() { "Done" } else { "Next" }
+            app.kit.button(mut v, "next", word, app.kit.Btn { kind: .Primary, w: .Fixed(96.0) }, app.visits.Msg.Next)
+        }
+    }
+}
+
+/// The tour at its step `at`: the scrim with its holes, the frames, and the card.
+pub fn draw(s: app.State, at: i64, mut v: ui.View<app.visits.Msg>) {
+    let steps = app.visits.tour_steps(s)
+    if at < 0 || at >= steps.len().to_i64() { return }
+    let vp = v.vp()
+    let (w, h) = (vp.w.to_f64(), vp.h.to_f64())
+    let step = steps[at.to_u64()]
+    let cut = holes(s, step.target, w, h)
+    let to = place(s, step, cut, w, h)
+    let over = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("tour", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, app.visits.Msg.Skip)
+        // The tour covers the window, and the view may still be moved under it: its frames follow.
+        for mods in [ui.Mods {}, ui.Mods { shift: true }] {
+            v.key(.Left, mods, app.visits.Msg.Pan { right: -1.0, ahead: 0.0 })
+            v.key(.Right, mods, app.visits.Msg.Pan { right: 1.0, ahead: 0.0 })
+            v.key(.Up, mods, app.visits.Msg.Pan { right: 0.0, ahead: 1.0 })
+            v.key(.Down, mods, app.visits.Msg.Pan { right: 0.0, ahead: -1.0 })
+            v.key(.Home, mods, app.visits.Msg.Home)
+        }
+        v.stack("scrim", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            let dim = app.theme.dim(0.62)
+            let boxes = scrim_boxes(rules.visits.scrim_points(w, h, cut))
+            for i in 0..boxes.len() { slab(mut v, i, boxes[i].x.to_f32(), boxes[i].y.to_f32(), boxes[i].w.to_f32(), boxes[i].h.to_f32(), dim) }
+        }
+        v.stack("frames", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            for i in 0..cut.len() { frame(mut v, i, cut[i]) }
+        }
+        let place = v.style(ui.Style { pad: ui.Insets { left: to.x.to_f32() - 1.0, top: to.y.to_f32() - 1.0, right: 0.0, bottom: 0.0 } })
+        v.col("place", ui.Box { style: place, w: .Fill, h: .Fill }) { mut v => card(mut v, at, steps, w) }
+    }
+}

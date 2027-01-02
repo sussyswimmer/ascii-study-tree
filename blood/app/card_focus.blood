@@ -1,0 +1,136 @@
+/// Where the keyboard is when a card beside the garden opens and closes. The card has it as it opens, so the first Tab reaches its
+/// Close. When it closes with the keyboard in it, the keyboard goes back to what had it before; where that is gone, to the button that
+/// opens the card, in the rail or in the sidebar.
+namespace app.card_focus
+
+/// What is kept between turns.
+pub struct State {
+    /// What had the keyboard before the card opened.
+    pub from: ui.Id = ui.Id.none()
+    /// Whether the keyboard was in the open card when the window was last looked at, and whether the pointer had put it where it was.
+    pub inside: bool = false
+    pub by_hand: bool = false
+    /// Who gets the keyboard if the card closes now. None while something else has it.
+    pub back: ui.Id = ui.Id.none()
+    /// Who was just given it by a press of the pointer, which shows no ring.
+    pub quiet: ui.Id = ui.Id.none()
+    /// What the keys asked of the open card's list since the last look.
+    pub keys: Vec<app.kit.CardKey> = []
+    /// What the pointer held down when the window was last looked at, and whether the button noted last was set off by the pointer.
+    pub held: ui.Id = ui.Id.none()
+    pub noted: bool = false
+    /// Who was given the keyboard without a ring in the turn just looked at: it is brought into sight all the same.
+    pub brought: ui.Id = ui.Id.none()
+}
+
+/// A key asked something of the open card's list. It is scrolled at the next look, where the window can be reached.
+pub fn ask(mut s: app.State, k: app.kit.CardKey) { if s.card_focus.inside { s.card_focus.keys.push(k) } }
+
+/// Scrolls the open card as its keys asked. A field that is typed in holds the arrows and nothing moves, and Stats is scrolled only from
+/// its view: on its name's row, its filters and its tabs the arrows are held too. True when the card moved.
+pub fn scroll(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
+    let keys = std.mem.take(mut s.card_focus.keys)
+    if keys.is_empty() || !s.card_open() { return false }
+    let at = w.focused()
+    let card = s.card_id()
+    if s.panel is .Stats && at != card && at != app.stats_frame.view_id() && !app.kit.inside(w, at, card.child("body")) { return false }
+    let typing = if w.a11y.node(at) is .Some(n) { n.role is .TextField } else { false }
+    let moved = false
+    for k in keys {
+        if typing && k != .PageUp && k != .PageDown { continue }
+        if app.kit.card_scroll(mut w, card, k, t_ns) { moved = true }
+    }
+    moved
+}
+
+/// A card opened: it gets the keyboard. Another card's place in the window is no place to go back to.
+pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if !s.card_focus.inside { s.card_focus.from = s.focus_seen }
+    s.card_focus.back = ui.Id.none()
+    cmds.focus(s.card_id())
+}
+
+/// The card closed.
+pub fn closed(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    let to = s.card_focus.back
+    s.card_focus.back = ui.Id.none()
+    s.card_focus.inside = false
+    if !to.is_none() { pass(mut s, to, mut cmds) }
+}
+
+/// Gives the keyboard to `to` where no one button brought it up: a card closed, a session began or ended. Where the pointer had put the
+/// keyboard where it was, `to` shows no ring either.
+pub fn pass(mut s: app.State, to: ui.Id, mut cmds: ui.Cmds<app.Msg>) {
+    s.card_focus.quiet = if s.card_focus.by_hand { to } else { ui.Id.none() }
+    cmds.focus(to)
+}
+
+/// Notes, as the button `from` is set off, whether the pointer did it. `keys` are the other controls from which a key does the same
+/// (Escape in a form stands for its Cancel). What `arrive` gives the keyboard to next goes by this.
+pub fn note(mut s: app.State, from: ui.Id, keys: [ui.Id]) { s.card_focus.noted = pressed(s.card_focus.held, s.focus_seen, from, keys) }
+
+/// Gives the keyboard to `to`, which the button noted last brought up, at once or a little later. After a press of the pointer it shows
+/// no ring, as what was pressed showed none; after a key it shows its ring.
+pub fn arrive(mut s: app.State, to: ui.Id, mut cmds: ui.Cmds<app.Msg>) {
+    s.card_focus.quiet = if s.card_focus.noted { to } else { ui.Id.none() }
+    cmds.focus(to)
+}
+
+/// Gives the keyboard to the control `to` that the button `from` just brought up.
+pub fn hand(mut s: app.State, from: ui.Id, to: ui.Id, mut cmds: ui.Cmds<app.Msg>) {
+    note(mut s, from, [])
+    arrive(mut s, to, mut cmds)
+}
+
+/// Whether the button `from` was set off by the pointer and not by a key. The pointer was seen holding it down when the window was last
+/// looked at. A quick click is pressed and let go within one turn and is never seen so: it is known by the keyboard having been
+/// somewhere a key could not have done this from, since a key sets off only what has the keyboard.
+pub fn pressed(held: ui.Id, focus_before: ui.Id, from: ui.Id, keys: [ui.Id]) -> bool {
+    if held == from { return true }
+    if !held.is_none() { for k in keys { if held == k { return true } } }
+    if focus_before == from { return false }
+    for k in keys { if focus_before == k { return false } }
+    true
+}
+
+/// After a turn of the window: notes where the keyboard is, and who gets it if the card closes now. True when the window is to be drawn
+/// again: a ring that was drawn is to go, or the keyboard went into the card or out of it, because a card that keeps the arrows has them
+/// only while the keyboard is in it.
+pub fn look(mut s: app.State, mut w: ui.Scene<app.Msg>) -> bool {
+    let at = w.focused()
+    let quieted = false
+    if !s.card_focus.quiet.is_none() && at == s.card_focus.quiet {
+        quieted = !w.eph.pointer_focus
+        w.eph.pointer_focus = true
+        s.card_focus.brought = at
+        s.card_focus.quiet = ui.Id.none()
+    }
+    s.card_focus.by_hand = w.eph.pointer_focus
+    s.card_focus.held = w.pressed()
+    if s.panel is .None { return quieted }
+    let was = s.card_focus.inside
+    s.card_focus.inside = app.kit.inside(w, at, s.card_id())
+    s.card_focus.back = if s.card_focus.inside || at.is_none() || at == picture() { way_back(s, w) } else { ui.Id.none() }
+    quieted || s.card_focus.inside != was
+}
+
+priv fn way_back(s: app.State, w: ui.Scene<app.Msg>) -> ui.Id {
+    // Its button in the rail, or its entry where the sidebar lies over the rail.
+    let (button, entry): (app.sidebar.Rail, ui.Id) = match s.panel {
+        .Inbox => (.Inbox, app.sidebar.nav_id("inbox"))
+        .Stats => (.Stats, app.sidebar.nav_id("stats"))
+        .Collection => (.Collection, app.sidebar.nav_id("collection"))
+        .Rules => (.Rules, app.sidebar.nav_id("rules"))
+        .Settings => (.Settings, app.sidebar.settings_id())
+        .Subject(id) => (.Subject(id.clone()), app.sidebar.nav_id("home"))
+        .None => return ui.Id.none()
+    }
+    let ways = [s.card_focus.from, app.sidebar_rail.id_of(button), app.sidebar.opener_id(), entry, app.sidebar.nav_id("home")]
+    for id in ways {
+        if !id.is_none() && id != picture() && w.control(id) is .Some(_) { return id }
+    }
+    ui.Id.none()
+}
+
+/// The garden's picture hears the keys when it was pressed, but it is no place for the keyboard to be.
+priv fn picture() -> ui.Id { ui.key("root").child("picture") }

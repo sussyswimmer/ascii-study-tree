@@ -1,0 +1,87 @@
+/// Where the windows go: the two ways of counting places, and the garden fitted into what is free of the screen.
+namespace app
+
+priv fn screen(x: f64, y: f64, w: f64, h: f64, foot: f64, scale: f64) -> desk.Screen {
+    desk.Screen { full: desk.Rect { x, y, w, h }, work: desk.Rect { x, y, w, h: h - foot }, scale }
+}
+
+priv fn at_rest() -> desk.Own { desk.Own { there: true, maximized: false, minimized: false } }
+
+priv fn opens_at(left: Option<Left>, screens: Vec<desk.Screen>, c: Counting) -> Left { opens(left, screens, c) ?? Left { x: -1.0, y: -1.0, w: 0.0, h: 0.0, maximized: false } }
+
+test "windows: a place is the same after both ways of counting" {
+    let screens: Vec<desk.Screen> = [screen(0.0, 0.0, 2880.0, 1800.0, 60.0, 1.5), screen(2880.0, 0.0, 1920.0, 1080.0, 40.0, 1.0)]
+    for c in [Counting.OneScale, .EachScale, .FromFoot] {
+        for (x, y) in [(150.0f64, 90.0f64), (3000.0f64, 200.0f64)] {
+            let there = to_point(x, y, 400.0, screens, c)
+            let back = to_desk(there, 400.0, screens, c)
+            assert (back.0 - x).abs() < 1.0 && (back.1 - y).abs() < 1.0
+        }
+    }
+    // Windows counts each screen's points from that screen's own corner; a Mac counts from the foot of the first.
+    assert to_point(3000.0, 200.0, 0.0, screens, .EachScale) == ui.app.Point { x: 3000.0, y: 200.0 }
+    assert to_point(150.0, 90.0, 0.0, screens, .EachScale) == ui.app.Point { x: 100.0, y: 60.0 }
+    assert to_point(150.0, 90.0, 400.0, screens, .FromFoot) == ui.app.Point { x: 150.0, y: 1310.0 }
+    std.test.assert_eq("on the second screen", (scale_at(3000.0, 200.0, screens, .EachScale), scale_at(3000.0, 200.0, screens, .OneScale)), (1.0, 1.5))
+}
+
+test "windows: the first time the garden opens in the middle, and fits a small screen" {
+    let big = opens_at(.None, [screen(0.0, 0.0, 1920.0, 1080.0, 40.0, 1.0)], .EachScale)
+    std.test.assert_eq("its own size", (big.w, big.h), (WINDOW_W.to_f64(), WINDOW_H.to_f64()))
+    assert (big.x - (1920.0 - big.w - 16.0) / 2.0).abs() <= 1.0
+    // A laptop at 150 % has less room than the window: the taskbar never covers its foot.
+    for c in [Counting.OneScale, .EachScale] {
+        let small = opens_at(.None, [screen(0.0, 0.0, 1366.0, 768.0, 48.0, 1.5)], c)
+        let a = around_of(c)
+        assert small.y - a.above * 1.5 >= 0.0
+        assert small.y + (small.h + a.taller - a.above) * 1.5 <= 720.0 + 0.01
+        assert small.x >= 0.0 && small.x + (small.w + a.wider) * 1.5 <= 1366.0 + 0.01
+    }
+    assert opens(.None, [], .OneScale) is .None
+}
+
+test "windows: the garden comes back where it was left, unless that is on no screen" {
+    let screens: Vec<desk.Screen> = [screen(0.0, 0.0, 1920.0, 1080.0, 40.0, 1.0)]
+    let was = Left { x: 300.0, y: 120.0, w: 900.0, h: 600.0, maximized: false }
+    std.test.assert_eq("as it was", opens(.Some(was), screens, .EachScale), .Some(was))
+    // Hung over the side on purpose.
+    let over = Left { x: 1500.0, y: 120.0, w: 900.0, h: 600.0, maximized: false }
+    std.test.assert_eq("over the side", opens(.Some(over), screens, .EachScale), .Some(over))
+    // Its screen is gone.
+    let gone = opens_at(.Some(Left { x: 4000.0, ..was }), screens, .EachScale)
+    assert gone.x >= 0.0 && gone.x + gone.w <= 1920.0 && gone.w == 900.0
+    // One that filled the screen keeps the place it goes back to.
+    let full = Left { maximized: true, ..was }
+    std.test.assert_eq("maximized", opens(.Some(full), screens, .EachScale), .Some(full))
+}
+
+test "windows: only a window at rest in sight gives a new place" {
+    let s = State.new()
+    s.room = Room { w: 800.0, h: 500.0 }
+    let screens: Vec<desk.Screen> = [screen(0.0, 0.0, 1400.0, 900.0, 0.0, 1.0)]
+    let p = Places {}
+    p.saw_garden(s, ui.app.Point { x: 40.0, y: 50.0 }, at_rest(), screens, .OneScale)
+    let first = Left { x: 40.0, y: 50.0, w: 800.0, h: 500.0, maximized: false }
+    std.test.assert_eq("seen", p.garden, .Some(first))
+    p.saw_garden(s, ui.app.Point { x: -32000.0, y: -32000.0 }, desk.Own { minimized: true, ..at_rest() }, screens, .OneScale)
+    p.saw_garden(s, ui.app.Point { x: 0.0, y: 0.0 }, desk.Own { full: true, ..at_rest() }, screens, .OneScale)
+    std.test.assert_eq("out of sight", p.garden, .Some(first))
+    p.saw_garden(s, ui.app.Point { x: 0.0, y: 0.0 }, desk.Own { maximized: true, ..at_rest() }, screens, .OneScale)
+    std.test.assert_eq("filling the screen", p.garden, .Some(Left { maximized: true, ..first }))
+}
+
+test "windows: the places are kept in the folder, and nonsense in it is no place" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("places")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let p = Places.read(temp.path())
+        assert p.garden is .None && p.widget is .None
+        p.garden = .Some(Left { x: 12.5, y: 7.0, w: 900.0, h: 600.0, maximized: true })
+        p.keep_garden()
+        std.test.assert_eq("read again", Places.read(temp.path()).garden, p.garden)
+        keep(desk.folders.under(temp.path(), WIDGET_FILE), "not a place")
+        assert Places.read(temp.path()).widget is .None
+        keep(desk.folders.under(temp.path(), WIDGET_FILE), std.json.encode(Corner { x: -40, y: 900 }))
+        std.test.assert_eq("the widget", Places.read(temp.path()).widget, .Some(Corner { x: -40, y: 900 }))
+    }
+}

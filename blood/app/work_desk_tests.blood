@@ -1,0 +1,227 @@
+/// The desktop's asks with a garden in a test folder: what is kept in its settings, and what is refused in which words.
+namespace app
+
+test "desktop: the widget is a setting of the garden, and shows when it is on" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("widget")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        std.test.assert_eq("on", if asked(mut w, mut s, .SetWidget { on: true }) is .Good(.Desktop(d)) { d.widget_on } else { false }, true)
+        assert s.widget_on
+        std.test.assert_eq("told", news_of(mut w), "read, desktop")
+        let _ = asked(mut w, mut s, .SetWidget { on: false })
+        assert !s.widget_on
+        std.test.assert_eq("kept", if s.read is .Some(g) { g.settings.lookup_str(rules.desktop.WIDGET_KEY) == .Some("0") } else { false }, true)
+        w.close(s)
+    }
+}
+
+test "desktop: a hotkey that is none is refused with the row's words, and nothing is saved" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("keys")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        assert asked(mut w, mut s, .SetHotkey { action: .Open, keys: "G" }) is .Bad(why) && !why.is_empty()
+        assert if s.read is .Some(g) { g.settings.lookup_str(rules.desktop.setting_of(.Open)) is .None } else { false }
+        w.close(s)
+    }
+}
+
+test "desktop: what this computer cannot do is refused in its own words" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("cannot")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        // One that was only built never puts itself in the login.
+        std.test.assert_eq("login", asked(mut w, mut s, .SetAutostart { on: true }), .Bad(rules.desktop.NO_AUTOSTART))
+        std.test.assert_eq("nothing is locked", asked(mut w, mut s, .LinkDo { action: .Back }), .Bad(rules.link.NO_LOCK))
+        let id = subject_of(mut w, mut s, "Economics")
+        std.test.assert_eq("no link", asked(mut w, mut s, .Start { subject_id: id.clone(), link: .Some("nonsense"), whole: false }), .Bad(rules.link.NOT_A_LINK))
+        std.test.assert_eq("no browser", asked(mut w, mut s, .Start { subject_id: id, link: .Some("https://example.com/page"), whole: false }), .Bad(rules.link.NOT_READY))
+        assert if s.read is .Some(g) { g.open_session is .None } else { false }
+        w.close(s)
+    }
+}
+
+test "desktop: Start with nothing to start opens the garden with the composer ready" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("toggle")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        s.shown = false
+        w.carry(mut s, Asked { who: .Shell, tag: "", ask: .Toggle })
+        for a in move s.take_asks() { w.carry(mut s, move a) }
+        assert s.shown && s.stand.raise
+        std.test.assert_eq("the composer", news_of(mut w).contains("compose"), true)
+        w.close(s)
+    }
+}
+
+test "desktop: a Mac's garden is asked back each time it is opened, because Cmd+H hides one that counts as open" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("hidden")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        as_mac(mut w)
+        assert s.shown
+        let _ = asked(mut w, mut s, .OpenGarden { compose: false })
+        assert s.stand.dock && s.stand.raise
+        w.around(mut s)
+        assert !s.stand.dock
+        w.close(s)
+    }
+}
+
+test "desktop: the garden says what the system lets Tilth read from its first reading on" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("titles")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        // Only a Mac can have said no, and no look has been taken yet.
+        let wanted: rules.Titles = if desk.titles_allowed() { .On } else { .Off }
+        assert s.read is .Some(g) && g.tracker.titles == wanted
+
+        // With Tracking off nothing else would have the garden read again, so each reading asks. Where the system says yes, that is kept.
+        as_mac(mut w)
+        let _ = asked(mut w, mut s, .Set { key: "tracker.on", value: "0" })
+        let _ = asked(mut w, mut s, .SetWidget { on: true })
+        assert s.read is .Some(g) && g.tracker.titles == wanted && g.settings.contains_str(rules.engine.TITLES_KEY) == desk.titles_allowed()
+        w.close(s)
+    }
+}
+
+priv fn titles_ask(tag: str) -> Asked { Asked { who: .Rules, tag: tag.clone(), ask: .AskTitles } }
+
+/// A screen asks, and a Mac says that it will tell later.
+priv fn begin_asking(mut w: Work, tag: str) {
+    let held = std.mem.take(mut w.outside)
+    if move held is .Some(d) {
+        d.ask_titles(titles_ask(tag), .Later)
+        w.outside = .Some(move d)
+    }
+}
+
+/// It tells.
+priv fn end_asking(mut w: Work, up: bool) {
+    let held = std.mem.take(mut w.outside)
+    if move held is .Some(d) {
+        d.titles_asked(up)
+        w.outside = .Some(move d)
+    }
+}
+
+test "desktop: a screen that has a Mac asked for the window titles hears when nothing came up" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("asked")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        let _ = w.take_replies()
+        // Until the system has said how it went there is no answer, and then it is the screen's that asked.
+        begin_asking(mut w, "t1")
+        w.around(mut s)
+        assert w.take_replies().is_empty()
+        end_asking(mut w, false)
+        w.around(mut s)
+        let replies = w.take_replies()
+        assert replies.len() == 1 && replies[0].who == .Rules && replies[0].tag == "t1" && replies[0].answer is .Bad(why) && why.contains("System Settings did not open")
+        // Said once.
+        end_asking(mut w, false)
+        w.around(mut s)
+        assert w.take_replies().is_empty()
+        // One that came up is just done.
+        begin_asking(mut w, "t2")
+        end_asking(mut w, true)
+        w.around(mut s)
+        let up = w.take_replies()
+        assert up.len() == 1 && up[0].tag == "t2" && up[0].answer == .Good(.Done)
+        // Where nobody has to be asked, that is the answer at once.
+        if !w.mac {
+            w.carry(mut s, titles_ask("t3"))
+            w.around(mut s)
+            let free = w.take_replies()
+            assert free.len() == 1 && free[0].tag == "t3" && free[0].answer == .Good(.Done)
+        }
+        w.close(s)
+    }
+}
+
+/// The work as it is on a Mac, as far as it goes by that alone.
+priv fn as_mac(mut w: Work) {
+    w.mac = true
+    let held = std.mem.take(mut w.outside)
+    let .Some(d) = move held else { return }
+    d.mac = true
+    d.here.mac = true
+    w.outside = .Some(move d)
+}
+
+test "desktop: the system's wish for less motion is followed while Tilth runs" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("calm")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        // What this computer asks for is as it is; the app last heard the opposite.
+        let real = desk.reduced_motion()
+        let _ = w.take_news()
+        s.calm = !real
+        w.around(mut s)
+        std.test.assert_eq("followed", s.calm, real)
+        let told: i64 = 0
+        for n in w.take_news() { if n is .Calm { told += 1 } }
+        std.test.assert_eq("told once", told, 1)
+        w.around(mut s)
+        for n in w.take_news() { assert !(n is .Calm) }
+        w.close(s)
+    }
+}
+
+test "desktop: closed to the tray, or quit without one" {
+    let s = State.new()
+    s.close_hides = true
+    assert s.close_garden() && !s.shown && !s.in_sight()
+    s.shown = true
+    s.stand.minimized = true
+    assert !s.in_sight()
+    s.close_hides = false
+    assert !s.close_garden() && s.quit
+}
+
+test "desktop: a window closed in full screen is asked out of it once, and hidden when it is out" {
+    let s = State.new()
+    s.close_hides = true
+    s.stand.full = true
+    s.now_ns = 1000000000
+    assert s.close_garden() && s.shown
+    assert s.way_out(true)
+    // On its way out it still counts as full: a second switch would send it back in.
+    s.now_ns = 1250000000
+    s.stand.full = true
+    assert !s.way_out(true) && s.shown
+    // Closed again meanwhile, and the 3 s are still those of the first time.
+    assert s.close_garden() && s.stand.leaving == .Some(1000)
+    assert !s.way_out(true)
+    s.now_ns = 1900000000
+    assert !s.way_out(false) && !s.shown && !s.stand.full && s.stand.leaving is .None
+
+    // Opened again while it goes, and closed once more: it is still on its way.
+    s.shown = true
+    s.stand.full = true
+    s.now_ns = 2000000000
+    assert s.close_garden() && !s.way_out(true)
+    // One that does not come out is hidden all the same.
+    s.now_ns = 5000000000
+    assert !s.way_out(true) && !s.shown
+    // In full screen another time, it is asked out again.
+    s.shown = true
+    s.stand.full = true
+    s.now_ns = 9000000000
+    assert s.close_garden() && s.way_out(true)
+}

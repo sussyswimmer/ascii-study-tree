@@ -1,0 +1,108 @@
+namespace app.settings_goals
+
+test "settings daily goal is stepped, typed, and goes back when it is refused" {
+    let (d, b) = app.settings.open()
+    assert app.settings.said(d, app.settings.day(0, "less")) == "15 minutes less on Monday, button"
+    assert app.settings.said(d, app.settings.day(6, "more")) == "15 minutes more on Sunday, button"
+    assert app.settings.said(d, app.settings.goal_field(0)) == "Goal for Monday, text field, 2:00"
+    assert app.settings.said(d, app.settings.goal_field(6)) == "Goal for Sunday, text field, 1:00"
+    assert app.settings.reads(d, app.settings.block_id(0).child("how").child("words"), "Type minutes or h:mm. 0 is a rest day.")
+    assert app.settings.reads(d, app.settings.block_id(0).child("freeze").child("words"), rules.shell_onboard.freeze_text(1))
+    // Today is named as today.
+    let today = (base.zone.weekday_of((b.s.read.clone() ?? b.w.garden.clone()).today.date) - 1).to_u64()
+    assert app.settings.said(d, app.settings.block_id(0).child("days").index(today).child("row").child("day").child("name")) == "${rules.shell_onboard.WEEKDAYS_LONG[today]}, today, text"
+    // A step is saved at once.
+    d.press(mut b, app.settings.day(0, "more"))
+    assert app.settings.said(d, app.settings.goal_field(0)) == "Goal for Monday, text field, 2:15"
+    assert (b.s.read.clone() ?? b.w.garden.clone()).goals[0] == 135
+    // One the store refuses shows at once and goes back, with the store's words in its row.
+    b.hold = true
+    d.press(mut b, app.settings.day(1, "less"))
+    assert app.settings.said(d, app.settings.goal_field(1)) == "Goal for Tuesday, text field, 1:45"
+    let asked = d.refuse(mut b, "The garden is not open.")
+    assert asked.len() == 1 && asked[0].ask == app.settings.set("goal.2", "105") && asked[0].who == app.For.Settings
+    assert app.settings.said(d, app.settings.goal_field(1)) == "Goal for Tuesday, text field, 2:00"
+    assert app.settings.reads(d, app.settings.goal_wrong(1), "The garden is not open.")
+    b.hold = false
+    // Typed as minutes or h:mm, saved on Enter.
+    d.focus(mut b, app.settings.goal_field(2))
+    d.chord(mut b, .Char { ch: 97u32 }, ui.Mods { cmd: true })
+    d.type(mut b, "90")
+    d.key(mut b, .Enter)
+    assert app.settings.said(d, app.settings.goal_field(2)) == "Goal for Wednesday, text field, 1:30"
+    assert b.w.garden.goals[2] == 90
+    // What is no goal says so and saves nothing. Escape drops it and leaves the card open.
+    d.focus(mut b, app.settings.goal_field(3))
+    d.chord(mut b, .Char { ch: 97u32 }, ui.Mods { cmd: true })
+    d.type(mut b, "soon")
+    d.key(mut b, .Enter)
+    assert app.settings.there(d, app.settings.goal_wrong(3))
+    assert b.w.garden.goals[3] == 120
+    d.key(mut b, .Escape)
+    assert !app.settings.there(d, app.settings.goal_wrong(3))
+    assert app.settings.said(d, app.settings.goal_field(3)) == "Goal for Thursday, text field, 2:00"
+    assert b.s.panel is .Settings
+    // 0 is a rest day, and a rest day cannot be stepped lower.
+    d.focus(mut b, app.settings.goal_field(5))
+    d.chord(mut b, .Char { ch: 97u32 }, ui.Mods { cmd: true })
+    d.type(mut b, "0")
+    d.focus(mut b, app.settings.goal_field(6))
+    assert app.settings.said(d, app.settings.goal_field(5)) == "Goal for Saturday, text field, Rest day"
+    assert app.settings.said(d, app.settings.day(5, "less")) == "15 minutes less on Saturday, button, dimmed"
+    d.press(mut b, app.settings.day(5, "less"))
+    assert b.w.garden.goals[5] == 0
+}
+
+test "settings marks a goal or a time whole as the keyboard comes to it, so typing replaces it" {
+    let (d, b) = app.settings.open()
+    // A first press marks it. A second puts the caret where it lands.
+    d.press(mut b, app.settings.goal_field(0))
+    d.type(mut b, "abc")
+    assert app.settings.said(d, app.settings.goal_field(0)) == "Goal for Monday, text field, abc"
+    d.key(mut b, .Escape)
+    d.press(mut b, app.settings.goal_field(2))
+    d.press(mut b, app.settings.goal_field(2))
+    d.type(mut b, "5")
+    assert app.settings.said(d, app.settings.goal_field(2)).len() == "Goal for Wednesday, text field, 2:005".len()
+    d.key(mut b, .Escape)
+    d.go(mut b, 4)
+    d.press(mut b, app.settings_desk.time_id(false))
+    d.type(mut b, "8:30")
+    d.key(mut b, .Enter)
+    assert b.w.desktop.notify.quiet == "08:30-08:00"
+}
+
+test "a day's field stands five points from the button on each side of it, and today's word eight after the day" {
+    let (d, b) = app.settings.open()
+    let .Some(less) = d.w.rect_of(app.settings.day(0, "less")) else { assert false; return }
+    let .Some(field) = d.w.rect_of(app.settings.goal_field(0)) else { assert false; return }
+    let .Some(more) = d.w.rect_of(app.settings.day(0, "more")) else { assert false; return }
+    assert less.w == 30.0 && field.w == 68.0 && more.w == 30.0
+    assert field.x == less.x + less.w + 5.0
+    assert more.x == field.x + field.w + 5.0
+    let today = (base.zone.weekday_of((b.s.read.clone() ?? b.w.garden.clone()).today.date) - 1).to_u64()
+    let row = app.settings.block_id(0).child("days").index(today).child("row")
+    let .Some(name) = d.w.rect_of(row.child("day")) else { assert false; return }
+    let .Some(word) = d.w.rect_of(row.child("today")) else { assert false; return }
+    assert name.w == 34.0 && word.x == name.x + name.w + 8.0
+}
+
+test "a field that holds the keyboard wears a ring two points wide and one clear of it, pressed or reached by Tab" {
+    let (d, b) = app.settings.open()
+    assert !app.settings.there(d, app.over_at("field-ring").child("ring"))
+    d.press(mut b, app.settings.goal_field(2))
+    d.show(mut b)
+    let .Some(f) = d.w.rect_of(app.settings.goal_field(2)) else { assert false; return }
+    assert d.w.focused() == app.settings.goal_field(2)
+    let .Some(r) = d.w.rect_of(app.over_at("field-ring").child("ring")) else { assert false; return }
+    assert r.x == f.x - 3.0 && r.y == f.y - 3.0 && r.w == f.w + 6.0 && r.h == f.h + 6.0
+    // It goes with the keyboard, and is gone when a button has it.
+    d.focus(mut b, app.settings.goal_field(3))
+    d.show(mut b)
+    let .Some(f) = d.w.rect_of(app.settings.goal_field(3)) else { assert false; return }
+    let .Some(r) = d.w.rect_of(app.over_at("field-ring").child("ring")) else { assert false; return }
+    assert r.y == f.y - 3.0
+    d.focus(mut b, app.settings.day(3, "more"))
+    d.show(mut b)
+    assert !app.settings.there(d, app.over_at("field-ring").child("ring"))
+}

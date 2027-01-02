@@ -1,0 +1,17 @@
+namespace app.garden_gauge
+
+test "a reading is the averages of its frames and the worst of them, and the next starts from nothing" {
+    let g = none()
+    for i in 0..WINDOW {
+        assert !g.full()
+        g.add(Cost { work: if i == 3 { 19.0 } else { 10.0 }, mesh: 2.0, pick: 0.5, gap: if i == 5 { 60.0 } else { 40.0 } })
+    }
+    assert g.full()
+    assert g.take() == "10.1 ms work (worst 19.0, mesh 2.0, pick 0.5, worst pick 0.5), 40.2 ms per frame (24.9 fps, slowest 60 ms)"
+    assert !g.full()
+    assert g.take() == "0.0 ms work (worst 0.0, mesh 0.0, pick 0.0, worst pick 0.0), 0.0 ms per frame (0.0 fps, slowest 0 ms)"
+}
+
+test "a number is written with one figure after the point" {
+    assert fixed(0.04) == "0.0" && fixed(-0.04) == "0.0" && fixed(9.96) == "10.0" && fixed(-1.26) == "-1.3"
+}

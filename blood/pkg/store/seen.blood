@@ -1,0 +1,73 @@
+/// When the garden was last seen, and what is new since. What counts as new is worked out in `rules.seen`; this file keeps the mark and reads the rows.
+///
+/// - `mark` keeps when the main window was last visible and what the garden had then: each subject's points, how many plants it had ever had, and how many
+///   sessions waited in the inbox. It is the one `events` row of type 'seen', written over each time, so nothing in Settings can reach it and an import leaves it
+///   behind.
+/// - `whats_new` compares that with now and writes nothing. The window asks before it marks.
+namespace store.seen
+
+/// The main window is visible at `now`.
+pub fn mark(mut s: store.Store, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| {
+        let rows = w.rows("SELECT id, points FROM subjects", [])?
+        let points: Map<str, i64> = Map.new()
+        for i in 0..rows.len() { points.insert(rows.text(i, 0)?, rows.int(i, 1)?) }
+        let had = rules.seen.Had { points, plants: w.number("SELECT COUNT(*) FROM plants", [])?, inbox: store.rows.inbox_count(mut w)? }
+        let payload = had.text()
+        let known = w.changed("UPDATE events SET at = ?2, payload = ?3 WHERE type = ?1", [store.text(rules.seen.SEEN), store.int(now), store.text(payload)])?
+        if known == 0 {
+            let id = w.new_id(now)
+            w.run(
+                "INSERT INTO events (id, at, type, payload) VALUES (?1, ?2, ?3, ?4)",
+                [store.text(id), store.int(now), store.text(rules.seen.SEEN), store.text(payload)],
+            )?
+        }
+    })?
+}
+
+/// When the garden was last seen and what it had.
+pub struct Mark { at: i64, had: rules.seen.Had }
+
+/// The mark, if there is one. A payload that cannot be read is no mark.
+pub fn last(mut s: store.Store) -> Option<store.seen.Mark> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT at, payload FROM events WHERE type = ?1 ORDER BY at DESC LIMIT 1", [store.text(rules.seen.SEEN)])?
+    if rows.is_empty() { return .None }
+    let at = rows.int(0, 0)?
+    let .Some(had) = rules.seen.had_from(rows.opt_text(0, 1)?) else { return .None }
+    .Some(Mark { at, had })
+}
+
+/// Everything new since the garden was last seen, or none: before the first mark, within 4 hours of it, and when nothing changed.
+pub fn whats_new(mut s: store.Store, now: i64) -> Option<rules.WhatsNew> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(mark) = last(mut s)? else { return .None }
+    if now - mark.at < rules.seen.AWAY_MS { return .None }
+
+    let rows = s.rows("SELECT id, name, color, points FROM subjects WHERE deleted_at IS NULL ORDER BY id", [])?
+    let subjects: Vec<rules.seen.SubjectRow> = []
+    for i in 0..rows.len() {
+        subjects.push(rules.seen.SubjectRow { id: rows.text(i, 0)?, name: rows.text(i, 1)?, color: rows.text(i, 2)?, points: rows.int(i, 3)? })
+    }
+
+    let rows = s.rows("SELECT species, rarity, slot, deleted_at IS NOT NULL FROM plants", [])?
+    let plants: Vec<rules.seen.PlantRow> = []
+    for i in 0..rows.len() {
+        plants.push(rules.seen.PlantRow { species: rows.text(i, 0)?, rarity: rows.text(i, 1)?, slot: rows.int(i, 2)?, removed: rows.flag(i, 3)? })
+    }
+
+    let rows = s.rows("SELECT kind, ref, at FROM unlocks WHERE at > ?1 ORDER BY at, ref", [store.int(mark.at)])?
+    let unlocks: Vec<rules.seen.UnlockRow> = []
+    for i in 0..rows.len() { unlocks.push(rules.seen.UnlockRow { kind: rows.text(i, 0)?, ref_id: rows.text(i, 1)?, at: rows.int(i, 2)? }) }
+
+    let given = rules.seen.Rows {
+        since: mark.at,
+        had: mark.had.clone(),
+        now,
+        subjects,
+        plants,
+        unlocks,
+        daily: store.days.all_days(mut s)?,
+        goals: store.days.goals_of(mut s)?,
+        inbox: store.rows.inbox_count(mut s)?,
+    }
+    rules.seen.whats_new(given, s.zone)
+}

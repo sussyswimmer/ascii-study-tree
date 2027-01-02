@@ -1,0 +1,190 @@
+/// Names, colours, ids, seeds and the tree's order of subjects. Nothing here reads a clock or makes a random number: both are handed in.
+namespace rules.names
+
+/// The longest section or subject name, in Unicode scalar values.
+pub const NAME_MAX: u64 = 40
+/// Why a name or a colour is refused, in the words the screen shows.
+pub const NO_NAME: str = "A name is needed."
+pub const NO_CONTROLS: str = "Names can't hold control characters."
+pub const LONG_NAME: str = "Names need 1 to 40 characters."
+pub const BAD_COLOR: str = "Colours look like #A63A2B."
+
+/// A value that is refused, with the sentence to show.
+@derive(Eq, Show)
+pub struct Refused { message: str }
+
+// Unicode White_Space.
+priv fn is_space(c: u32) -> bool {
+    match c {
+        9u32 | 10u32 | 11u32 | 12u32 | 13u32 | 32u32 | 0x85u32 | 0xa0u32 | 0x1680u32 | 0x2028u32 | 0x2029u32 | 0x202fu32 | 0x205fu32 | 0x3000u32 => true,
+        _ => c >= 0x2000u32 && c <= 0x200au32,
+    }
+}
+
+// Unicode Cc.
+priv fn is_control(c: u32) -> bool { c < 0x20u32 || (c >= 0x7fu32 && c <= 0x9fu32) }
+
+// Format characters that draw nothing. A name made only of these and white space looks empty.
+priv fn is_invisible(c: u32) -> bool {
+    match c {
+        0xadu32 | 0x34fu32 | 0x61cu32 | 0x115fu32 | 0x1160u32 | 0x17b4u32 | 0x17b5u32 | 0x3164u32 | 0xfeffu32 | 0xffa0u32 => true,
+        _ => (c >= 0x180bu32 && c <= 0x180fu32)
+            || (c >= 0x200bu32 && c <= 0x200fu32)
+            || (c >= 0x202au32 && c <= 0x202eu32)
+            || (c >= 0x2060u32 && c <= 0x206fu32)
+            || (c >= 0xfe00u32 && c <= 0xfe0fu32),
+    }
+}
+
+// How many bytes a scalar value takes in UTF-8.
+priv fn width(c: u32) -> u64 {
+    if c < 0x80u32 { 1 } else if c < 0x800u32 { 2 } else if c < 0x10000u32 { 3 } else { 4 }
+}
+
+// A text without the White_Space at its two ends.
+priv fn trimmed(raw: str) -> str {
+    let at: u64 = 0
+    let from: u64 = 0
+    let to: u64 = 0
+    let seen = false
+    for c: u32 in raw.chars() {
+        let next = at + width(c)
+        if !is_space(c) {
+            if !seen { from = at }
+            seen = true
+            to = next
+        }
+        at = next
+    }
+    raw[from..to].clone()
+}
+
+/// A name as it is stored: trimmed of White_Space at both ends, with no control character anywhere, at least one character that is neither a space nor an
+/// invisible format character, and 1 to 40 characters counted as Unicode scalar values, in any script.
+pub fn clean_name(raw: str) -> str fails { rules.names.Refused } {
+    let name = trimmed(raw)
+    let chars: u64 = 0
+    let visible = false
+    for c: u32 in name.chars() {
+        if is_control(c) { fail rules.names.Refused { message: NO_CONTROLS.clone() } }
+        if !is_space(c) && !is_invisible(c) { visible = true }
+        chars = chars + 1
+    }
+    if !visible { fail rules.names.Refused { message: NO_NAME.clone() } }
+    if chars > NAME_MAX { fail rules.names.Refused { message: LONG_NAME.clone() } }
+    name
+}
+
+/// A colour as it is stored: trimmed as names are, then `#RRGGBB`.
+pub fn clean_color(raw: str) -> str fails { rules.names.Refused } {
+    let color = trimmed(raw)
+    let bytes: [u8] = color
+    let ok = bytes.len() == 7 && bytes[0] == 35u8
+    if ok {
+        for i in 1..7u64 {
+            let b = bytes[i]
+            if !((b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8)) { ok = false }
+        }
+    }
+    if !ok { fail rules.names.Refused { message: BAD_COLOR.clone() } }
+    color
+}
+
+/// The colours a new subject can be given, in order: madder, indigo, viridian, raw sienna, plum, petrol, moss and rose.
+pub fn pigments() -> Vec<str> { ["#A63A2B", "#2F4A8A", "#1F6B52", "#855510", "#7A3B73", "#1E6478", "#56682A", "#A83660"] }
+
+/// The colour for a new subject when none is given. `used` holds the colour of each live subject (archived ones count, deleted ones do not).
+pub fn pick_color(used: [str]) -> str { pick_color_from(used, pigments()) }
+
+/// The palette's colour used the fewest times, compared without regard to letter case; a tie goes to the earliest. Returned as the palette writes it. The palette
+/// must hold a colour.
+pub fn pick_color_from(used: [str], palette: [str]) -> str {
+    let best: u64 = 0
+    let least: u64 = std.u64.MAX
+    for i in 0..palette.len() {
+        let n: u64 = 0
+        for c in used {
+            if std.text.eq_ignore_ascii_case(c, palette[i]) { n = n + 1 }
+        }
+        if n < least {
+            least = n
+            best = i
+        }
+    }
+    palette[best].clone()
+}
+
+/// A UUIDv7: 48 bits of Unix ms, the version, 12 random bits, the variant and 62 random bits. `random` gives at least 10 random bytes; only their low bits are
+/// used where the version and variant take the rest. Sorting the ids sorts them by time to the millisecond.
+pub fn uuidv7(ms: i64, random: [u8]) -> str requires random.len() >= 10 {
+    let t = std.num.max(0, ms)
+    let id = ""
+    for i in 0..16u64 {
+        let byte: u8 = if i < 6 {
+            ((t >> (40 - 8 * i.to_i64())) & 255).to_u8()
+        } else if i == 6 {
+            0x70u8 | (random[0] & 0x0fu8)
+        } else if i == 7 {
+            random[1]
+        } else if i == 8 {
+            0x80u8 | (random[2] & 0x3fu8)
+        } else {
+            random[i - 6]
+        }
+        if i == 4 || i == 6 || i == 8 || i == 10 { id.push("-") }
+        id.push_byte(hex_digit(byte >> 4) & 127u8)
+        id.push_byte(hex_digit(byte & 15u8) & 127u8)
+    }
+    id
+}
+
+priv fn hex_digit(n: u8) -> u8 { if n < 10u8 { 48u8 + n } else { 87u8 + n } }
+
+/// The Unix ms a UUIDv7 was made at.
+pub fn uuidv7_time(id: str) -> i64 {
+    let bytes: [u8] = id
+    let t: i64 = 0
+    let digits: u64 = 0
+    for b in bytes {
+        if digits == 12 { break }
+        if b == 45u8 { continue }
+        let v: i64 = if b >= 97u8 {
+            (b - 87u8).to_i64()
+        } else if b >= 65u8 {
+            (b - 55u8).to_i64()
+        } else {
+            (b - 48u8).to_i64()
+        }
+        t = t * 16 + v
+        digits = digits + 1
+    }
+    t
+}
+
+/// A garden seed from four random bytes, the first the highest.
+pub fn seed_from(random: [u8]) -> u32 requires random.len() >= 4 {
+    (random[0].to_u32() << 24) | (random[1].to_u32() << 16) | (random[2].to_u32() << 8) | random[3].to_u32()
+}
+
+@derive(Copy)
+priv struct Place { group: u64, sort: i64, at: u64 }
+
+/// The subjects in the tree's order, as places in `subjects`: each section in its order with its subjects in theirs, then the subjects in no section. A subject
+/// whose section is not listed (deleted) counts as in no section. Ties keep the order given.
+pub fn tree_order(sections: [rules.Section], subjects: [rules.Subject]) -> Vec<u64> {
+    let turn: Vec<Place> = []
+    for i in 0..sections.len() { turn.push(Place { group: 0, sort: sections[i].sort, at: i }) }
+    turn.sort_by({ a, b => a.sort.cmp(b.sort).then(a.at.cmp(b.at)) })
+    let group_of: Map<str, u64> = Map.new()
+    for i in 0..turn.len() { group_of.insert(sections[turn[i].at].id.clone(), i) }
+    let places: Vec<Place> = []
+    for i in 0..subjects.len() {
+        let group = turn.len()
+        if subjects[i].section_id is .Some(id) { group = group_of.get_cloned_str(id) ?? turn.len() }
+        places.push(Place { group, sort: subjects[i].sort, at: i })
+    }
+    places.sort_by({ a, b => a.group.cmp(b.group).then(a.sort.cmp(b.sort)).then(a.at.cmp(b.at)) })
+    let out: Vec<u64> = []
+    for p in places { out.push(p.at) }
+    out
+}

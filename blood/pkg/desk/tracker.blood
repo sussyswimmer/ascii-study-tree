@@ -1,0 +1,156 @@
+/// The tracker: every 5 s it looks at the app in front and at how long nobody touched the computer, and says what that comes to: study, neutral, idle or
+/// distracted (2.7, 3.5). It keeps no title: one lives from the look to its class and nowhere else.
+namespace desk.tracker
+
+/// Seconds between two looks.
+pub const LOOK_S: u64 = 5
+/// A gap between two looks longer than this means that the computer slept.
+priv const SLEEP_GAP_MS: i64 = 30_000
+/// Looks with no window, from the start, before the tracker is called unavailable.
+priv const GIVE_UP_LOOKS: u32 = 12
+/// Idle seconds under which "no window" still means that the user is at the computer.
+priv const ACTIVE_IDLE_S: i64 = 5
+/// Looks in a row passed over because the app in front did not answer for its title. With two, the next sample comes 15 s after the last, well inside the
+/// sleep gap, so no run ends.
+priv const UNANSWERED_LOOKS: u32 = 2
+
+/// One look at the system.
+pub struct Look {
+    /// None when no window is in front, or the system could not say.
+    window: Option<desk.Front>
+    /// Seconds since the last key or pointer input. None when they could not be read.
+    idle_s: Option<i64>
+    /// In a session locked to a link, whether the user is on it. None when the lock has no say.
+    on_link: Option<bool> = .None
+}
+
+/// What a look came to.
+@derive(Eq, Show)
+pub struct Step {
+    /// The sample for the session under way. None when the look could not be read or is not one to count.
+    class: Option<rules.classify.Class> = .None
+    /// Whether samples can be had here, told when that changes.
+    available: Option<bool> = .None
+    /// A line for the log.
+    said: Option<str> = .None
+}
+
+/// What the tracker remembers between looks.
+pub struct Sampler {
+    /// Where the window last in front stood, which picks the overlay's screen.
+    place: Option<desk.Rect> = .None
+    last_look: Option<i64> = .None
+    /// The last wake from sleep. Idle is counted from here at most.
+    woke_at: Option<i64> = .None
+    /// Whether a whole look has ever been had.
+    found: bool = false
+    misses: u32 = 0
+    /// Looks in a row whose idle time could not be read.
+    idle_misses: u32 = 0
+    unanswered: u32 = 0
+}
+
+/// The app in front, for the link lock.
+@derive(Eq, Show)
+pub enum InFront {
+    /// A locked screen, a sleeping one, or no window.
+    Nobody
+    Own
+    /// `app` is the key that rules match.
+    Other { pid: Option<i64>, app: str }
+}
+
+/// Looks at the system. Read `on_link` from the lock and add it.
+pub fn look() -> Look needs { desk.Sys } { Look { window: desk.front(), idle_s: desk.idle_s() } }
+
+/// Whether an app is the system's lock screen, which is in front like any other: Windows' own, or a Mac's login window and screen saver.
+pub fn is_lock_screen(app: str, mac: bool) -> bool {
+    let key = rules.classify.normalize_app(app)
+    if mac { key == "loginwindow" || key == "screensaverengine" } else { key == "lockapp" }
+}
+
+/// A sample in a session locked to a link: on it is study and away from it is distracted, whatever the rules say of the app or the page. No rule brought the
+/// user there, so none is named and no blocked attempt is written. Idle stays idle.
+priv fn by_link(class: rules.classify.Class, on_link: Option<bool>) -> rules.classify.Class {
+    let .Some(on) = on_link else { return class.clone() }
+    if class.state == .Idle { return class.clone() }
+    rules.classify.Class.of(if on { .Study } else { .Distract })
+}
+
+/// Forgets the last look, so that the first one after the tracker was off is not taken for a wake from sleep.
+pub fn Sampler.pause(mut s: Sampler) { s.last_look = .None }
+
+/// What is in front, asked more often than the tracker does while the user is away from their link. It notes where the window is, as a look does.
+pub fn Sampler.in_front(mut s: Sampler, window: Option<desk.Front>, mac: bool) -> InFront {
+    let .Some(w) = window else { return .Nobody }
+    if w.own { return .Own }
+    if is_lock_screen(w.app, mac) { return .Nobody }
+    if w.rect is .Some(r) { s.place = .Some(r) }
+    .Other { pid: w.pid, app: rules.classify.normalize_app(w.app) }
+}
+
+/// Takes one look made at `now` (Unix ms). `overlay_up` is whether the lock-in overlay shows.
+pub fn Sampler.step(mut s: Sampler, look: Look, now: i64, by: rules.classify.Classifier, overlay_up: bool, mac: bool) -> Step {
+    if s.last_look is .Some(last) && now - last > SLEEP_GAP_MS { s.woke_at = .Some(now) }
+    s.last_look = .Some(now)
+    let step = Step {}
+
+    // Found only by a look that can become a sample: a window and the idle time both read. Where idle can never be read (Wayland), no look ever could, so the
+    // tracker stays unavailable and a session keeps the clock in place of waiting for samples that never come.
+    if look.window is .Some(_) && look.idle_s is .Some(_) {
+        s.idle_misses = 0
+        if !s.found {
+            s.found = true
+            step.available = .Some(true)
+        }
+    } else if s.found && look.idle_s is .None {
+        s.idle_misses += 1
+        if s.idle_misses == GIVE_UP_LOOKS {
+            // Back to the clock until a whole look returns.
+            s.found = false
+            s.misses = GIVE_UP_LOOKS
+            step.available = .Some(false)
+            step.said = .Some("tilth: idle time cannot be read, so manual sessions keep the clock.")
+        }
+    }
+    if !s.found {
+        s.misses = std.num.min(s.misses + 1, GIVE_UP_LOOKS + 1)
+        if s.misses == GIVE_UP_LOOKS {
+            step.available = .Some(false)
+            step.said = .Some("tilth: the system gives no sampleable foreground window, so manual sessions keep the clock.")
+        }
+        return step
+    }
+    let .Some(read) = look.idle_s else { return step }
+    let locked = read >= ACTIVE_IDLE_S
+    // Asleep is not idle: after a wake, idle counts from the wake at most.
+    let idle = std.num.max(if s.woke_at is .Some(woke) { std.num.min(read, std.num.max((now - woke) / 1000, 0)) } else { read }, 0)
+
+    let unanswered = false
+    let sample = rules.classify.Sample { app: "", title: "", idle_s: idle }
+    match look.window {
+        .Some(w) => {
+            unanswered = w.unanswered
+            if !unanswered { s.unanswered = 0 }
+            // Locked: nobody is studying, so nothing is counted and the gap ends the run. Input under 5 s ago still counts, because Windows has been seen to
+            // keep this window in front for a while after an unlock.
+            if locked && is_lock_screen(w.app, mac) { return step }
+            // A click on the overlay puts Tilth in front. On a Mac the overlay never takes the keyboard, so there the user went to the garden.
+            if !mac && w.own && overlay_up { return step }
+            if w.rect is .Some(r) { s.place = .Some(r) }
+            sample.app = w.app.clone()
+            sample.title = w.title.clone()
+        }
+        .None => {
+            s.unanswered = 0
+            if idle >= ACTIVE_IDLE_S { return step }
+        }
+    }
+    let class = by_link(by.classify(sample), look.on_link)
+    if unanswered && class.state == .Neutral && s.unanswered < UNANSWERED_LOOKS {
+        s.unanswered += 1
+        return step
+    }
+    step.class = .Some(class)
+    step
+}

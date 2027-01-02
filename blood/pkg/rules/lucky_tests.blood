@@ -1,0 +1,396 @@
+namespace rules.lucky
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WantVisit { visitor: str, arrived_at: i64, leaves_at: i64, plants_left: i64, luck: i64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WantWords {
+    in_text: Vec<str>
+    after_text: Vec<str>
+    left: Vec<str>
+    names: Vec<str>
+    came: Vec<str>
+    stretch: Vec<str>
+    how: Vec<str>
+}
+// A line asked for: which visit, the stretch and the session's seconds (secs below 0: no session), and what is said.
+@derive(std.Json)
+priv struct WantLine { v: u64, stretch: i64, focused: i64, secs: i64, said: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Want {
+    visits: Vec<Option<WantVisit>>
+    lines: Vec<WantLine>
+    notes: Vec<str>
+    plant_notes: Vec<str>
+    now: i64
+    times: Vec<i64>
+    goes: Vec<str>
+    rows: Vec<str>
+    seconds_asked: Vec<i64>
+    words: WantWords
+    due: Vec<i64>
+}
+
+priv fn visit(visitor: str, luck: i64, plants_left: i64, arrived_at: i64) -> rules.Visit {
+    rules.Visit { visitor: visitor.clone(), arrived_at, leaves_at: arrived_at + 24 * 3600000, plants_left, luck }
+}
+
+priv fn hare() -> rules.Visit { visit("gold-hare", 2, 3, 1000) }
+priv fn fox() -> rules.Visit { visit("silver-fox", 3, 3, 1000) }
+priv fn stag() -> rules.Visit { visit("white-stag", 4, 3, 1000) }
+
+priv fn visit_of(w: Option<WantVisit>) -> Option<rules.Visit> {
+    let .Some(v) = w else { return .None }
+    .Some(rules.Visit { visitor: v.visitor.clone(), arrived_at: v.arrived_at, leaves_at: v.leaves_at, plants_left: v.plants_left, luck: v.luck })
+}
+
+priv fn copy(v: Option<rules.Visit>) -> Option<rules.Visit> {
+    let .Some(x) = v else { return .None }
+    .Some(rules.Visit { visitor: x.visitor.clone(), arrived_at: x.arrived_at, leaves_at: x.leaves_at, plants_left: x.plants_left, luck: x.luck })
+}
+
+priv fn line_said(l: Option<LuckyLine>) -> str {
+    let .Some(x) = l else { return "-" }
+    let on = match x.on { .Some(n) => "$n", .None => "-" }
+    "${x.text}|${x.more}|${x.here}|$on|${x.label}"
+}
+
+priv fn row_said(r: LuckyRow) -> str { "${r.id}|${r.name}|${r.after}|${r.luck}|${r.here}" }
+
+priv fn rows_said(rows: Vec<LuckyRow>) -> str {
+    let out: Vec<str> = []
+    for r in rows { out.push(row_said(r)) }
+    std.text.join(out, "#")
+}
+
+test "the line, the notes and the Collection's part say what the page says" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/lucky.json")?)?
+        let catalog = rules.visitors.visitor_catalog()
+        let species = rules.plants.species_catalog()
+        let zone = base.zone.Zone.utc()
+        assert want.lines.len() > 500
+        for row in want.lines {
+            let session: Option<LuckySession> = if row.secs < 0 { .None } else { .Some(LuckySession { focused_s: row.focused, secs: row.secs }) }
+            let input = LuckyInput { visit: visit_of(want.visits[row.v]), stretch_s: row.stretch, session }
+            let what = "${row.v} ${row.stretch} ${row.focused} ${row.secs}"
+            assert "$what ${line_said(lucky_line(input, catalog))}" == "$what ${row.said}"
+        }
+        // Each before (the first read among them) against each visit found.
+        let befores: Vec<Option<Option<rules.Visit>>> = [.None]
+        for w in want.visits { befores.push(.Some(visit_of(w))) }
+        befores.push(.Some(.Some(visit("gold-hare", 2, 3, 9000000))))
+        befores.push(.Some(.Some(visit("gold-hare", 2, 2, 1000))))
+        let nows: Vec<Option<rules.Visit>> = []
+        for w in want.visits { nows.push(visit_of(w)) }
+        nows.push(.Some(visit("gold-hare", 2, 1, 1000)))
+        nows.push(.Some(visit("gold-hare", 2, 0, 9000000)))
+        let n: u64 = 0
+        for b in 0..befores.len() {
+            for k in 0..nows.len() {
+                let before: Option<Option<rules.Visit>> = match befores[b] { .Some(x) => .Some(copy(x)), .None => .None }
+                let got = std.text.join(visit_notes(before, copy(nows[k]), catalog), "#")
+                assert "$b $k $got" == "$b $k ${want.notes[n]}"
+                n += 1
+            }
+        }
+        assert n == want.notes.len()
+        let p: u64 = 0
+        let flags: [bool; 2] = [false, true]
+        let lucks: [i64; 2] = [1, 2]
+        for s in species.species {
+            for is_new in flags {
+                for luck in lucks {
+                    let got = lucky_plant_note(s.id, s.rarity, is_new, luck, species) ?? "-"
+                    assert "$p $got" == "$p ${want.plant_notes[p]}"
+                    p += 1
+                }
+            }
+        }
+        for is_new in flags {
+            for luck in lucks {
+                let got = lucky_plant_note("no-such_one", .Epic, is_new, luck, species) ?? "-"
+                assert got == want.plant_notes[p]
+                p += 1
+            }
+        }
+        assert p == want.plant_notes.len()
+        for i in 0..want.times.len() { assert goes_text(want.times[i], want.now, zone) == want.goes[i] }
+        for i in 0..want.visits.len() {
+            let v = visit_of(want.visits[i])
+            let seen: Option<rules.Visit> = .None
+            if v is .Some(x) {
+                let leaves = want.times[x.plants_left.to_u64() % want.times.len()]
+                seen = .Some(rules.Visit { visitor: x.visitor.clone(), arrived_at: x.arrived_at, leaves_at: leaves, plants_left: x.plants_left, luck: x.luck })
+            }
+            assert rows_said(lucky_rows(seen, want.now, zone, catalog)) == want.rows[i]
+        }
+        for i in 0..want.seconds_asked.len() { assert in_text(want.seconds_asked[i]) == want.words.in_text[i] }
+        let minutes: [i64; 9] = [0, 45, 59, 60, 61, 120, 150, 180, 240]
+        for i in 0..9 { assert after_text(minutes[i]) == want.words.after_text[i] }
+        let lefts: [i64; 5] = [-1, 0, 1, 2, 3]
+        for i in 0..5 { assert plants_left_text(lefts[i]) == want.words.left[i] }
+        let ids: [str; 7] = ["gold-hare", "silver-fox", "white-stag", "moon_moth", "a--b_-c", "x-", ""]
+        for i in 0..7 { assert visitor_name(ids[i], catalog) == want.words.names[i] }
+        let came: u64 = 0
+        let unknown: [str; 2] = ["gold-hare", "owl-fox"]
+        let counts: [i64; 3] = [0, 1, 3]
+        for id in unknown {
+            for c in counts {
+                assert visitor_came_note(id, 2, c, catalog) == want.words.came[came]
+                came += 1
+            }
+        }
+        let stretches: [i64; 5] = [0, 59, 60, 4320, 7800]
+        for i in 0..5 { assert stretch_text(stretches[i]) == want.words.stretch[i] }
+        assert lucky_how(catalog) == want.words.how[0]
+        assert lucky_how(changed(catalog, 5, 2)) == want.words.how[1]
+        let nobody = rules.visitors.VisitorCatalog { version: 1, break_minutes: 10, slip_minutes: 1, visitors: [] }
+        assert lucky_how(nobody) == want.words.how[2]
+        let d: u64 = 0
+        let opens: [bool; 2] = [false, true]
+        let stretch: [i64; 2] = [0, 6000]
+        let at: [i64; 4] = [0, 999, 1000, 5000]
+        let staying: [bool; 2] = [false, true]
+        for stays in staying {
+            for s in stretch {
+                for open in opens {
+                    for now in at {
+                        let v: Option<rules.Visit> = if stays {
+                            .Some(rules.Visit { visitor: "gold-hare", arrived_at: 1000, leaves_at: 1000, plants_left: 3, luck: 2 })
+                        } else {
+                            .None
+                        }
+                        let got: i64 = if visit_due(v, s, open, now) { 1 } else { 0 }
+                        assert got == want.due[d]
+                        d += 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn changed(c: rules.visitors.VisitorCatalog, break_minutes: i64, slip_minutes: i64) -> rules.visitors.VisitorCatalog {
+    let out = rules.visitors.visitor_catalog()
+    out.break_minutes = break_minutes
+    out.slip_minutes = slip_minutes
+    out
+}
+
+// ---- what the spec asks of the line, the notes and the part ----
+
+priv const MIN: i64 = 60
+
+// A session the user started, `secs` in, that began with `prior` minutes of stretch behind it; the garden was read `stale` seconds ago.
+priv fn running(secs: i64, prior: i64, move v: Option<rules.Visit>, stale: i64) -> LuckyInput {
+    let focused_s = std.num.max(0, secs - stale)
+    LuckyInput { visit: v, stretch_s: prior * MIN + focused_s, session: .Some(LuckySession { focused_s, secs }) }
+}
+
+priv fn said(input: LuckyInput) -> str {
+    match lucky_line(input, rules.visitors.visitor_catalog()) {
+        .Some(l) => l.text,
+        .None => "-",
+    }
+}
+
+priv fn more(input: LuckyInput) -> str {
+    match lucky_line(input, rules.visitors.visitor_catalog()) {
+        .Some(l) => l.more,
+        .None => "-",
+    }
+}
+
+priv fn full(input: LuckyInput) -> str { line_said(lucky_line(input, rules.visitors.visitor_catalog())) }
+
+priv fn quiet(stretch_s: i64, move v: Option<rules.Visit>) -> LuckyInput { LuckyInput { visit: v, stretch_s, session: .None } }
+
+test "the composer's line: on its way with a meter, due, here with what is next" {
+    let catalog = rules.visitors.visitor_catalog()
+    assert catalog.visitors.len() == 3
+    let ids: [str; 3] = ["gold-hare", "silver-fox", "white-stag"]
+    for i in 0..3 {
+        assert catalog.visitors[i].id == ids[i] && catalog.visitors[i].after_minutes == 120 + 60 * i.to_i64() && catalog.visitors[i].luck == 2 + i.to_u32()
+        assert catalog.visitors[i].plants == 3 && catalog.visitors[i].hours == 24
+    }
+    assert said(quiet(0, .None)) == "-"
+    assert said(quiet(100 * MIN, .None)) == "-"
+    assert said(running(250 * MIN, 0, .None, 0)) == "-"
+    assert said(running(30 * MIN, 230, .None, 0)) == "-"
+    assert full(running(0, 0, .None, 0)) == "Gold hare in 2h 00m||false|0|Gold hare in 2h 00m. About lucky visitors"
+    assert full(running(72 * MIN, 0, .None, 0)) == "Gold hare in 48 min||false|4|Gold hare in 48 min. About lucky visitors"
+    assert said(running(72 * MIN, 0, .None, 45)) == "Gold hare in 48 min"
+    assert said(running(4350, 0, .None, 59)) == "Gold hare in 48 min"
+    assert said(running(119 * MIN, 0, .None, 0)) == "Gold hare in 1 min"
+    assert said(running(7199, 0, .None, 0)) == "Gold hare in 1 min"
+    assert said(running(20 * MIN, 52, .None, 0)) == "Gold hare in 48 min"
+    assert said(running(150 * MIN, 0, .None, 0)) == "Silver fox in 30 min"
+    assert said(running(200 * MIN, 0, .None, 0)) == "White stag in 40 min"
+    // A session counts from its 10th minute, and a visitor waits for that.
+    assert said(running(MIN, 118, .None, 0)) == "Gold hare in 9 min"
+    assert said(running(5 * MIN, 119, .None, 0)) == "Gold hare in 5 min"
+    assert said(running(599, 119, .None, 0)) == "Gold hare in 1 min"
+    assert said(running(5 * MIN, 100, .None, 0)) == "Gold hare in 15 min"
+    assert said(running(5 * MIN, 178, .Some(hare()), 0)) == "Gold hare here: luck x2, 3 plants left"
+    assert more(running(5 * MIN, 178, .Some(hare()), 0)) == "Silver fox in 5 min"
+    // Due: the mark is passed and the garden has not been read since.
+    assert full(running(120 * MIN, 0, .None, 30)) == "Gold hare is on its way||false|8|Gold hare is on its way. About lucky visitors"
+    assert said(running(121 * MIN, 0, .None, 60)) == "Gold hare is on its way"
+    assert said(running(120 * MIN + ON_ITS_WAY_S, 0, .None, 0)) == "Silver fox in 59 min"
+    assert said(running(10 * MIN, 115, .None, 0)) == "Gold hare is on its way"
+    // Here.
+    assert full(running(7206, 0, .Some(hare()), 0)) == "Gold hare here: luck x2, 3 plants left|Silver fox in 1h 00m|true|0|Gold hare here: luck x2, 3 plants left. Silver fox in 1h 00m. About lucky visitors"
+    assert more(running(180 * MIN, 0, .Some(hare()), 20)) == "Silver fox is on its way"
+    assert full(quiet(0, .Some(visit("silver-fox", 3, 1, 1000)))) == "Silver fox here: luck x3, 1 plant left||true|-|Silver fox here: luck x3, 1 plant left. About lucky visitors"
+    assert more(running(245 * MIN, 0, .Some(stag()), 0)) == ""
+    // A weaker one than the one here would change nothing; one as strong would stay as long again.
+    assert more(running(15 * MIN, 0, .Some(stag()), 0)) == "White stag in 3h 45m"
+    assert more(running(15 * MIN, 0, .Some(fox()), 0)) == "Silver fox in 2h 45m"
+    assert more(running(15 * MIN, 0, .Some(hare()), 0)) == "Gold hare in 1h 45m"
+    assert more(running(121 * MIN, 0, .Some(stag()), 60)) == "White stag in 1h 59m"
+    assert live_stretch_s(running(72 * MIN, 30, .None, 45)) == 102 * MIN
+    assert rules.shell.COUNTS_FROM_S == 600
+}
+
+priv fn plain(text: str) -> bool {
+    let b: [u8] = text
+    for c in b {
+        if c < 32 || c > 126 { return false }
+    }
+    true
+}
+
+test "through a whole stretch the line is one short plain line and its meter only fills" {
+    let catalog = rules.visitors.visitor_catalog()
+    let last_on: i64 = -1
+    let last_who: str = ""
+    let secs: i64 = 0
+    while secs < 240 * MIN {
+        let read = secs - (secs % 60)
+        let input = LuckyInput { visit: .None, stretch_s: read, session: .Some(LuckySession { focused_s: read, secs }) }
+        let found = lucky_line(input, catalog)
+        assert found is .Some(_)
+        if found is .Some(line) {
+            let text = line.text.clone()
+            let due = text.ends_with("is on its way")
+            assert text.starts_with("Gold hare ") || text.starts_with("Silver fox ") || text.starts_with("White stag ")
+            assert due || text.contains(" in ")
+            assert text.len() <= 28
+            let on = line.on ?? -1
+            assert on >= 0 && on <= LUCKY_CELLS
+            let who: str = text[0..9].clone()
+            if who == last_who && !due { assert on >= last_on }
+            if due { assert on == LUCKY_CELLS } else { assert on < LUCKY_CELLS }
+            last_on = on
+            last_who = who
+        }
+        secs += 7
+    }
+    let lefts: [i64; 3] = [1, 2, 3]
+    let mins: [i64; 5] = [0, 30, 150, 239, 300]
+    for i in 0..3 {
+        for left in lefts {
+            for m in mins {
+                let here = if i == 0 { visit("gold-hare", 2, left, 1000) } else if i == 1 { visit("silver-fox", 3, left, 1000) } else { visit("white-stag", 4, left, 1000) }
+                let found = lucky_line(running(m * MIN, 0, .Some(here), 0), catalog)
+                assert found is .Some(_)
+                if found is .Some(line) {
+                    assert line.here && line.text.len() <= 44
+                    assert plain(line.text) && plain(line.more) && plain(line.label)
+                    assert line.label.starts_with(line.text) && line.label.ends_with("About lucky visitors")
+                }
+            }
+        }
+    }
+}
+
+priv fn notes(before: Option<Option<rules.Visit>>, now: Option<rules.Visit>) -> str {
+    std.text.join(visit_notes(before, now, rules.visitors.visitor_catalog()), "#")
+}
+
+test "a coming and a going are noted once, and a lucky find within a note" {
+    let catalog = rules.visitors.visitor_catalog()
+    let species = rules.plants.species_catalog()
+    assert visitor_name("gold-hare", catalog) == "Gold hare"
+    assert visitor_name("moon_moth", catalog) == "Moon moth"
+    assert luck_text(2) == "luck x2"
+    assert notes(.None, .Some(hare())) == "" && notes(.None, .None) == "" && notes(.Some(.None), .None) == ""
+    assert notes(.Some(.None), .Some(hare())) == "A gold hare has come. Luck x2 for 3 plants."
+    assert notes(.Some(.Some(hare())), .Some(hare())) == ""
+    assert notes(.Some(.Some(hare())), .Some(visit("gold-hare", 2, 2, 1000))) == ""
+    assert notes(.Some(.Some(hare())), .Some(fox())) == "A silver fox has come. Luck x3 for 3 plants."
+    assert notes(.Some(.Some(fox())), .Some(stag())) == "A white stag has come. Luck x4 for 3 plants."
+    assert notes(.Some(.Some(hare())), .Some(visit("gold-hare", 2, 3, 9000000))) == "A gold hare has come. Luck x2 for 3 plants."
+    assert notes(.Some(.None), .Some(visit("gold-hare", 2, 2, 1000))) == "A gold hare has come. Luck x2 for 2 plants."
+    assert notes(.Some(.None), .Some(visit("white-stag", 4, 1, 1000))) == "A white stag has come. Luck x4 for 1 plant."
+    assert notes(.Some(.Some(hare())), .None) == "The gold hare has gone."
+    assert notes(.Some(.Some(stag())), .None) == "The white stag has gone."
+    for v in catalog.visitors {
+        let lefts: [i64; 3] = [1, 2, 3]
+        for left in lefts {
+            let came = visitor_came_note(v.id, v.luck.to_i64(), left, catalog)
+            assert came.len() <= rules.shell_collection.NOTE_MAX && plain(came)
+        }
+        assert visitor_gone_note(v.id, catalog).len() <= rules.shell_collection.NOTE_MAX
+    }
+    assert lucky_plant_note("moonflower", .Rare, false, 2, species) == .Some("Lucky find: Moonflower. Rare.")
+    assert lucky_plant_note("moonflower", .Rare, true, 2, species) == .Some("Lucky find: Moonflower. Rare. New species.")
+    assert lucky_plant_note("starbloom", .Epic, false, 4, species) == .Some("Lucky find: Starbloom. Epic.")
+    assert lucky_plant_note("clover", .Common, true, 3, species) == .Some("Lucky find: Clover. Common. New species.")
+    assert lucky_plant_note("clover", .Common, false, 3, species) is .None
+    assert lucky_plant_note("fern", .Uncommon, false, 4, species) is .None
+    assert lucky_plant_note("moonflower", .Rare, true, 1, species) is .None
+    assert lucky_plant_note("phoenix-lily", .Legendary, true, 1, species) is .None
+    assert rules.shell_collection.plant_note("moonflower", .Rare, true, species) == "New species: Moonflower. Rare."
+    for s in species.species {
+        if s.rarity == .Legendary { continue }
+        let flags: [bool; 2] = [false, true]
+        for is_new in flags {
+            if lucky_plant_note(s.id, s.rarity, is_new, 2, species) is .Some(note) {
+                assert note.len() <= rules.shell_collection.NOTE_MAX
+                assert note.starts_with("Lucky find: ") && plain(note)
+                assert note.ends_with("New species.") == is_new
+            }
+        }
+    }
+    // A name too long for both keeps the find and its rarity.
+    let long = rules.plants.species_catalog()
+    long.species[0].id = "x"
+    long.species[0].name = "Midsummer night orchid"
+    assert lucky_plant_note("x", .Uncommon, true, 2, long) == .Some("Lucky find: Midsummer night orchid. Uncommon.")
+}
+
+// 2026-12-24 15:00, UTC.
+priv const NOW: i64 = 1798124400000
+
+test "the Collection's part lists the three, the one here with what it has left, and how it works in one sentence" {
+    let catalog = rules.visitors.visitor_catalog()
+    let zone = base.zone.Zone.utc()
+    assert rows_said(lucky_rows(.None, NOW, zone, catalog)) == "gold-hare|Gold hare|2 h in a row|luck x2|#silver-fox|Silver fox|3 h in a row|luck x3|#white-stag|White stag|4 h in a row|luck x4|"
+    let leaves = NOW + 23 * 3600000 + 5 * 60000
+    let here = rules.Visit { visitor: "silver-fox", arrived_at: 1000, leaves_at: leaves, plants_left: 2, luck: 3 }
+    let rows = lucky_rows(.Some(here), NOW, zone, catalog)
+    assert rows[0].here == "" && rows[1].here == "2 plants left, goes tomorrow at 14:05" && rows[2].here == ""
+    assert goes_text(NOW + 8 * 3600000 + 10 * 60000, NOW, zone) == "goes at 23:10"
+    assert goes_text(NOW + 9 * 3600000, NOW, zone) == "goes tomorrow at 00:00"
+    assert goes_text(NOW + 42 * 3600000, NOW, zone) == "goes 26 Dec at 09:00"
+    // Over the year's end: 31 Dec 10:00 to 1 Jan 09:00.
+    assert goes_text(NOW + 7 * 86400000 + 18 * 3600000, NOW + 6 * 86400000 + 19 * 3600000, zone) == "goes tomorrow at 09:00"
+    assert stretch_text(0) == "" && stretch_text(59) == "" && stretch_text(60) == "1m in a row now"
+    assert stretch_text(72 * MIN) == "1h 12m in a row now" && stretch_text(130 * MIN) == "2h 10m in a row now"
+    let how = lucky_how(catalog)
+    assert how == "Study that long in sessions you start, with no break over 10 minutes (1 minute after a blocked app), and one comes: rare, epic and new species are likelier for your next 3 plants, or 24 hours."
+    assert plain(how) && how.ends_with(".") && !how.contains(". ")
+    assert lucky_how(changed(catalog, 5, 2)).contains("no break over 5 minutes (2 minutes after a blocked app)")
+    let leaving = rules.Visit { visitor: "gold-hare", arrived_at: 0, leaves_at: 1000, plants_left: 2, luck: 2 }
+    assert !visit_due(.Some(leaving), 0, false, 999)
+    let again = rules.Visit { visitor: "gold-hare", arrived_at: 0, leaves_at: 1000, plants_left: 2, luck: 2 }
+    assert visit_due(.Some(again), 0, false, 1000)
+    assert visit_due(.None, 6000, false, 0)
+    assert !visit_due(.None, 0, false, 0)
+    let third = rules.Visit { visitor: "gold-hare", arrived_at: 0, leaves_at: 1000, plants_left: 2, luck: 2 }
+    assert !visit_due(.Some(third), 6000, true, 5000)
+}

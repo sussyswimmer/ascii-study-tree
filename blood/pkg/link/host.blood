@@ -1,0 +1,86 @@
+/// The native messaging host: a browser starts Tilth's own program with the extension's address as the first argument, and that copy does nothing but pass
+/// messages between the browser and the running app. It never opens the garden or a window.
+///
+/// The browser's messages are JSON with their length before them, four bytes in the machine's own order, on standard input and output; the app's are lines
+/// (`link.pipe`). It ends when either side goes, and at once when the app is not running, so it never keeps the program's file in use on its own.
+namespace link.host
+
+/// The longest message a browser may send to a host is far longer than any of the extension's.
+pub const MESSAGE_MAX: u64 = 65536
+
+// How long what the browser said last may take to reach the app once the browser has gone.
+priv const LAST_MS: u64 = 1000
+
+/// Whether this copy was started by a browser. `args` are the program's arguments, without its own name.
+pub fn asked(args: Vec<str>) -> bool { !args.is_empty() && args[0].starts_with("chrome-extension://") }
+
+// The next whole message of what has come, without its length. None when there is none yet; `broken` when it is longer than any may be.
+priv fn next(mut coming: std.bytes.Bytes, mut broken: bool) -> Option<Vec<u8>> {
+    let bytes = coming.view_of()
+    if bytes.len() < 4 { return .None }
+    let len = bytes[0].to_u64() | (bytes[1].to_u64() << 8) | (bytes[2].to_u64() << 16) | (bytes[3].to_u64() << 24)
+    if len > MESSAGE_MAX {
+        broken = true
+        return .None
+    }
+    if bytes.len() < 4 + len { return .None }
+    let message = bytes[4..4 + len].to_vec()
+    coming.consume(4 + len)
+    .Some(move message)
+}
+
+priv fn framed(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+    out
+}
+
+/// Passes messages until either side goes. What the program ends with: 1 when there is no folder for a garden, else 0.
+pub fn run() -> u8 needs { desk.Sys, link.Sys, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let .Some(dir) = desk.folders.data() else { return 1 }
+    if link.pipe.connect(dir) is .Some(wire) {
+        pass(mut wire)
+        wire.close()
+    }
+    0
+}
+
+priv fn pass(mut app: link.pipe.Wire) needs { link.Sys, std.sys.Clock, std.sys.Stdio } {
+    // The browser's process starts its hosts itself. On Windows a shell stands between them, and nothing there needs it: 0.
+    app.say("{\"is\":\"host\",\"pid\":${link.Sys.raw_parent()}}")
+    if !app.send() { return }
+    let coming = std.bytes.Bytes.new()
+    let broken = false
+    while true {
+        let what = link.Sys.raw_wait(app.end(), if app.waiting() { 1 } else { 0 })
+        if what & 2 != 0 {
+            while app.take() { }
+            while app.line(mut broken) is .Some(line) {
+                let out = framed(line)
+                let sent = (try std.sys.Stdio.write_out_or_broken_pipe(out.view_of())).ok()
+                if sent is .None { return }
+            }
+            if broken || app.gone() { return }
+        }
+        if what & 1 != 0 {
+            let room: [u8; 4096] = [0; 4096]
+            let n = link.Sys.raw_input(mut room)
+            if n > 0 { coming.push_bytes(room[..n.to_u64()]) }
+            while next(mut coming, mut broken) is .Some(message) { app.say(message) }
+            if n < 0 || broken {
+                finish(mut app)
+                return
+            }
+        }
+        if !app.send() { return }
+    }
+}
+
+// The browser let go. What it said before still goes to the app, if the app listens.
+priv fn finish(mut app: link.pipe.Wire) needs { link.Sys, std.sys.Clock } {
+    for _ in 0..LAST_MS / 5 {
+        if !app.send() || !app.waiting() { return }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}

@@ -1,0 +1,352 @@
+/// The mini widget's picture (spec 2.8): the study tree alone, drawn by the garden's own renderer and framed on one subject's newest growth.
+///
+/// A widget stays on the desktop all day, so what it costs matters most. At rest it asks for no frame. It moves only while study goes on, then at
+/// 10 frames a second at most; a glide to another branch and the glint of new growth take a second or two and end. The tree is built again only
+/// when what it is made from changed, and then only the parts that did.
+///
+/// The widget's page makes one with `new`, gives it the garden's font, the hour and its room, and `show`s it the garden after every read. `tick`
+/// says when a frame is due; `paint` then fills `pixels`.
+namespace app.widget_picture
+
+/// The glint on new growth, as the garden shows it: how long in ms, how bright, and the wood the tree must gain first, about a cell.
+const GLINT_MS: f64 = 1600.0
+const GLINT_LIGHT: f64 = 0.9
+const GLINT_EVERY: f64 = 0.13
+/// The camera looks a little down on the branch, as the garden's does.
+const PITCH: f64 = 0.16
+/// Light dims with depth from this far in front of the place looked at, and is down by half this much further on.
+const HAZE_FROM: f64 = 0.5
+const HAZE_DEPTH: f64 = 5.0
+/// What stands nearer the eye than this far in front of the place looked at is left out, so no limb covers the branch.
+const NEAR_ROOM: f64 = 3.0
+/// The share of their light the branches not looked at keep.
+const BACK_LIGHT: f64 = 0.4
+/// A frame never moves the wind or a glide on by more than this, in ms. A late frame is not motion to catch up on.
+const STEP_MAX: f64 = 250.0
+/// Before any frame was drawn: long enough ago for one to be due at once, in ms.
+const LONG_AGO: f64 = -1000000.0
+
+pub struct Picture {
+    priv font: Option<scene.font.Font> = .None
+    priv raster: scene.raster.Raster
+    priv pal: scene.Palette
+    priv tree: scene.skin.TreeMeshes
+    /// The tree that shows, as its lines: what the frame is worked out from. None before the first garden.
+    priv lines: Option<rules.widget.TreeLines> = .None
+    /// The shape whose growth was last shown with a glint.
+    priv glinted: Option<scene.tree.TreeShape> = .None
+    priv lit: Set<u32>
+    priv glint_at: Option<f64> = .None
+    /// New growth waits for its first frame to start glinting.
+    priv glint_due: bool = false
+    priv seed: Option<u32> = .None
+    /// What the tree was built from, in one string.
+    priv key: str = ""
+    /// The subject looked at, in the tree's order.
+    priv looked: Option<i64> = .None
+    /// That subject has a branch, so the others stand back.
+    priv alone: bool = false
+    /// The place in the tree the frame follows.
+    priv focus: base.V3
+    /// Where the frame is, how fast it moves and where it goes: a place and the height of world it shows.
+    priv at: [f64; 4] = [0.0, 0.0, 0.0, 1.0]
+    priv speed: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    priv goal: [f64; 4] = [0.0, 0.0, 0.0, 1.0]
+    priv placed: bool = false
+    priv arrived: bool = true
+    priv paused: bool = false
+    priv moving: bool = false
+    /// A frame is owed whatever moves.
+    priv stale: bool = true
+    /// Time the page has told of, and when the last frame was, in ms.
+    priv now: f64 = 0.0
+    priv last: f64 = LONG_AGO
+    /// The wind's clock. It stands while nothing sways, so the leaves go on from where they were.
+    priv clock: f64 = 0.0
+    priv hour: f64 = 12.0
+    priv w: u32 = 0u32
+    priv h: u32 = 0u32
+    priv scale: f32 = 1.0
+    /// A glyph's cell, in pixels.
+    priv cw: f64 = 1.0
+    priv ch: f64 = 1.0
+    priv px: Vec<u8> = []
+}
+
+pub fn Picture.new() -> Picture {
+    Picture {
+        raster: scene.raster.Raster.new()
+        pal: scene.mesh.palette()
+        tree: scene.skin.TreeMeshes.new()
+        lit: Set.new()
+        focus: base.v3(0.0, 0.0, 0.0)
+    }
+}
+
+/// The font the glyphs are cut from: the garden's. Without one the picture stays black.
+pub fn Picture.set_font(mut p: Picture, move font: scene.font.Font) {
+    p.font = .Some(move font)
+    p.lay_out()
+}
+
+/// The room the picture has, in points, and the screen's scale. A new shape of picture is not a move to glide through.
+pub fn Picture.resize(mut p: Picture, w_pt: f32, h_pt: f32, scale: f32) {
+    let k: f32 = if scale > 0.0 { scale } else { 1.0 }
+    let w = app.garden.side(w_pt * k)
+    let h = app.garden.side(h_pt * k)
+    if w == 0u32 || h == 0u32 {
+        w = 0u32
+        h = 0u32
+    }
+    if w == p.w && h == p.h && k == p.scale { return }
+    p.w = w
+    p.h = h
+    p.scale = k
+    p.px = Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8)
+    p.lay_out()
+}
+
+fn Picture.lay_out(mut p: Picture) {
+    p.stale = true
+    if p.w == 0u32 { return }
+    let .Some(font) = p.font.clone() else { return }
+    let k = p.scale.to_f64()
+    let wide = base.round_up(app.garden.CELL_W.to_f64() * k).max(1.0).to_u32()
+    let tall = base.round_up(app.garden.CELL_H.to_f64() * k).max(1.0).to_u32()
+    p.raster.resize(p.w, p.h, wide, tall, font)
+    p.cw = wide.to_f64()
+    p.ch = tall.to_f64()
+    p.placed = false
+    let _ = p.aim()
+}
+
+pub fn Picture.width(p: Picture) -> u32 { p.w }
+pub fn Picture.height(p: Picture) -> u32 { p.h }
+
+/// Red, green, blue and alpha, row by row, as the last `paint` left them. Every pixel is opaque.
+pub fn Picture.pixels(p: Picture) -> [u8] { p.px[..] }
+
+/// The hour of the day on the wall, 0 to 24. The glow's tint is the night's or the day's, so a still picture is drawn once more when it turns.
+pub fn Picture.time(mut p: Picture, hour: f64) {
+    if scene.sky.is_night(hour) != scene.sky.is_night(p.hour) { p.stale = true }
+    p.hour = hour
+}
+
+/// Motion is paused, or not. Paused, the frame jumps, new growth just appears and no leaf sways.
+pub fn Picture.still(mut p: Picture, on: bool) {
+    if on == p.paused { return }
+    p.paused = on
+    p.stale = true
+    if on { p.calm() }
+}
+
+fn Picture.calm(mut p: Picture) {
+    p.glint_due = false
+    p.glint_at = .None
+    p.lit = Set.new()
+}
+
+/// No garden is open: the picture goes black.
+pub fn Picture.clear(mut p: Picture) {
+    if p.lines is .None { return }
+    p.lines = .None
+    p.glinted = .None
+    p.seed = .None
+    p.key = ""
+    p.tree = scene.skin.TreeMeshes.new()
+    p.calm()
+    p.placed = false
+    p.stale = true
+}
+
+/// Shows a garden's tree, framed on the newest growth of one subject (its place in `g.subjects`, as rules.widget.watched gives it; none frames the
+/// tree's tip). New growth glints once and the frame glides to a new place. Another garden is shown afresh, with neither.
+pub fn Picture.show(mut p: Picture, g: rules.Garden, subject: Option<u64>) {
+    let branches = app.garden_flags.Wish {}.branches(g)
+    let key = key_of(g, branches[..])
+    if key != p.key || p.lines is .None {
+        let fresh = if p.seed is .Some(was) { was != g.seed } else { true }
+        p.grow(shape_of(g, branches[..]), branches[..], g.seed, fresh)
+        p.key = key
+        p.stale = true
+    }
+    let looked: Option<i64> = .None
+    if subject is .Some(at) {
+        if at < g.subjects.len() {
+            for i in 0..branches.len() { if branches[i].key == g.subjects[at].id { looked = .Some(i.to_i64()) } }
+        }
+    }
+    let alone = if looked is .Some(k) { p.has_branch(k) } else { false }
+    if looked != p.looked || alone != p.alone { p.stale = true }
+    p.looked = looked
+    p.alone = alone
+    if p.lines is .Some(lines) {
+        let focus = rules.widget.focus_of(lines, looked, branches.len().to_i64(), |k, n| scene.tree.attach_share(k.to_u32(), n.to_u32()))
+        if focus != p.focus { p.stale = true }
+        p.focus = focus
+    }
+    if p.aim() { p.stale = true }
+}
+
+/// The tree as it now is. Once it has gained about a cell of wood since it last glinted, or a limb, what grew glints.
+fn Picture.grow(mut p: Picture, move next: scene.tree.TreeShape, branches: [app.garden_flags.Branch], seed: u32, fresh: bool) {
+    let gained = if p.glinted is .Some(before) { next.wood - before.wood >= GLINT_EVERY || next.limbs.len() != before.limbs.len() } else { true }
+    if fresh {
+        p.glinted = .Some(next.clone())
+        p.calm()
+        p.placed = false
+    } else if gained {
+        p.lit = if p.paused { Set.new() } else { scene.tree.newest_growth(p.glinted, next) }
+        // The glint's time starts with the next frame: at rest no ticks come, so the time that has passed since the last one is not known yet.
+        p.glint_at = .None
+        p.glint_due = p.lit.len() > 0
+        p.glinted = .Some(next.clone())
+    } else if !p.glint_due && p.glint_share() <= 0.0 {
+        p.calm()
+    }
+    let colours: Vec<str> = []
+    for b in branches { colours.push(b.color.clone()) }
+    // The same limbs go on glinting through a rebuild, because a limb's id never changes.
+    p.tree.build(mut p.pal, next, colours[..], seed, p.lit)
+    p.seed = .Some(seed)
+    p.lines = .Some(lines_of(next))
+}
+
+fn Picture.has_branch(p: Picture, k: i64) -> bool {
+    for b in p.tree.boughs { if b.subject.to_i64() == k { return true } }
+    false
+}
+
+/// What is left of the glint, from 1 down to 0.
+fn Picture.glint_share(p: Picture) -> f64 { if p.glint_at is .Some(at) { 1.0 - base.clamp01((p.now - at) / GLINT_MS) } else { 0.0 } }
+
+/// Points the frame's goal at the place it follows, for the picture's shape as it is. Says whether the goal moved.
+fn Picture.aim(mut p: Picture) -> bool {
+    let .Some(lines) = p.lines.clone() else { return false }
+    let aspect = 1.0
+    if p.raster.rows > 0 {
+        aspect = (p.raster.cols.to_f64() * p.cw) / (p.raster.rows.to_f64() * p.ch)
+    } else if p.h > 0u32 {
+        aspect = p.w.to_f64() / p.h.to_f64()
+    }
+    let frame = rules.widget.frame_of(lines, p.focus, aspect)
+    let next: [f64; 4] = [frame.at.x, frame.at.y, frame.at.z, frame.tall]
+    let moved = next != p.goal
+    p.goal = next
+    // The first sight of a garden starts where it is going.
+    if !p.placed {
+        p.land()
+        p.placed = true
+        return true
+    }
+    if moved { p.arrived = false }
+    moved
+}
+
+fn Picture.land(mut p: Picture) {
+    p.at = p.goal
+    p.speed = [0.0, 0.0, 0.0, 0.0]
+    p.arrived = true
+}
+
+/// Tells how long it is since the last tick, and whether study is going on (rules.widget.swaying), and answers whether a frame is due: then call
+/// `paint`. At most ten a second, and none at rest.
+pub fn Picture.tick(mut p: Picture, dt_s: f64, moving: bool) -> bool {
+    if dt_s > 0.0 { p.now += dt_s * 1000.0 }
+    if moving != p.moving {
+        p.moving = moving
+        p.stale = true
+    }
+    p.owes() && rules.widget.frame_wait(p.last, p.now) <= 0.0
+}
+
+/// A frame is or will be due, so the page must go on ticking. False at rest: it can stop until the next `show`.
+pub fn Picture.owes(p: Picture) -> bool {
+    p.w > 0u32 && (p.stale || (!(p.lines is .None) && ((p.moving && !p.paused) || !p.arrived || p.glint_due || !(p.glint_at is .None))))
+}
+
+/// Fills the pixels with the tree as it is now.
+pub fn Picture.paint(mut p: Picture) {
+    let gap = (p.now - p.last).max(0.0).min(STEP_MAX)
+    p.last = p.now
+    p.stale = false
+    if p.w == 0u32 { return }
+    if p.lines is .None || p.raster.cols == 0 || p.raster.rows == 0 {
+        for i in 0..p.px.len() { p.px[i] = if i % 4 == 3 { 255u8 } else { 0u8 } }
+        return
+    }
+    if p.moving && !p.paused { p.clock += gap }
+    if !p.arrived {
+        if p.paused {
+            p.land()
+        } else {
+            let step = rules.widget.glide_step(p.at, p.speed, p.goal, gap)
+            p.at = step.at
+            p.speed = step.speed
+            p.arrived = step.rest
+        }
+    }
+    if p.glint_due {
+        p.glint_due = false
+        p.glint_at = .Some(p.now)
+    }
+    let left = p.glint_share()
+    if left <= 0.0 { p.glint_at = .None }
+
+    p.raster.begin(p.eye(), 1.0, p.clock / 1000.0, GLINT_LIGHT * left * left, .None)
+    if p.tree.trunk is .Some(m) { p.raster.draw(p.pal, m, scene.PLAIN) }
+    for b in p.tree.boughs {
+        let back = rules.widget.stands_back(b.subject.to_i64(), p.looked ?? -1, p.alone)
+        p.raster.draw(p.pal, b.mesh, scene.Showing { dim: if back { BACK_LIGHT } else { 1.0 }, ..scene.PLAIN })
+    }
+    if p.tree.tuft is .Some(m) { p.raster.draw(p.pal, m, scene.PLAIN) }
+    p.raster.night = scene.sky.is_night(p.hour)
+    p.raster.paint(mut p.px[..], .None, .None, [], [], .None)
+}
+
+/// The eye stands back as far as it takes for the frame's height in the world to fill the grid's.
+fn Picture.eye(p: Picture) -> scene.Camera {
+    let half = (scene.camera.FOV / 2.0).tan()
+    let dist = p.at[3] / (2.0 * half)
+    scene.Camera {
+        yaw: 0.0
+        pitch: PITCH
+        dist
+        target: base.v3(p.at[0], p.at[1], p.at[2])
+        focal: (p.raster.rows.to_f64() * p.ch) / (2.0 * half)
+        half_w: p.w.to_f64() / 2.0
+        half_h: p.h.to_f64() / 2.0
+        home: dist
+        haze_from: HAZE_FROM
+        haze_depth: HAZE_DEPTH
+        far_from: 1000000.0
+        far_depth: 1.0
+        near: (dist - NEAR_ROOM).max(1.0)
+    }
+}
+
+// ---- The tree it is made from ----
+
+priv fn key_of(g: rules.Garden, branches: [app.garden_flags.Branch]) -> str {
+    let parts: Vec<rules.widget.KeyPart> = []
+    for b in branches { parts.push(.{ key: b.key.clone(), points: b.points.to_i64(), leaf: b.leaf, color: b.color.clone() }) }
+    rules.widget.tree_key(g.seed, g.total_points, parts[..])
+}
+
+priv fn shape_of(g: rules.Garden, branches: [app.garden_flags.Branch]) -> scene.tree.TreeShape {
+    let subjects: Vec<scene.tree.SubjectIn> = []
+    for b in branches { subjects.push(.{ key: b.key.clone(), points: b.points, leaf: b.leaf }) }
+    scene.tree.tree_shape(.{ seed: g.seed, subjects, total: g.total_points.to_f64() })
+}
+
+priv fn nodes_of(nodes: [scene.tree.LimbNode]) -> Vec<rules.widget.TreeNode> {
+    let out: Vec<rules.widget.TreeNode> = []
+    for n in nodes { out.push(.{ p: n.p, s: n.s }) }
+    out
+}
+
+priv fn lines_of(shape: scene.tree.TreeShape) -> rules.widget.TreeLines {
+    let limbs: Vec<rules.widget.TreeLimb> = []
+    for l in shape.limbs { limbs.push(.{ subject: l.subject.to_i64(), depth: l.depth.to_i64(), len: l.len, nodes: nodes_of(l.nodes[..]) }) }
+    .{ height: shape.height, top: shape.top, trunk: nodes_of(shape.trunk[..]), limbs }
+}

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Tilth (Blood)
+Comment=A garden that grows while you study
+Exec="@FOLDER@/tilth-blood"
+Icon=@FOLDER@/tilth-blood.png
+Terminal=false
+Categories=Education;
+StartupWMClass=Tilth-blood

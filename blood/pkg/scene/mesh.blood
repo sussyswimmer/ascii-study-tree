@@ -1,0 +1,598 @@
+/// The mesh builder: tubes, sheets, leaves, petals and dots, each vertex with its own growth, tone and light. The tree, the land, plants, animals and decorations are all built with it.
+///
+/// A whole mesh is built in one call, and its ramps go into the palette it is given:
+///
+///     let m = scene.mesh.build_with(mut pal, seed, 1.0, 1.0) { b =>
+///         let bark = b.ramp(["#1c140e", "#7a5c40", "#b89a74"])
+///         b.leaf(base, base.UP, 0.5 + 0.2 * b.rand(), 0.3, 0.1, bark, 0.0, b.rand())
+///     }
+///
+/// Every random number comes from the builder's one stream, so the order of the calls is part of what is built.
+/// A closure given to a call cannot use the builder, which the call is writing to: it takes the stream as its third parameter, and anything else from a local.
+namespace scene.mesh
+
+/// Degrees to radians.
+pub const RAD: f64 = 0.017453292519943295
+/// The grey axis, which a colour's hue turns around.
+pub const GREY: base.V3 = base.V3 { x: 0.5773502691896258, y: 0.5773502691896258, z: 0.5773502691896258 }
+/// Most sides a tube has by its width. A steady tube draws its tones for this many, whatever it uses.
+pub const MAX_SIDES: u32 = 20
+/// How far the island's rim lies out where it is furthest, and the turf's height there: the edge of the ground the opening camera keeps in sight.
+pub const ISLAND_EDGE: (f64, f64) = (5.643631681678564, -0.5)
+
+// ---- the island's shape and the wind ----
+
+/// Wind reach at a place: more with height and with distance from the trunk.
+pub fn wind_at(p: base.V3) -> f64 { 0.0011 * p.y * p.y + 0.008 * p.x.hypot(p.z) }
+
+/// Wind phase of a place. It follows position, so neighbours move together like one gust.
+pub fn gust_at(p: base.V3) -> f64 { p.x * 0.45 + p.z * 0.35 + p.y * 0.2 }
+
+/// Height of the island's top at a distance from its middle, for things that stand on it.
+pub fn ground_at(r: f64) -> f64 {
+    let s = r / scene.ISLAND
+    -scene.RIM_DROP * (s * s)
+}
+
+/// How far the island's rim lies from its middle toward an angle (0 points to +z, a quarter turn to +x): it wanders a little, so the island is not a perfect disc.
+pub fn island_rim(a: f64) -> f64 { scene.ISLAND * (1.0 + 0.04 * (a * 3.0 + 1.0).sin() + 0.025 * (a * 7.0).sin()) }
+
+/// Height of the island's turf at a place, as it is built: the dome is stretched out to the wandering rim, so toward a far stretch of rim it lies a little
+/// higher than `ground_at` says. For what must lie on the turf exactly, such as water. Nothing past the rim.
+pub fn island_top(x: f64, z: f64) -> Option<f64> {
+    let r = x.hypot(z)
+    let rim = scene.mesh.island_rim(x.atan2(z))
+    if r <= rim { .Some(scene.mesh.ground_at(scene.ISLAND * r / rim)) } else { .None }
+}
+
+// ---- the palette ----
+
+/// A palette with no colours yet. One is shared by every mesh of a garden.
+pub fn palette() -> scene.Palette { scene.Palette { rgb: [], of: Map.new() } }
+
+/// A ramp of TONES colours stepping through two stops or more, first to last. Gives the ramp's number. The same stops always give the same ramp, so the palette stops growing.
+pub fn ramp_of(mut pal: scene.Palette, stops: [base.V3]) -> u16 {
+    let key: str = "v"
+    for c in stops {
+        // Adding nothing turns a negative nought into nought, so both are one colour.
+        key.push_u64((c.x + 0.0).to_bits())
+        key.push(",")
+        key.push_u64((c.y + 0.0).to_bits())
+        key.push(",")
+        key.push_u64((c.z + 0.0).to_bits())
+        key.push(",")
+    }
+    if pal.of.lookup_str(key) is .Some(known) { return known }
+    let number = (pal.rgb.len() / (3 * scene.TONES.to_u64())).to_u16()
+    let last = stops.len() - 1
+    for i in 0..scene.TONES {
+        let x = i.to_f64() / (scene.TONES - 1).to_f64() * last.to_f64()
+        let k = x.min((last - 1).to_f64()).floor().to_u64()
+        let c = stops[k].mix(stops[k + 1], x - k.to_f64())
+        pal.rgb.push(c.x)
+        pal.rgb.push(c.y)
+        pal.rgb.push(c.z)
+    }
+    pal.of.insert(move key, number)
+    number
+}
+
+/// A ramp from stops written "#rrggbb", each turned around the grey axis by `hue` degrees.
+pub fn hex_ramp(mut pal: scene.Palette, stops: [str], hue: f64) -> u16 {
+    // The stops as written find a ramp made before without working its colours out again.
+    let key = ""
+    for c in stops { key.push(c) }
+    if hue != 0.0 {
+        key.push("@")
+        key.push_u64(hue.to_bits())
+    }
+    if pal.of.lookup_str(key) is .Some(known) { return known }
+    let colours: Vec<base.V3> = []
+    for c in stops { colours.push(scene.mesh.hued(c, hue)) }
+    let number = scene.mesh.ramp_of(mut pal, colours)
+    pal.of.insert(move key, number)
+    number
+}
+
+/// A colour written "#rrggbb", turned around the grey axis by `hue` degrees.
+pub fn hued(colour: str, hue: f64) -> base.V3 {
+    let c = base.hex(colour)
+    if hue == 0.0 { c } else { c.turn(scene.mesh.GREY, hue * scene.mesh.RAD).clamp01() }
+}
+
+// ---- the builder ----
+
+/// What has been built so far, a list for each thing a vertex carries. `b.parts` is the builder's: swap in an empty one to build something aside.
+pub struct Parts {
+    /// Places, x y z a vertex.
+    pos: Vec<f64> = []
+    from: Vec<f32> = []
+    via: Vec<f32> = []
+    nrm: Vec<f32> = []
+    birth: Vec<f32> = []
+    span: Vec<f32> = []
+    ao: Vec<f32> = []
+    sway: Vec<f64> = []
+    /// Wind phase in radians. A dot's is set after it is added, so that it drifts on its own.
+    phase: Vec<f32> = []
+    tone: Vec<f32> = []
+    kind: Vec<u8> = []
+    fresh: Vec<u8> = []
+    index: Vec<u32> = []
+    /// The ramp of each triangle.
+    ramp: Vec<u16> = []
+    dots: Vec<u32> = []
+    dot_ramp: Vec<u16> = []
+}
+
+/// Builds one mesh. The palette is the builder's until `finish` hands it back.
+pub struct Builder {
+    parts: scene.mesh.Parts
+    /// The stream every random number comes from.
+    rng: base.Rng
+    pal: scene.Palette
+    /// Share of the island's mesh density that flowers are built with. A small flower needs fewer triangles to look the same.
+    fine: f64
+    /// Baked light is scaled by this: rarer plants are built brighter, so their top shades lift toward white. 1 for everything else.
+    bright: f64
+    /// Degrees the colours of the next ramps are turned by.
+    hue: f64
+    /// True while the newest growth is being built: its vertices are marked to glint. A tube leaves it false.
+    mark: bool
+}
+
+/// What a vertex carries besides its place.
+@derive(Copy)
+pub struct Attr {
+    birth: f64
+    span: f64
+    /// Place along the ramp, 0 to 1.
+    tone: f64
+    ao: f64 = 1.0
+    sway: f64 = 0.0
+    kind: u8 = scene.SOLID
+}
+
+/// What a point on a surface looks like: its place along the ramp and its baked light.
+@derive(Copy)
+pub struct Tone { tone: f64, ao: f64 }
+
+/// Starts a mesh and takes the palette until `finish`. `fineness` is its share of the island's mesh density and `brightness` scales its baked light; both are 1 for most things.
+pub fn Builder.new(mut pal: scene.Palette, seed: u32, fineness: f64, brightness: f64) -> scene.mesh.Builder {
+    scene.mesh.Builder {
+        parts: .{},
+        rng: base.Rng.new(seed),
+        pal: std.mem.replace(mut pal, scene.mesh.palette()),
+        fine: fineness,
+        bright: brightness,
+        hue: 0.0,
+        mark: false,
+    }
+}
+
+/// Builds one mesh. `seed` starts its stream. The same seed and the same calls always give the same mesh.
+pub fn build_with(mut pal: scene.Palette, seed: u32, fineness: f64, brightness: f64, build: (mut scene.mesh.Builder) -> ()) -> scene.Mesh {
+    let b = scene.mesh.Builder.new(mut pal, seed, fineness, brightness)
+    build(mut b)
+    b.finish(mut pal)
+}
+
+/// The next number of the stream, in [0, 1).
+pub fn Builder.rand(mut b: scene.mesh.Builder) -> f64 { b.rng.next() }
+
+/// A colour ramp from two stops or more written "#rrggbb", dark to light, turned by the hue in force.
+pub fn Builder.ramp(mut b: scene.mesh.Builder, stops: [str]) -> u16 { scene.mesh.hex_ramp(mut b.pal, stops, b.hue) }
+
+/// A colour ramp from colours already worked out. The hue in force does not turn them.
+pub fn Builder.ramp_of(mut b: scene.mesh.Builder, stops: [base.V3]) -> u16 { scene.mesh.ramp_of(mut b.pal, stops) }
+
+/// A ramp of one colour.
+pub fn Builder.flat(mut b: scene.mesh.Builder, colour: str) -> u16 {
+    let c = scene.mesh.hued(colour, b.hue)
+    scene.mesh.ramp_of(mut b.pal, [c, c])
+}
+
+/// Mesh rows after the fineness, 2 at the least.
+pub fn Builder.cut(b: scene.mesh.Builder, n: u32) -> u32 {
+    if b.fine == 1.0 { n } else { base.round_up(n.to_f64() * b.fine).max(2.0).to_u32() }
+}
+
+/// Mesh columns after the fineness. The count stays even, so a sheet's middle line survives.
+pub fn Builder.cut_even(b: scene.mesh.Builder, n: u32) -> u32 {
+    if b.fine == 1.0 { n } else { (base.round_up(n.to_f64() * b.fine / 2.0) * 2.0).max(2.0).to_u32() }
+}
+
+/// The number the next vertex gets.
+pub fn Builder.count(b: scene.mesh.Builder) -> u32 { b.parts.kind.len().to_u32() }
+
+@inline
+priv fn push3(mut v: Vec<f32>, p: base.V3) {
+    v.push(p.x.to_f32())
+    v.push(p.y.to_f32())
+    v.push(p.z.to_f32())
+}
+
+/// Adds a vertex that grows from `from` to `p`, and gives its number. On its way it bends toward `via`, halfway between them unless given.
+pub fn Builder.vert(mut b: scene.mesh.Builder, p: base.V3, from: base.V3, n: base.V3, a: scene.mesh.Attr, via: Option<base.V3> = .None) -> u32 {
+    let bend = via ?? from.mix(p, 0.5)
+    let bright = b.bright
+    let fresh: u8 = if b.mark { 1 } else { 0 }
+    let number = b.parts.kind.len().to_u32()
+    b.parts.pos.push(p.x)
+    b.parts.pos.push(p.y)
+    b.parts.pos.push(p.z)
+    push3(mut b.parts.from, from)
+    push3(mut b.parts.via, bend)
+    push3(mut b.parts.nrm, n)
+    b.parts.birth.push(a.birth.to_f32())
+    b.parts.span.push(a.span.to_f32())
+    b.parts.ao.push((a.ao * bright).to_f32())
+    b.parts.sway.push(a.sway)
+    b.parts.phase.push(scene.mesh.gust_at(p).to_f32())
+    b.parts.tone.push((base.clamp01(a.tone) * (scene.TONES - 1).to_f64()).to_f32())
+    b.parts.kind.push(a.kind)
+    b.parts.fresh.push(fresh)
+    number
+}
+
+/// Adds a triangle of three vertices.
+pub fn Builder.tri(mut b: scene.mesh.Builder, i: u32, j: u32, k: u32, ramp: u16) {
+    b.parts.index.push(i)
+    b.parts.index.push(j)
+    b.parts.index.push(k)
+    b.parts.ramp.push(ramp)
+}
+
+/// Joins rows of vertices, laid out one row after another from `first`, into triangles. A closed row's last vertex joins its first.
+pub fn Builder.stitch(mut b: scene.mesh.Builder, first: u32, rows: u32, per_row: u32, ramp: u16, closed: bool) {
+    let across = if closed { per_row } else { per_row - 1 }
+    for i in 1..rows {
+        let row = first + (i - 1) * per_row
+        for j in 0..across {
+            let p = row + j
+            let q = row + (if j + 1 == per_row { 0 } else { j + 1 })
+            b.tri(p, q, p + per_row, ramp)
+            b.tri(q, q + per_row, p + per_row, ramp)
+        }
+    }
+}
+
+/// Draws a vertex as a single dot, with a wind phase of its own.
+pub fn Builder.dot(mut b: scene.mesh.Builder, vertex: u32, ramp: u16, phase: f64) {
+    b.parts.dots.push(vertex)
+    b.parts.dot_ramp.push(ramp)
+    b.parts.phase[vertex.to_u64()] = phase.to_f32()
+}
+
+// ---- primitives ----
+
+/// One ring of a tube: where it is, the way it runs, its radius, when it appears and how far it sways.
+@derive(Copy)
+pub struct Node {
+    p: base.V3
+    t: base.V3
+    r: f64
+    birth: f64
+    sway: f64
+    /// Part of the newest growth.
+    fresh: bool = false
+}
+
+@derive(Copy)
+pub struct TubeOpt {
+    span: f64
+    /// Ridges running the length, and how deep they cut.
+    ridges: f64 = 0.0
+    amp: f64 = 0.0
+    /// Root lobes that swell the foot.
+    roots: f64 = 0.0
+    /// Where the tube grows out from. Without it each ring swells from its own centre.
+    origin: Option<base.V3> = .None
+    /// Sides around the tube. 0 follows the tube's width.
+    sides: u32 = 0
+    /// Ground level at the tube's foot, for the root lobes. The island's is 0.
+    foot: f64 = 0.0
+    /// Keeps the bark's tones in place while the tube thickens and gains sides: the study tree is rebuilt as it grows, and must not shimmer.
+    steady: bool = false
+}
+
+/// A tube along the nodes. Each side keeps one tone for its whole length, which reads as the grain of bark.
+pub fn Builder.tube(mut b: scene.mesh.Builder, nodes: [scene.mesh.Node], ramp: u16, o: scene.mesh.TubeOpt) {
+    let widest = nodes[0].r
+    for a in nodes { widest = widest.max(a.r) }
+    let most = scene.mesh.MAX_SIDES
+    let sides = if o.sides > 0 { o.sides } else { base.round_up(4.0 + widest * 28.0).max(4.0).min(most.to_f64()).to_u32() }
+    let lanes = if o.steady { most } else { sides }
+    let grain: Vec<f64> = Vec.with_capacity(lanes.to_u64())
+    for _ in 0..lanes { grain.push(b.rng.next()) }
+    let flecks: [f64; 20] = [0.0; 20]
+    let twist = b.rng.next() * std.f64.TAU
+    let first = b.count()
+    let n = nodes[0].t.perp()
+    for a in nodes {
+        // Carry the frame along the tube so the rings never twist against each other.
+        n = n.add_by(a.t, -n.dot(a.t)).norm()
+        let bn = a.t.cross(n)
+        if o.steady {
+            for k in 0..20 { flecks[k] = b.rng.next() }
+        }
+        b.mark = a.fresh
+        let bend = twist + (a.p.y * 1.3).sin() * 0.5
+        let swell = if o.roots != 0.0 { 0.6 * (-(a.p.y - o.foot).max(0.0) * 2.2).exp() } else { 0.0 }
+        let ao = if o.roots != 0.0 { 0.6 + 0.4 * base.clamp01((a.p.y - o.foot) / 1.2) } else { 1.0 }
+        for s in 0..sides {
+            let th = s.to_f64() / sides.to_f64() * std.f64.TAU
+            let wave = th * o.ridges + bend
+            let ridge = if o.ridges != 0.0 { wave.sin() } else { 0.0 }
+            let lobe = if o.roots != 0.0 { swell * (th * o.roots + twist).cos().max(0.0) } else { 0.0 }
+            let r = a.r.max(scene.MIN_R) * (1.0 + o.amp * ridge + lobe)
+            let c = th.cos()
+            let d = th.sin()
+            let radial = n.mul(c).add_by(bn, d)
+            let tangent = n.mul(-d).add_by(bn, c)
+            let lane = (if o.steady { s * most / sides } else { s }).to_u64()
+            let fleck = if o.steady { flecks[lane] } else { b.rng.next() }
+            let _ = b.vert(
+                a.p.add_by(radial, r),
+                o.origin ?? a.p,
+                radial.add_by(tangent, -o.amp * o.ridges * 0.7 * wave.cos()).norm(),
+                .{ birth: a.birth, span: o.span, tone: 0.5 + 0.28 * ridge + (grain[lane] - 0.5) * 0.5 + (fleck - 0.5) * 0.14, ao, sway: a.sway },
+            )
+        }
+    }
+    b.mark = false
+    b.stitch(first, nodes.len().to_u32(), sides, ramp, true)
+}
+
+const SIX_WAYS: [base.V3; 6] = [
+    base.V3 { x: 1.0, y: 0.0, z: 0.0 }, base.V3 { x: 0.0, y: 0.0, z: 1.0 }, base.V3 { x: -1.0, y: 0.0, z: 0.0 },
+    base.V3 { x: 0.0, y: 0.0, z: -1.0 }, base.V3 { x: 0.0, y: 1.0, z: 0.0 }, base.V3 { x: 0.0, y: -1.0, z: 0.0 },
+]
+
+/// A small eight-faced bead: anthers, buds, berries.
+pub fn Builder.bead(mut b: scene.mesh.Builder, c: base.V3, r: f64, ramp: u16, origin: base.V3, birth: f64, sway: f64) {
+    let first = b.count()
+    for d in scene.mesh.SIX_WAYS { let _ = b.vert(c.add_by(d, r), origin, d, .{ birth, span: 0.12, tone: 0.5 + 0.4 * d.y, sway }) }
+    for k in 0u32..4 {
+        let next = first + (k + 1) % 4
+        b.tri(first + k, next, first + 4, ramp)
+        b.tri(first + k, next, first + 5, ramp)
+    }
+}
+
+/// A glowing dot that drifts on its own: a spark, a spore, an ember.
+pub fn Builder.speck(mut b: scene.mesh.Builder, p: base.V3, ramp: u16, birth: f64, sway: f64, ao: f64) {
+    let tone = 0.6 + 0.4 * b.rng.next()
+    let at = b.vert(p, p.add_by(base.UP, -0.3), base.UP, .{ birth, span: 0.1, tone, ao, sway, kind: scene.SPECK })
+    let phase = b.rng.next() * std.f64.TAU
+    b.dot(at, ramp, phase)
+}
+
+@derive(Copy)
+pub struct SheetOpt {
+    /// Where the sheet grows out from.
+    origin: base.V3
+    birth: f64
+    span: f64
+    sway: f64
+    kind: u8 = scene.SHEET
+    /// Centre of the clump the sheet belongs to. Its normals lean away from it.
+    clump: Option<base.V3> = .None
+    /// The sheet closes on itself across v, like a bell.
+    closed: bool = false
+}
+
+/// A surface as a grid of `nu` by `nv` quads. u runs 0 to 1 along it, v runs -1 to 1 across it.
+/// `open` gives the place at (u, v), and `look` its tone and baked light; `look` is asked once a vertex, and may draw from the stream it is given.
+pub fn Builder.sheet(mut b: scene.mesh.Builder, open: (f64, f64) -> base.V3, nu: u32, nv: u32, ramp: u16, o: scene.mesh.SheetOpt, look: (f64, f64, mut base.Rng) -> scene.mesh.Tone) {
+    surface(mut b, open, { _, _, _ => .None }, nu, nv, ramp, o, look)
+}
+
+/// A sheet that passes through the shape `bud` on its way out from its origin.
+pub fn Builder.sheet_from(mut b: scene.mesh.Builder, open: (f64, f64) -> base.V3, bud: (f64, f64) -> base.V3, nu: u32, nv: u32, ramp: u16, o: scene.mesh.SheetOpt, look: (f64, f64, mut base.Rng) -> scene.mesh.Tone) {
+    surface(mut b, open, { u, v, p => .Some(bud(u, v).mul(2.0).sub(o.origin.mix(p, 0.5))) }, nu, nv, ramp, o, look)
+}
+
+priv fn surface(mut b: scene.mesh.Builder, open: (f64, f64) -> base.V3, via: (f64, f64, base.V3) -> Option<base.V3>, nu: u32, nv: u32, ramp: u16, o: scene.mesh.SheetOpt, look: (f64, f64, mut base.Rng) -> scene.mesh.Tone) {
+    let first = b.count()
+    let per_row = if o.closed { nv } else { nv + 1 }
+    for i in 0..nu + 1 {
+        let u = i.to_f64() / nu.to_f64()
+        // Take the normal a little inside the edge, where the surface is not pinched to a point.
+        let un = u.max(0.04).min(0.95)
+        for j in 0..per_row {
+            let v = j.to_f64() / nv.to_f64() * 2.0 - 1.0
+            let p = open(u, v)
+            let vn = if o.closed { v } else { v.max(-0.95).min(0.95) }
+            let q = open(un, vn)
+            let n = open(un + 0.02, vn).sub(q).cross(open(un, vn + 0.02).sub(q)).norm()
+            if o.clump is .Some(heart) { n = n.mul(0.3).add_by(p.sub(heart).norm(), 0.7).norm() }
+            let t = look(u, v, mut b.rng)
+            let _ = b.vert(p, o.origin, n, .{ birth: o.birth, span: o.span, tone: t.tone, ao: t.ao, sway: o.sway, kind: o.kind }, via(u, v, p))
+        }
+    }
+    b.stitch(first, nu + 1, per_row, ramp, o.closed)
+}
+
+@derive(Copy)
+pub struct LeafOpt {
+    /// Centre of the clump the leaf belongs to. It is then lit as part of the clump.
+    clump: Option<base.V3> = .None
+    ao: f64 = 1.0
+    /// Quads along the blade.
+    nu: u32 = 4
+}
+
+/// A drooping leaf blade that unfurls from its base. `wide` is its half width as a share of its length. Its fold is a mesh edge, so the two halves light apart and the midrib shows.
+pub fn Builder.leaf(mut b: scene.mesh.Builder, foot: base.V3, axis: base.V3, len: f64, wide: f64, birth: f64, ramp: u16, sway: f64, tint: f64, o: scene.mesh.LeafOpt = .{}) {
+    let side = axis.cross(if axis.y.abs() > 0.95 { .{ x: 1.0, y: 0.0, z: 0.0 } } else { base.UP }).norm()
+    let face = side.cross(axis)
+    let hw = len * wide
+    let droop = 0.2 + b.rng.next() * 0.3
+    let fold = 0.5
+    // One tone per leaf, brightening to the tip, with a darker midrib: each leaf stays one stroke.
+    b.sheet({ u, v =>
+        let w = hw * (std.f64.PI * base.clamp01(u).pow(0.7)).sin().pow(0.85)
+        foot.add_by(axis, len * u).add_by(side, v * w).add_by(face, fold * v.abs() * w - droop * len * u * u)
+    }, o.nu, 2, ramp, .{ origin: foot, birth, span: 0.08, sway, kind: if o.clump is .Some(_) { scene.BUSH } else { scene.SHEET }, clump: o.clump }, { u, v, _ =>
+        .{ tone: tint + 0.45 * u - (if v == 0.0 { 0.16 } else { 0.0 }), ao: o.ao * (0.62 + 0.38 * u) }
+    })
+}
+
+@derive(Copy)
+pub struct PetalShape {
+    len: f64
+    /// Half width at the widest point.
+    hw: f64
+    /// Lean away from the flower's axis at the base and at the tip, in degrees. Past 90 curls back.
+    tilt: (f64, f64)
+    /// How late the lean arrives: above 1 keeps the petal straight and curls the tip.
+    pw: f64 = 1.0
+    /// Cross curve. Positive lifts the edges toward the upper face.
+    cup: f64 = 0.0
+    ruffle: f64 = 0.0
+    /// Half width along the petal from foot to tip, as a share of `hw`.
+    outline: fn(f64) -> f64
+    /// How far the tip is cut back between its three teeth, as a share of the length.
+    notch: f64 = 0.0
+}
+
+const PETAL_STEPS: u64 = 16
+
+/// One petal as a surface: a lean profile along its length, a cupped cross section, a ruffled edge.
+@derive(Copy)
+pub struct Petal {
+    foot: base.V3
+    h: base.V3
+    rho: base.V3
+    tau: base.V3
+    q: scene.mesh.PetalShape
+    phase: f64
+    t0: f64
+    t1: f64
+    /// The profile's distance out and up at each step along the petal.
+    r: [f64; 19]
+    z: [f64; 19]
+}
+
+/// A petal standing at `foot` on a flower that faces `h`, leaning out toward `rho`. `phase` shifts its ruffle.
+pub fn Petal.new(foot: base.V3, h: base.V3, rho: base.V3, q: scene.mesh.PetalShape, phase: f64) -> scene.mesh.Petal {
+    let steps = scene.mesh.PETAL_STEPS.to_f64()
+    let t0 = q.tilt.0 * scene.mesh.RAD
+    let t1 = q.tilt.1 * scene.mesh.RAD
+    let r: [f64; 19] = [0.0; 19]
+    let z: [f64; 19] = [0.0; 19]
+    for k in 1..19 {
+        let th = t0 + (t1 - t0) * ((k.to_f64() - 0.5) / steps).min(1.0).pow(q.pw)
+        r[k] = r[k - 1] + th.sin() * q.len / steps
+        z[k] = z[k - 1] + th.cos() * q.len / steps
+    }
+    scene.mesh.Petal { foot, h, rho, tau: h.cross(rho), q, phase, t0, t1, r, z }
+}
+
+/// The place at (u, v) on the petal.
+pub fn Petal.at(s: scene.mesh.Petal, u0: f64, v: f64) -> base.V3 {
+    let q = s.q
+    // A toothed tip: the petal stops short between its teeth.
+    let u = base.clamp01(u0) * (if q.notch != 0.0 { 1.0 - q.notch * (1.0 - (v * std.f64.PI * 1.5).cos().abs()) } else { 1.0 })
+    let x = u * scene.mesh.PETAL_STEPS.to_f64()
+    let k = x.floor().to_u64()
+    let f = x - k.to_f64()
+    let th = s.t0 + (s.t1 - s.t0) * u.pow(q.pw)
+    let outline = q.outline
+    let w = q.hw * outline(u)
+    let lift = q.cup * w * v * v + q.ruffle * w * v.abs() * (u * 9.0 + s.phase + v * 2.0).sin()
+    let r = s.r[k] + (s.r[k + 1] - s.r[k]) * f - th.cos() * lift
+    let z = s.z[k] + (s.z[k + 1] - s.z[k]) * f + th.sin() * lift
+    s.foot.add_by(s.rho, r).add_by(s.h, z).add_by(s.tau, v * w)
+}
+
+/// A petal that opens from a tight bud of tilt `bud`. Its margin and tip get a pale, bright rim on top of `look`. `nu` and `nv` are cut by the fineness.
+pub fn Builder.petal(mut b: scene.mesh.Builder, foot: base.V3, h: base.V3, rho: base.V3, q: scene.mesh.PetalShape, bud: (f64, f64), ramp: u16, birth: f64, sway: f64, nu: u32 = 10, nv: u32 = 6, look: (f64, f64, mut base.Rng) -> scene.mesh.Tone) {
+    let phase = b.rng.next() * std.f64.TAU
+    let open = scene.mesh.Petal.new(foot, h, rho, q, phase)
+    let shut = scene.mesh.Petal.new(foot, h, rho, .{ len: q.len * 0.6, hw: q.hw * 0.45, tilt: bud, ..q }, phase)
+    let rows = b.cut(nu)
+    let columns = b.cut_even(nv)
+    b.sheet_from({ u, v => open.at(u, v) }, { u, v => shut.at(u, v) }, rows, columns, ramp, .{ origin: foot, birth, span: 0.17, sway }, { u, v, rng =>
+        let t = look(u, v, mut rng)
+        let e = base.clamp01((v.abs() - 0.5) / 0.5).max(base.clamp01((u - 0.82) / 0.18))
+        let edge = e * e
+        .{ tone: t.tone + 0.16 * edge, ao: t.ao * (1.0 + 0.3 * edge) }
+    })
+}
+
+/// A small dome on a flower's middle: an eye or a seed pod, pale on top. It faces `h`, `radius` across its foot and `rise` high.
+pub fn Builder.dome(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, radius: f64, rise: f64, ramp: u16, birth: f64, sway: f64) {
+    let rho = h.perp()
+    let tau = h.cross(rho)
+    let rows = b.cut(3)
+    let columns = b.cut_even(8)
+    b.sheet({ u, v =>
+        let r = radius * (u * std.f64.PI / 2.0).sin()
+        c.add_by(h, rise * (u * std.f64.PI / 2.0).cos()).add_by(rho, r * (v * std.f64.PI).cos()).add_by(tau, r * (v * std.f64.PI).sin())
+    }, rows, columns, ramp, .{ origin: c, birth, span: 0.14, sway, closed: true }, { u, _, rng =>
+        .{ tone: 0.85 - 0.6 * u + rng.next() * 0.15, ao: 1.05 - 0.25 * u }
+    })
+}
+
+// ---- outlines of leaves and petals: half width from foot to tip ----
+
+pub fn lance(u: f64) -> f64 { (std.f64.PI * u.pow(0.75)).sin().pow(0.9) }
+pub fn oblong(u: f64) -> f64 { (1.0 - u.pow(6.0)).sqrt() * (0.35 + 4.0 * u).min(1.0) }
+pub fn ovate(u: f64) -> f64 { (std.f64.PI * u.pow(0.85)).sin().pow(0.55) }
+pub fn round(u: f64) -> f64 { (std.f64.PI * u.pow(1.1)).sin().pow(0.4) }
+/// Widens from a narrow foot and ends square, for petals with a cut or toothed tip.
+pub fn wedge(u: f64) -> f64 { (0.2 + 1.3 * u).min(1.0) }
+pub fn fan(u: f64) -> f64 { 0.14 + 0.86 * u.pow(1.5) }
+
+// ---- done ----
+
+priv fn to_f32s(v: [f64]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(v.len())
+    for x in v { out.push(x.to_f32()) }
+    out
+}
+
+/// Packs what has been built into a mesh, with its bounds, and hands the palette back.
+/// A mesh of nothing has its top at minus infinity and its floor at infinity, and no ball to speak of.
+pub fn Builder.finish(move b: scene.mesh.Builder, mut pal: scene.Palette) -> scene.Mesh {
+    let scene.mesh.Builder { parts, pal: colours, .. } = move b
+    pal = move colours
+    let scene.mesh.Parts { pos, from, via, nrm, birth, span, ao, sway, phase, tone, kind, fresh, index, ramp, dots, dot_ramp } = move parts
+    let verts = kind.len()
+    let lo = base.v3(std.f64.INFINITY, std.f64.INFINITY, std.f64.INFINITY)
+    let hi = base.v3(std.f64.NEG_INFINITY, std.f64.NEG_INFINITY, std.f64.NEG_INFINITY)
+    for i in 0..verts {
+        let p = base.v3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2])
+        lo = base.v3(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z))
+        hi = base.v3(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z))
+    }
+    let mid = lo.add(hi).mul(0.5)
+    let reach: f64 = 0.0
+    for i in 0..verts {
+        // Wind moves a vertex at most 1.2 times its sway, so that much is added to the ball.
+        reach = reach.max(base.v3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]).sub(mid).len() + sway[i] * 1.2)
+    }
+    // The wind is one sine table a frame, so each vertex's phase is kept as a step of it.
+    let steps = scene.WIND_STEPS.to_f64()
+    let gust: Vec<u8> = Vec.with_capacity(verts)
+    for p in phase {
+        let turns = p.to_f64() / std.f64.TAU
+        gust.push((((turns - turns.trunc() + 1.0) * steps).floor().to_u32() % scene.WIND_STEPS).to_u8())
+    }
+    let marks: Vec<u8> = if fresh.contains(1) { move fresh } else { [] }
+    scene.Mesh {
+        verts: verts.to_u32(),
+        pos: to_f32s(pos),
+        from: move from, via: move via, nrm: move nrm, birth: move birth, span: move span, ao: move ao, sway: to_f32s(sway),
+        gust: move gust,
+        tone: move tone, kind: move kind,
+        tris: ramp.len().to_u32(),
+        index: move index, ramp: move ramp, dots: move dots, dot_ramp: move dot_ramp,
+        top: hi.y,
+        floor: lo.y,
+        ball: .{ x: mid.x, y: mid.y, z: mid.z, r: reach },
+        fresh: move marks,
+    }
+}

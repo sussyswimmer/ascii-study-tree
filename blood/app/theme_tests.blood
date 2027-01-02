@@ -1,0 +1,143 @@
+namespace app.theme
+
+@derive(std.Json)
+priv struct ColorCase { hex: str, rgb: Vec<u32>, ink: str, contrast: f64 }
+@derive(std.Json)
+priv struct InkCase { ink: str, on: f64 }
+@derive(std.Json)
+priv struct Vectors { ground: str, least: f64, badgeInks: Vec<str>, colors: Vec<ColorCase>, inks: Vec<InkCase> }
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.000000001 }
+
+test "a subject's colour and its ink match the original" {
+    provide { std.sys.Host } {
+        let v = std.json.decode<Vectors>(std.sys.Fs.read_text("app/vectors/theme.json")?)?
+        assert v.colors.len() > 180
+        assert parse_hex(v.ground) is .Some(g) && g == GROUND_RGB
+        assert v.least == BADGE_LEAST
+        for i in 0u64..3 { assert parse_hex(v.badgeInks[i]) is .Some(ink) && ink == BADGE_INKS[i] }
+        for c in v.colors {
+            let t = tint(c.hex)
+            assert t.rgb[0].to_u32() == c.rgb[0] && t.rgb[1].to_u32() == c.rgb[1] && t.rgb[2].to_u32() == c.rgb[2]
+            let .Some(ink) = parse_hex(c.ink) else { assert false; return }
+            assert t.ink_rgb == ink
+            assert near(contrast(t.rgb, t.ink_rgb), c.contrast)
+            assert contrast(t.rgb, t.ink_rgb) >= 4.5
+            assert contrast(t.rgb, GROUND_RGB) >= 3.0
+        }
+        for c in v.inks {
+            let .Some(ink) = parse_hex(c.ink) else { assert false; return }
+            assert near(contrast(ink, GROUND_RGB), c.on)
+        }
+    }
+}
+
+test "the Night tokens keep their contrast" {
+    let ground: [u8; 3] = [14u8, 13u8, 11u8]
+    // Text keeps 4.5 to 1 on the ground, control edges 3 to 1.
+    assert contrast([236u8, 229u8, 214u8], ground) >= 4.5
+    assert contrast([190u8, 182u8, 166u8], ground) >= 4.5
+    assert contrast([164u8, 156u8, 141u8], ground) >= 4.5
+    assert contrast([227u8, 154u8, 99u8], ground) >= 4.5
+    assert contrast([122u8, 115u8, 102u8], ground) >= 3.0
+    assert contrast([236u8, 229u8, 214u8], [42u8, 28u8, 18u8]) >= 4.5
+    assert bone().ink_rgb == ground && contrast(bone().rgb, bone().ink_rgb) >= 4.5
+}
+
+test "tokens are the page's own colours" {
+    let g = ground()
+    assert ui.linear_to_srgb_u8(g.r) == 14u8 && ui.linear_to_srgb_u8(g.g) == 13u8 && ui.linear_to_srgb_u8(g.b) == 11u8
+    // rgba(236, 229, 214, 0.1) on the ground is what a rule between rows shows.
+    let l = line()
+    assert ui.linear_to_srgb_u8(l.r) == 36u8 && ui.linear_to_srgb_u8(l.g) == 35u8 && ui.linear_to_srgb_u8(l.b) == 31u8
+    let h = hover()
+    assert ui.linear_to_srgb_u8(h.r) == 30u8 && ui.linear_to_srgb_u8(h.g) == 28u8 && ui.linear_to_srgb_u8(h.b) == 25u8
+    assert R_CTL == 2.0 && R_CARD == 3.0
+    assert T_SMALL == 12.5 && T_BODY == 14.0 && T_ROW == 14.0 && T_TITLE == 16.0 && T_CLOCK == 22.0
+    assert nav_h(720.0) == 44.0 && nav_h(600.0) == 38.0
+    assert panel_w(1100.0, false) == 340.0 && panel_w(1100.0, true) == 384.0 && panel_w(1000.0, false) == 320.0 && panel_w(1000.0, true) == 340.0
+}
+
+test "a colour that cannot be read is grey" {
+    assert shown("") == NO_COLOR && shown("#12345") == NO_COLOR && shown("#12345g") == NO_COLOR && shown("123456x") == NO_COLOR
+    assert parse_hex("#AbCdEf") is .Some(c) && c == [171u8, 205u8, 239u8]
+}
+
+test "the typefaces are looked for where the program is" {
+    let dirs = font_dirs(.Some("/opt/faces"), .Some("/usr/lib/tilth/tilth"))
+    let beside = std.path.join_in(std.path.host_flavor(), "/usr/lib/tilth", "fonts")
+    assert dirs.len() == 4 && dirs[0] == "/opt/faces" && dirs[1] == beside && dirs[2] == "app/fonts" && dirs[3] == "fonts"
+    let bundled = fonts_beside("/Applications/Tilth (Blood).app/Contents/MacOS/tilth")
+    assert bundled.len() == 2 && bundled[1] == "/Applications/Tilth (Blood).app/Contents/Resources/fonts"
+    let plain = font_dirs(.None, .None)
+    assert plain.len() == 2 && plain[0] == "app/fonts"
+    assert font_dirs(.Some(""), .None).len() == 2
+    provide { std.sys.Host } {
+        let .Some(dir) = font_dir() else { assert false; return }
+        let set = font_set(dir)
+        assert set.len() == 5
+        // The slanted one is its own file where it is there, and the upright one stands in where it is not.
+        let own = set.items[4].clone()
+        assert own.face == SLANT && own.spec.ends_with(SLANT_FILE)
+        let bare = font_set("nowhere")
+        assert bare.items[4].face == SLANT && bare.items[4].spec == bare.items[2].spec
+    }
+}
+
+/// How far apart two colours are, in steps of 255, at their furthest channel.
+fn apart(a: ui.Color, r: u8, g: u8, b: u8) -> f64 {
+    gap(a.r, r).max(gap(a.g, g)).max(gap(a.b, b))
+}
+fn gap(x: f32, y: u8) -> f64 { (ui.linear_to_srgb_u8(x).to_f64() - y.to_f64()).abs() }
+
+/// What the window shows of a layer over what is there: light added up.
+fn laid(under: ui.Color, top: ui.Color, share: f32) -> ui.Color {
+    let a = top.a * share
+    ui.Color { r: under.r + (top.r - under.r) * a, g: under.g + (top.g - under.g) * a, b: under.b + (top.b - under.b) * a, a: 1.0 }
+}
+
+test "what shows through looks as it does on a page" {
+    // rgba(0, 0, 0, 0.62) over bone and over white, and 0.6 over white.
+    assert apart(laid(ink(), dim(0.62), 1.0), 90u8, 87u8, 81u8) <= 3.0
+    assert apart(laid(white(), dim(0.62), 1.0), 97u8, 97u8, 97u8) <= 1.0
+    assert apart(laid(white(), dim(0.6), 1.0), 102u8, 102u8, 102u8) <= 1.0
+    // Bone at 0.45 on the ground.
+    assert apart(laid(ground(), ink(), faint(0.45)), 114u8, 110u8, 102u8) <= 2.0
+    assert faint(1.0) == 1.0 && faint(0.0) == 0.0
+}
+
+test "a button that can do nothing is as dim as on a page, and its word stays apart from its fill" {
+    let look = ui.Style { bg: .Some(ink()), color: .Some(ground()), hover_bg: .Some(white()), pressed_bg: .Some(white()) }
+    let d = dead(look, DEAD)
+    assert apart(d.bg ?? white(), 114u8, 110u8, 102u8) <= 1.0
+    assert apart(d.color ?? white(), 14u8, 13u8, 11u8) <= 1.0
+    // The pointer changes nothing, and nothing is left for the window to mix.
+    assert d.hover_bg == d.bg && d.pressed_bg == d.bg && d.opacity == 1.0
+    let b = d.bg ?? white()
+    assert b.a == 1.0
+    // A look with nothing behind its word has nothing behind it here either.
+    assert dead(ui.Style { color: .Some(ink()) }, DEAD).bg is .None
+}
+
+test "a raised slip's hairline is the line laid over the slip" {
+    // rgba(236, 229, 214, 0.1) over the ground and over a raised slip.
+    assert apart(line(), 36u8, 35u8, 31u8) <= 1.5
+    assert apart(line_raised(), 45u8, 42u8, 39u8) <= 1.5
+}
+
+test "a button on a raised slip lies over the slip, not over the card's ground" {
+    let it = on_ground(button(30.0), raise())
+    assert apart(it.hover_bg ?? ground(), 39u8, 36u8, 32u8) <= 1.5
+    assert apart(it.pressed_bg ?? ground(), 50u8, 47u8, 42u8) <= 1.5
+    assert apart(button(30.0).hover_bg ?? raise(), 30u8, 28u8, 25u8) <= 1.5
+}
+
+test "a tick box has the greys a browser gives it" {
+    assert apart(box_well(), 59u8, 59u8, 59u8) == 0.0 && apart(box_tick(), 59u8, 59u8, 59u8) == 0.0
+    assert apart(box_edge(), 133u8, 133u8, 133u8) == 0.0 && apart(box_edge_hover(), 172u8, 172u8, 172u8) == 0.0
+    assert apart(box_on_hover(), 254u8, 253u8, 252u8) == 0.0
+}
+
+test "a card's hairline turns its corner a point wider than the card's own three" {
+    assert card().radius == R_CARD + 1.0
+}

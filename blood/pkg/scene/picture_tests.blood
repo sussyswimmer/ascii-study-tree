@@ -1,0 +1,524 @@
+/// Whole frames of a garden, put together as the original's main.ts puts one together and held to its raster cell by cell (tools/vectors/picture.ts): five
+/// still gardens, and one garden frame by frame while things happen to it.
+namespace scene.raster
+
+@derive(std.Json)
+priv struct PicScene {
+    name: str, seed: u32, points: f64, land: f64, hour: f64, subjects: Vec<Vec<f64>>, colours: Vec<str>, plants: u64, animals: Vec<str>, cap: i64, visitor: str,
+    decor: Vec<str>, yaw: f64, zoom: f64, to: Vec<f64>, frames: u64, step: f64, poses: Vec<Vec<f64>>, counts: Vec<u64>, level: str, ink: str,
+}
+@derive(std.Json)
+priv struct Pictures { cols: u32, rows: u32, cw: u32, ch: u32, covered: f64, scenes: Vec<PicScene>, story: Vec<Vec<f64>> }
+
+priv fn pictures() -> Pictures needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Pictures>(std.sys.Fs.read_text("pkg/scene/vectors/picture.json")?)?
+}
+
+/// The last frame of a scene, and the notes on where it differs from the original's.
+priv fn play(p: Pictures, s: PicScene, mut wrong: Vec<str>) fails { std.Malformed } {
+    let pal = scene.mesh.palette()
+    let (width, height) = (p.cols * p.cw, p.rows * p.ch)
+    let r = Raster.new()
+    lay_out(mut r, width, height, p.cw, p.ch)
+    let mask: Vec<u8> = []
+    for level in 0..12u64 {
+        mask.clear()
+        for _ in 0u32..p.cw * p.ch { mask.push((level * 20 + 10).to_u8()) }
+        set_mask(mut r, level, mask[..])
+    }
+    let night = scene.sky.is_night(s.hour)
+    let subjects: Vec<scene.tree.SubjectIn> = []
+    for i in 0..s.subjects.len() { subjects.push(.{ key: "subject-${i}", points: s.subjects[i][0], leaf: s.subjects[i][1] }) }
+    let shape = scene.tree.tree_shape(.{ seed: s.seed, subjects, total: s.points })
+    let colours: Vec<str> = s.colours.map { c => c.clone() }
+    let tree = scene.skin.TreeMeshes.new()
+    tree.build(mut pal, shape, colours[..], s.seed, Set.new())
+    let (isle, over) = scene.land.build_island(mut pal)
+    let head = std.f64.NEG_INFINITY
+    tree.each { m, _ => head = head.max(m.top) }
+    let rig = scene.camera.Rig.new(.{ top: isle.top.max(head), floor: isle.floor, head: .Some(head), edge: .Some(.{ reach: scene.mesh.ISLAND_EDGE.0, height: scene.mesh.ISLAND_EDGE.1 }) })
+    rig.heading = s.yaw * (std.f64.PI / 180.0)
+    rig.zoom_to(rig.cam.home / s.zoom)
+    rig.limit = .Land { seed: s.seed, points: s.land }
+    let fitted = rig.fit(width.to_f64(), height.to_f64(), p.covered)
+    if s.to.len() == 2 { rig.travel(s.to[0], s.to[1], false) }
+    let terrain = scene.terrain.Terrain.new(s.seed, s.land)
+    let plants = scene.plants.demo_plants(scene.plants.catalog(), s.plants)
+    let bed = scene.plants.PlantBed.new(s.seed)
+    let _ = bed.set(plants[..])
+    let zoo = scene.animals.Zoo.new(mut pal)
+    let herd = scene.herd.Herd.new(s.seed)
+    herd.set_animals(s.animals[..], s.cap)
+    herd.set_visitor(zoo, if s.visitor == "" { .None } else { .Some(s.visitor.clone()) })
+    let decor = scene.decor.DecorBed.new(s.seed)
+    let _ = decor.set_land(s.land)
+    let _ = decor.set(s.decor[..])
+    let spots: Vec<scene.herd.Spot> = []
+    for plant in plants {
+        let at = scene.plants.place_for(plant.slot)
+        spots.push(.{ x: at.x, z: at.z })
+    }
+    herd.set_land(.{ trunk: 1.6 * shape.girth, trunk_top: shape.height, plants: spots, obstacles: decor.obstacles(), perches: scene.herd.perches_of(shape) })
+    let meshes: u64 = 0
+    let shown_terrain: u64 = 0
+    let shown_bed: u64 = 0
+    let shown_decor: u64 = 0
+    for k in 0..s.frames {
+        let clock = k.to_f64() * s.step
+        rig.aim(clock)
+        let cam = rig.cam
+        let view_ = scene.camera.view_of(cam)
+        let sight = scene.herd.Sight { cam, view: view_, row_px: r.row_px().to_f64() }
+        herd.update(zoo, clock / 1000.0, .{ night, paused: false, sight: .Some(sight) }, r)
+        let animals = herd.drawn(zoo, cam, view_, sight.row_px)
+        let planted = bed.pick(mut pal, cam, view_, clock, 1e9)
+        let stood = decor.pick(mut pal, cam, view_, clock, night, 1e9)
+        let land = terrain.pick(mut pal, over, cam, view_, 1e9)
+        r.begin(cam, 1.0, clock / 1000.0, 0.0, .None)
+        r.draw(pal, isle, scene.PLAIN)
+        meshes = 1
+        tree.each { m, _ => { r.draw(pal, m, scene.PLAIN); meshes += 1 } }
+        for d in animals { r.draw(pal, zoo.all[d.creature].parts[d.part].mesh, d.how) }
+        for d in planted { r.draw(pal, bed.mesh(d.key), d.showing) }
+        for d in stood { r.draw(pal, decor.mesh(d.key), d.showing) }
+        for key in land { r.draw(pal, terrain.mesh(key), scene.PLAIN) }
+        meshes += animals.len() + planted.len() + stood.len() + land.len()
+        shown_bed = planted.len()
+        shown_decor = stood.len()
+        shown_terrain = land.len()
+    }
+    let sky = scene.sky.build_sky(s.hour, p.cols.to_i32(), p.rows.to_i32(), p.cw.to_f64(), p.ch.to_f64(), fitted)
+    compose(mut r, .Some(sky), .None, [], [], .None)
+
+    let want_terrain = s.counts[3] + s.counts[4] + s.counts[5]
+    if meshes != s.counts[0] || r.verts.to_u64() != s.counts[1] || r.tris.to_u64() != s.counts[2] || shown_terrain != want_terrain || shown_bed != s.counts[6] + s.counts[7] || shown_decor != s.counts[8] + s.counts[9] {
+        wrong.push("${s.name}: meshes ${meshes}/${s.counts[0]} verts ${r.verts}/${s.counts[1]} tris ${r.tris}/${s.counts[2]} land ${shown_terrain}/${want_terrain} plants ${shown_bed} decor ${shown_decor} counts ${s.counts}")
+    }
+    if herd.poses.len() != s.poses.len() { wrong.push("${s.name}: ${herd.poses.len()} animals for ${s.poses.len()}") }
+    for i in 0..std.num.min(herd.poses.len(), s.poses.len()) {
+        let q = herd.poses[i]
+        let w = s.poses[i]
+        if (q.x - w[0]).abs() > 2e-6 || (q.y - w[1]).abs() > 2e-6 || (q.z - w[2]).abs() > 2e-6 || (q.heading - w[3]).abs() > 2e-6 {
+            wrong.push("${s.name}: animal ${i} at ${q.x} ${q.y} ${q.z} ${q.heading} for ${w}")
+        }
+    }
+    let level = bytes(s.level)?
+    let ink = bytes(s.ink)?
+    let (one, more, colour) = (0u32, 0u32, 0u32)
+    for i in 0..level.len() {
+        let col = i % p.cols.to_u64()
+        let row = i / p.cols.to_u64()
+        let px = r.pixels[row * p.ch.to_u64() * width.to_u64() + col * p.cw.to_u64()]
+        let mine = if px == 0 { 0u32 } else { ((px >> 24) - 10) / 20 + 1 }
+        let want = level[i].to_u32()
+        let rgb = ink[i * 3].to_u32() | (ink[i * 3 + 1].to_u32() << 8) | (ink[i * 3 + 2].to_u32() << 16)
+        let far = if mine > want { mine - want } else { want - mine }
+        if far > 1 { more += 1 } else if far == 1 { one += 1 } else if want > 0 && (px & 0xffffffu32) != rgb { colour += 1 } else { continue }
+        if one + more + colour <= 3 { wrong.push("${s.name} cell ${col},${row}: level ${mine} for ${want}, colour ${px & 0xffffffu32} for ${rgb}") }
+    }
+    if one + more + colour > 0 { wrong.push("${s.name}: ${more} cells off by more than a step, ${one} by one, ${colour} in colour alone, of ${level.len()}") }
+}
+
+test "picture: whole gardens are drawn as the original draws them, cell by cell" {
+    provide { std.sys.Host } {
+        let p = pictures()?
+        let wrong: Vec<str> = []
+        for s in p.scenes { play(p, s, mut wrong)? }
+        if wrong.len() > 0 { let _ = dbg(wrong.clone()) }
+        assert wrong.len() == 0
+    }
+}
+
+/// FNV-1a over a frame's levels and inks, read from its pixels.
+priv fn sum(r: scene.raster.Raster, p: Pictures) -> u32 {
+    let width = (p.cols * p.cw).to_u64()
+    let level: Vec<u8> = []
+    let ink: Vec<u8> = []
+    for row in 0..p.rows.to_u64() {
+        for col in 0..p.cols.to_u64() {
+            let px = r.pixels[row * p.ch.to_u64() * width + col * p.cw.to_u64()]
+            level.push(if px == 0 { 0u8 } else { (((px >> 24) - 10) / 20 + 1).to_u8() })
+            let rgb = if px == 0 { 0u32 } else { px }
+            for k in 0u32..3 { ink.push(((rgb >> (k * 8)) & 0xffu32).to_u8()) }
+        }
+    }
+    let h: u32 = 0x811c9dc5
+    for b in level { h = (h ^ b.to_u32()).wrapping_mul(0x01000193) }
+    for b in ink { h = (h ^ b.to_u32()).wrapping_mul(0x01000193) }
+    h
+}
+
+priv fn bounds_of(tree: scene.skin.TreeMeshes, isle_top: f64, floor: f64) -> scene.camera.Bounds {
+    let head = std.f64.NEG_INFINITY
+    tree.each { m, _ => head = head.max(m.top) }
+    .{ top: isle_top.max(head), floor, head: .Some(head), edge: .Some(.{ reach: scene.mesh.ISLAND_EDGE.0, height: scene.mesh.ISLAND_EDGE.1 }) }
+}
+
+priv fn land_of(mut herd: scene.herd.Herd, shape: scene.tree.TreeShape, plants: [scene.plants.Plant], decor: scene.decor.DecorBed) {
+    let spots: Vec<scene.herd.Spot> = []
+    for plant in plants {
+        let at = scene.plants.place_for(plant.slot)
+        spots.push(.{ x: at.x, z: at.z })
+    }
+    herd.set_land(.{ trunk: 1.6 * shape.girth, trunk_top: shape.height, plants: spots, obstacles: decor.obstacles(), perches: scene.herd.perches_of(shape) })
+}
+
+priv fn shape_of(seed: u32, points: [f64], leaf: [f64; 3], total: f64) -> scene.tree.TreeShape {
+    let subjects: Vec<scene.tree.SubjectIn> = []
+    for i in 0u64..3 { subjects.push(.{ key: "subject-${i}", points: points[i], leaf: leaf[i] }) }
+    scene.tree.tree_shape(.{ seed, subjects, total })
+}
+
+priv fn words(list: [str]) -> Vec<str> { list.map { w => w.clone() } }
+
+test "picture: a garden is drawn as the original draws it while things happen to it" {
+    provide { std.sys.Host } {
+        let p = pictures()?
+        let pal = scene.mesh.palette()
+        let (width, height) = (p.cols * p.cw, p.rows * p.ch)
+        let r = Raster.new()
+        lay_out(mut r, width, height, p.cw, p.ch)
+        let mask: Vec<u8> = []
+        for level in 0..12u64 {
+            mask.clear()
+            for _ in 0u32..p.cw * p.ch { mask.push((level * 20 + 10).to_u8()) }
+            set_mask(mut r, level, mask[..])
+        }
+        let seed: u32 = 42
+        let land = 3000.0f64
+        let points: Vec<f64> = [1500.0, 1000.0, 500.0]
+        let leaf: [f64; 3] = [1.0, 0.7, 0.4]
+        let colours: Vec<str> = []
+        for i in 0u64..3 { colours.push(scene.theme.subject_color(i).clone()) }
+        let shape = shape_of(seed, points[..], leaf, land)
+        let tree = scene.skin.TreeMeshes.new()
+        tree.build(mut pal, shape, colours[..], seed, Set.new())
+        let (isle, over) = scene.land.build_island(mut pal)
+        let rig = scene.camera.Rig.new(bounds_of(tree, isle.top, isle.floor))
+        rig.limit = .Land { seed, points: land }
+        let fitted = rig.fit(width.to_f64(), height.to_f64(), p.covered)
+        let terrain = scene.terrain.Terrain.new(seed, land)
+        let species = scene.plants.catalog()
+        let plants = scene.plants.demo_plants(species, 20)
+        let bed = scene.plants.PlantBed.new(seed)
+        let _ = bed.set(plants[..])
+        let zoo = scene.animals.Zoo.new(mut pal)
+        let herd = scene.herd.Herd.new(seed)
+        herd.set_animals(words(["snail", "butterfly", "rabbit", "bird", "cat"])[..], 3)
+        let decor = scene.decor.DecorBed.new(seed)
+        let _ = decor.set_land(land)
+        let _ = decor.set(words(["bench", "lantern"])[..])
+        land_of(mut herd, shape, plants[..], decor)
+        let hour = 17.0f64
+        let sky = scene.sky.build_sky(hour, p.cols.to_i32(), p.rows.to_i32(), p.cw.to_f64(), p.ch.to_f64(), fitted)
+        let wrong: Vec<str> = []
+        for k in 0u64..p.story.len() {
+            let clock = k.to_f64() * 400.0
+            if k == 6 {
+                points[0] += 260.0
+                land += 260.0
+                let next = shape_of(seed, points[..], leaf, land)
+                let glinting = scene.tree.newest_growth(.Some(shape.clone()), next)
+                shape = next
+                tree.build(mut pal, shape, colours[..], seed, glinting)
+                rig.frame(bounds_of(tree, isle.top, isle.floor))
+                rig.limit = .Land { seed, points: land }
+                terrain.grow(land)
+                let _ = decor.set_land(land)
+                land_of(mut herd, shape, plants[..], decor)
+            }
+            if k == 10 {
+                plants = scene.plants.demo_plants(species, 23)
+                let _ = bed.set(plants[..], .Some(clock))
+                let _ = decor.set(words(["bench", "lantern", "fence", "pond"])[..], .Some(clock))
+                land_of(mut herd, shape, plants[..], decor)
+            }
+            if k == 14 { herd.set_visitor(zoo, .Some("silver-fox".clone()), true) }
+            if k == 24 { herd.celebrate(clock / 1000.0, r) }
+            if k == 30 {
+                hour = 19.0
+                sky = scene.sky.build_sky(hour, p.cols.to_i32(), p.rows.to_i32(), p.cw.to_f64(), p.ch.to_f64(), fitted)
+            }
+            if k == 34 { rig.travel(9.0, 11.0, true) }
+            if k == 46 {
+                herd.settle()
+                bed.settle()
+            }
+            if k == 52 { herd.set_animals(words(["snail", "owl", "fox"])[..], 1) }
+            if k == 56 {
+                herd.set_visitor(zoo, .None)
+                rig.travel(0.0, 0.0, false)
+            }
+            let paused = k >= 42 && k < 48
+            if !paused { rig.aim(clock) }
+            if rig.gliding() { rig.step(90.0) }
+            let cam = rig.cam
+            let view_ = scene.camera.view_of(cam)
+            let night = scene.sky.is_night(hour)
+            let sight = scene.herd.Sight { cam, view: view_, row_px: r.row_px().to_f64() }
+            let avoid: Vec<scene.herd.Box> = []
+            if k % 9 < 4 { avoid.push(.{ c0: 20.0, r0: 25.0, c1: 55.0, r1: 40.0 }) }
+            let t = if paused { 41.0 * 400.0 / 1000.0 } else { clock / 1000.0 }
+            herd.update(zoo, t, .{ night, paused, avoid, sight: .Some(sight) }, r)
+            let animals = herd.drawn(zoo, cam, view_, sight.row_px)
+            let planted = bed.pick(mut pal, cam, view_, clock, 1e9)
+            let stood = decor.pick(mut pal, cam, view_, clock, night, 1e9)
+            let far = terrain.pick(mut pal, over, cam, view_, 1e9)
+            let grow = if k < 4 { 0.3 + 0.2 * k.to_f64() } else { 1.0 }
+            let fade = 1.0 - (k.to_f64() - 6.0) / 4.0
+            let glint = if k >= 6 && k < 10 { 0.9 * fade * fade } else { 0.0 }
+            let wake: Option<scene.Wake> = if k >= 60 && k < 66 {
+                .Some(.{ x: 0.0, y: scene.mesh.ground_at(0.0), z: 0.0, r: 1.5 * (k.to_f64() - 59.0), crest: 0.8 })
+            } else { .None }
+            r.begin(cam, grow, clock / 1000.0, glint, wake)
+            r.draw(pal, isle, scene.PLAIN)
+            let meshes: u64 = 1
+            tree.each { m, _ => { r.draw(pal, m, scene.PLAIN); meshes += 1 } }
+            for d in animals { r.draw(pal, zoo.all[d.creature].parts[d.part].mesh, d.how) }
+            for d in planted { r.draw(pal, bed.mesh(d.key), d.showing) }
+            for d in stood { r.draw(pal, decor.mesh(d.key), d.showing) }
+            for key in far { r.draw(pal, terrain.mesh(key), scene.PLAIN) }
+            meshes += animals.len() + planted.len() + stood.len() + far.len()
+            let ripple: Option<scene.Ripple> = if k >= 36 && k < 40 { .Some(.{ x: 1.0, y: 0.2, z: 2.0, age: (k.to_f64() - 36.0) / 4.0 }) } else { .None }
+            let veil: Option<scene.Veil> = if k >= 60 && k < 66 { .Some(.{ sky: (k.to_f64() - 60.0) / 6.0, marks: [] }) } else { .None }
+            compose(mut r, .Some(sky.clone()), ripple, [], [], veil)
+            let (places, headings) = (0.0f64, 0.0f64)
+            for q in herd.poses {
+                places += q.x * 3.0 + q.y * 5.0 + q.z * 7.0
+                headings += q.heading
+            }
+            let want = p.story[k]
+            // After the session's end an animal walks back the way it ran: a turn of exactly half a circle, where the last bit of a sine picks the side
+            // it turns by. In these frames one of them is part way round, so only where everything stands is held.
+            let turning = k == 29 || k == 30 || k == 32 || k == 33
+            let got = sum(r, p)
+            if (!turning && (got != want[0].to_u32() || (headings * 1e5 - want[5]).abs() > 2.0)) || meshes != want[1].to_u64() || r.tris.to_u64() != want[2].to_u64() || herd.count() != want[3].to_u64() || (places * 1e5 - want[4]).abs() > 2.0 {
+                if wrong.len() < 12 { wrong.push("frame ${k}: sum ${got}/${want[0]} meshes ${meshes}/${want[1]} tris ${r.tris}/${want[2]} animals ${herd.count()}/${want[3]} places ${places * 1e5}/${want[4]} headings ${headings * 1e5}/${want[5]}") }
+            }
+        }
+        if wrong.len() > 0 { let _ = dbg(wrong.clone()) }
+        assert wrong.len() == 0
+    }
+}
+
+test "picture: a window with no room for a cell, or all of it under the composer, draws without trapping" {
+    provide { std.sys.Host } {
+        let pal = scene.mesh.palette()
+        let shape = scene.tree.tree_shape(.{ seed: 1, subjects: [.{ key: "a", points: 600.0, leaf: 1.0 }] })
+        let tree = scene.skin.TreeMeshes.new()
+        tree.build(mut pal, shape, words(["#A63A2B"])[..], 1, Set.new())
+        let (isle, over) = scene.land.build_island(mut pal)
+        let zoo = scene.animals.Zoo.new(mut pal)
+        let herd = scene.herd.Herd.new(1)
+        herd.set_animals(words(["bird", "owl", "snail"])[..], 3)
+        herd.set_visitor(zoo, .Some("gold-hare".clone()), true)
+        herd.set_land(.{ trunk: 1.6 * shape.girth, trunk_top: shape.height, perches: scene.herd.perches_of(shape) })
+        let bed = scene.plants.PlantBed.new(1)
+        let _ = bed.set(scene.plants.demo_plants(scene.plants.catalog(), 60)[..])
+        let decor = scene.decor.DecorBed.new(1)
+        let _ = decor.set_land(600.0)
+        let _ = decor.set(words(["bench", "lantern"])[..])
+        let terrain = scene.terrain.Terrain.new(1, 600.0)
+        let sizes: Vec<(u32, u32)> = [(0, 0), (6, 9), (7, 10), (1200, 3), (3, 800), (140, 50)]
+        for (width, height) in sizes {
+            let r = Raster.new()
+            lay_out(mut r, width, height, 7, 10)
+            let rig = scene.camera.Rig.new(bounds_of(tree, isle.top, isle.floor))
+            let fitted = rig.fit(width.to_f64(), height.to_f64(), 78.0)
+            for k in 0u64..3 {
+                let clock = k.to_f64() * 500.0
+                let cam = rig.cam
+                let view_ = scene.camera.view_of(cam)
+                let sight = scene.herd.Sight { cam, view: view_, row_px: r.row_px().to_f64() }
+                herd.update(zoo, clock / 1000.0, .{ night: true, paused: false, sight: .Some(sight) }, r)
+                let animals = herd.drawn(zoo, cam, view_, sight.row_px)
+                let planted = bed.pick(mut pal, cam, view_, clock, 1e9)
+                let stood = decor.pick(mut pal, cam, view_, clock, true, 1e9)
+                let land = terrain.pick(mut pal, over, cam, view_, 1e9)
+                r.begin(cam, 1.0, clock / 1000.0, 0.0, .None)
+                r.draw(pal, isle, scene.PLAIN)
+                for d in animals { r.draw(pal, zoo.all[d.creature].parts[d.part].mesh, d.how) }
+                for d in planted { r.draw(pal, bed.mesh(d.key), d.showing) }
+                for d in stood { r.draw(pal, decor.mesh(d.key), d.showing) }
+                for key in land { r.draw(pal, terrain.mesh(key), scene.PLAIN) }
+                let sky = scene.sky.build_sky(23.0, r.cols.to_i32(), r.rows.to_i32(), 7.0, 10.0, fitted)
+                compose(mut r, .Some(sky), .None, [], [], .None)
+            }
+        }
+    }
+}
+
+test "picture: every decoration stands and is built as the original has it, in crowded gardens too" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Vec<Vec<f64>>>(std.sys.Fs.read_text("pkg/scene/vectors/picture-places.json")?)?
+        let wrong: Vec<str> = []
+        for w in want {
+            let l = scene.decor.Layout.of(w[0].to_u32())
+            let (at, turn, shape, flags) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+            for i in 0..l.places.len() {
+                let n = (i + 1).to_f64()
+                at += n * (l.places[i].x * 3.0 + l.places[i].z * 5.0)
+                turn += n * l.places[i].yaw
+                shape += l.places[i].feet.len().to_f64() + l.places[i].reach * 10.0 + (l.places[i].panels.len() * 100).to_f64()
+                flags += (if l.places[i].clear { 0.0 } else { 1000.0 }) + (if l.places[i].brushed { 1.0 } else { 0.0 })
+            }
+            let pal = scene.mesh.palette()
+            let sum: [f64; 5] = [0.0; 5]
+            for p in l.places {
+                for k in 0u32..4 {
+                    let detail: scene.decor.Detail = if k % 2 == 0 { .Whole } else { .Far }
+                    if scene.decor.build_decor(mut pal, l, p.id, detail, k >= 2) is .Some(m) {
+                        sum[0] += m.verts.to_f64()
+                        sum[1] += m.tris.to_f64()
+                        for i in 0..m.pos.len() { sum[2] += m.pos[i].to_f64() * (i % 3 + 1).to_f64() }
+                        for v in 0..m.kind.len() { sum[3] += m.tone[v].to_f64() + 3.0 * m.birth[v].to_f64() + 5.0 * m.span[v].to_f64() + 7.0 * m.ao[v].to_f64() + 11.0 * m.sway[v].to_f64() + 13.0 * m.kind[v].to_f64() }
+                        for i in 0..m.nrm.len() { sum[4] += m.nrm[i].to_f64() * (i % 3 + 1).to_f64() }
+                    }
+                }
+            }
+            for i in 0u64..5 { if (sum[i] - w[i + 5]).abs() > 0.05 + w[i + 5].abs() * 1e-9 && wrong.len() < 8 { wrong.push("seed ${w[0]} mesh sum ${i}: ${sum[i]} for ${w[i + 5]}") } }
+            if (at * 1e6 - w[1]).abs() > 2.0 || (turn * 1e6 - w[2]).abs() > 2.0 || (shape * 1e6 - w[3]).abs() > 2.0 || flags != w[4] {
+                if wrong.len() < 8 { wrong.push("seed ${w[0]}: ${at * 1e6}/${w[1]} ${turn * 1e6}/${w[2]} ${shape * 1e6}/${w[3]} ${flags}/${w[4]}") }
+            }
+        }
+        if wrong.len() > 0 { let _ = dbg(wrong.clone()) }
+        assert wrong.len() == 0
+    }
+}
+
+test "picture: thousands of plots are built as the original builds them, at all three details" {
+    provide { std.sys.Host } {
+        let rows = std.json.decode<Vec<Vec<f64>>>(std.sys.Fs.read_text("pkg/scene/vectors/picture-plots.json")?)?
+        let pal = scene.mesh.palette()
+        let (_, over) = scene.land.build_island(mut pal)
+        let wrong: Vec<str> = []
+        for w in rows {
+            let seed = w[0].to_u32()
+            let from = w[1].to_u32()
+            let detail: scene.scenery.Detail = if w[2] == 0.0 { .Full } else if w[2] == 1.0 { .Light } else { .Bare }
+            let land = scene.world.Land.of(seed)
+            let sum: [f64; 7] = [0.0; 7]
+            for i in from..from + 40 {
+                let m = scene.land.build_plot(mut pal, land, land.plot(i), detail, base.hash32(seed, i), over)
+                sum[0] += m.verts.to_f64()
+                sum[1] += m.tris.to_f64()
+                for k in 0..m.pos.len() { sum[2] += m.pos[k].to_f64() * (k % 3 + 1).to_f64() }
+                for k in 0..m.nrm.len() { sum[3] += m.nrm[k].to_f64() * (k % 3 + 1).to_f64() }
+                for v in 0..m.kind.len() {
+                    sum[4] += m.tone[v].to_f64() + 3.0 * m.birth[v].to_f64() + 5.0 * m.span[v].to_f64() + 7.0 * m.ao[v].to_f64() + 11.0 * m.sway[v].to_f64() + 13.0 * m.kind[v].to_f64() + m.gust[v].to_f64() / 64.0
+                }
+                for t in 0..m.ramp.len() {
+                    let at = m.ramp[t].to_u64() * 12 * 3
+                    sum[5] += pal.rgb[at] + 2.0 * pal.rgb[at + 1] + 3.0 * pal.rgb[at + 11 * 3 + 2]
+                }
+                for d in m.dots { sum[6] += (d % 97).to_f64() }
+            }
+            let off: Vec<str> = []
+            for k in 0u64..7 { if (sum[k] - w[k + 3]).abs() > 0.05 + w[k + 3].abs() * 1e-9 { off.push("sum ${k}: ${sum[k]} for ${w[k + 3]}") } }
+            if off.len() > 0 && wrong.len() < 8 { wrong.push("seed ${seed} plots from ${from} detail ${w[2]}: ${off}") }
+        }
+        if wrong.len() > 0 { let _ = dbg(wrong.clone()) }
+        assert wrong.len() == 0
+    }
+}
+
+@derive(std.Json)
+priv struct TreeOne { key: str, points: f64, leaf: f64, colour: str }
+@derive(std.Json)
+priv struct TreeStep { seed: f64, total: f64, subjects: Vec<TreeOne>, grown: u64, rebuilt: u64, parts: u64, sums: Vec<Vec<f64>> }
+
+priv fn part_sums(pal: scene.Palette, m: scene.Mesh) -> [f64; 6] {
+    let sum: [f64; 6] = [0.0; 6]
+    sum[0] = m.verts.to_f64()
+    sum[1] = m.tris.to_f64()
+    for k in 0..m.pos.len() { sum[2] += m.pos[k].to_f64() * (k % 3 + 1).to_f64() }
+    for v in 0..m.kind.len() {
+        sum[3] += m.tone[v].to_f64() + 3.0 * m.birth[v].to_f64() + 5.0 * m.span[v].to_f64() + 7.0 * m.ao[v].to_f64() + 11.0 * m.sway[v].to_f64() + 13.0 * m.kind[v].to_f64() + m.gust[v].to_f64() / 64.0
+    }
+    for k in 0..m.nrm.len() { sum[4] += m.nrm[k].to_f64() * (k % 3 + 1).to_f64() }
+    for t in 0..m.ramp.len() {
+        let at = m.ramp[t].to_u64() * 12 * 3
+        sum[5] += pal.rgb[at] + 2.0 * pal.rgb[at + 1] + 3.0 * pal.rgb[at + 11 * 3 + 2]
+    }
+    sum
+}
+
+test "picture: one tree through many changes is built, and rebuilt, as the original does it" {
+    provide { std.sys.Host } {
+        let steps = std.json.decode<Vec<TreeStep>>(std.sys.Fs.read_text("pkg/scene/vectors/picture-trees.json")?)?
+        let pal = scene.mesh.palette()
+        let tree = scene.skin.TreeMeshes.new()
+        let before: Option<scene.tree.TreeShape> = .None
+        let wrong: Vec<str> = []
+        for k in 0u64..steps.len() {
+            let s = steps[k]
+            let seed = s.seed.to_u32()
+            let list: Vec<scene.tree.SubjectIn> = []
+            let colours: Vec<str> = []
+            for one in s.subjects {
+                list.push(.{ key: one.key.clone(), points: one.points, leaf: one.leaf })
+                colours.push(one.colour.clone())
+            }
+            let shape = scene.tree.tree_shape(.{ seed, subjects: list, total: s.total })
+            let grown = scene.tree.newest_growth(before, shape)
+            before = .Some(shape.clone())
+            let count = grown.len()
+            tree.build(mut pal, shape, colours[..], seed, grown)
+            let parts: u64 = 0
+            let first: [f64; 6] = [0.0; 6]
+            let last: [f64; 6] = [0.0; 6]
+            let all: [f64; 6] = [0.0; 6]
+            tree.each { m, _ =>
+                let sum = part_sums(pal, m)
+                if parts == 0 { first = sum }
+                last = sum
+                for i in 0u64..6 { all[i] += sum[i] }
+                parts += 1
+            }
+            let off: Vec<str> = []
+            if count != s.grown { off.push("grown ${count} for ${s.grown}") }
+            if tree.rebuilt.to_u64() != s.rebuilt { off.push("rebuilt ${tree.rebuilt} for ${s.rebuilt}") }
+            if parts != s.parts { off.push("parts ${parts} for ${s.parts}") }
+            let got: Vec<[f64; 6]> = [first, last, all]
+            for j in 0u64..3 {
+                for i in 0u64..6 {
+                    let w = s.sums[j][i]
+                    if (got[j][i] - w).abs() > 0.05 + w.abs() * 1e-9 && off.len() < 4 { off.push("sum ${j}.${i}: ${got[j][i]} for ${w}") }
+                }
+            }
+            if off.len() > 0 && wrong.len() < 8 { wrong.push("step ${k} (seed ${seed}, ${s.subjects.len()} subjects): ${off}") }
+        }
+        if wrong.len() > 0 { let _ = dbg(wrong.clone()) }
+        assert wrong.len() == 0
+    }
+}
+
+priv fn le(mut out: Vec<u8>, bits: u32) {
+    for k in 0u32..4 { out.push(((bits >> (k * 8)) & 0xffu32).to_u8()) }
+}
+
+priv fn floats(mut out: Vec<u8>, list: [f32]) {
+    for v in list { le(mut out, v.to_bits()) }
+}
+
+// check-tree.ts section 11. The island under the tree is the same in every garden, and it is pinned: a change to this hash reshapes it, so it has to be meant.
+test "picture: the island and its specks are as the original pins them, byte for byte" {
+    let pal = scene.mesh.palette()
+    let (m, _) = scene.land.build_island(mut pal)
+    let out: Vec<u8> = []
+    floats(mut out, m.pos[..])
+    floats(mut out, m.from[..])
+    floats(mut out, m.via[..])
+    floats(mut out, m.nrm[..])
+    floats(mut out, m.birth[..])
+    floats(mut out, m.span[..])
+    floats(mut out, m.ao[..])
+    floats(mut out, m.sway[..])
+    for v in m.gust { out.push(v) }
+    floats(mut out, m.tone[..])
+    for v in m.kind { out.push(v) }
+    for v in m.index { le(mut out, v) }
+    for v in m.dots { le(mut out, v) }
+    let got = std.enc.hex_str(std.crypto.sha256(out[..]))
+    assert got == "4ed420390b5746f2b63b62544f6f8b8f5f0f886b0068421fa9c4b54302a06f46"
+}

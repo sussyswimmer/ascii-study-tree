@@ -1,0 +1,106 @@
+/// What a Mac's answers mean, and starting Tilth again there. The system half is in c/desk_mac.m.
+namespace desk.mac
+
+/// The permission's list in System Settings, by the macOS's version: it was renamed twice.
+pub fn list_of(major: i32, minor: i32) -> rules.TitlesList {
+    if major < 27 { .Accessibility } else if major == 27 && minor < 3 { .Control } else { .Override }
+}
+
+/// The name that the list has on this macOS.
+pub fn list_name(list: rules.TitlesList) -> str {
+    match list {
+        .Accessibility => "Accessibility"
+        .Control => "Device Control and Data Access"
+        .Override => "System & App Protection Override"
+    }
+}
+
+/// What the user is told when System Settings would not open (`desk.ask_titles` gave false).
+pub fn no_pane(list: rules.TitlesList) -> str {
+    "System Settings did not open. Open it yourself: Privacy & Security, ${list_name(list)}."
+}
+
+/// The browsers on Chromium whose window title, read through Accessibility, has more in it than the title in the tab, by how their key starts, and the name
+/// they put behind the page's. Chrome for Testing and the beta browsers start the same way. The name is empty where more stands between the page and it.
+priv fn chromiums() -> Vec<(str, str)> {
+    [
+        ("google chrome", " - Google Chrome"),
+        ("chromium", " - Chromium"),
+        ("brave browser", " - Brave"),
+        ("microsoft edge", ""),
+        ("comet", ""),
+    ]
+}
+
+/// The title as the window shows it. Chromium gives a screen reader more: after the browser's name the user's profile, and before it the tab's group. Both are
+/// the user's own words, so a group called Economics would sort every tab in it to that subject.
+pub fn shown_title(key: str, title: str) -> str {
+    for (app, tail) in chromiums() {
+        if !key.starts_with(app) { continue }
+        let end = title.len()
+        if tail.len() > 0 { end = (try title.rfind(tail)).ok() ?? title.len() }
+        let page: view str = title[..end]
+        let rest: view str = title[end..std.num.min(end + tail.len(), title.len())]
+        let cut = (try page.rfind(" - Part of group ")).ok() ?? end
+        return "${page[..cut]}$rest"
+    }
+    title.clone()
+}
+
+/// Whether an app at `path` is in a folder that stays: not on a mounted disk image, nor where macOS runs a fresh download from (App Translocation). Launch at
+/// login needs one that does.
+pub fn stays_put(path: str) -> bool {
+    let parts = path.split("/")
+    if parts.len() > 1 && parts[0] == "" && parts[1] == "Volumes" { return false }
+    for p in parts { if p == "AppTranslocation" { return false } }
+    true
+}
+
+/// The `.app` that holds the program at `exe` (`Tilth.app/Contents/MacOS/tilth`), if one does.
+pub fn bundle_of(exe: str) -> Option<str> {
+    let parts = exe.split("/")
+    let n = parts.len()
+    if n < 4 || parts[n - 2] != "MacOS" || parts[n - 3] != "Contents" { return .None }
+    let name = parts[n - 4]
+    if !name.ends_with(".app") || name.len() == 4 { return .None }
+    .Some(exe[..exe.len() - parts[n - 1].len() - "/Contents/MacOS/".len()].clone())
+}
+
+pub const NO_RESTART: str = "Tilth could not start itself again. Quit it and open it."
+
+/// Waits for the program `$1` to end, 30 s at most, so that the new copy finds the garden's lock free. If the old one is still there after that, the new one
+/// brings it to the front and ends.
+priv const WAIT: str = r#"n=0; while kill -0 "$1" 2>/dev/null && [ $n -lt 150 ]; do sleep 0.2; n=$((n+1)); done; "#
+/// `-n` for a new copy, whatever macOS still thinks is running. The address macOS ran a fresh download from can be gone with it, and then the app is found by
+/// its identifier.
+priv const OPEN_BUNDLE: str = r#"/usr/bin/open -n "$2" || /usr/bin/open -n -b "$3""#
+priv const RUN_PROGRAM: str = r#"exec "$2""#
+
+/// The arguments for `/bin/sh` that start `exe` (its bundle, on a Mac) once the program `pid` has ended. No argument is passed on, so a run that began with
+/// `--hidden` comes back with its window shown.
+priv fn restart_args(pid: i64, exe: str, identifier: str) -> Vec<str> {
+    let bundle = bundle_of(exe)
+    let then = if bundle is .Some { OPEN_BUNDLE } else { RUN_PROGRAM }
+    ["-c", "$WAIT$then", "tilth-restart", "$pid", bundle ?? exe.clone(), identifier.clone()]
+}
+
+/// Arranges for Tilth to start again once the copy `pid` has quit. The caller then quits. False when that could not be arranged: say NO_RESTART.
+pub fn start_after(pid: i64, exe: str, identifier: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = restart_args(pid, exe, identifier)
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    // A session of its own, so that what ends with this program does not take it along.
+    let child = (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })).ok()
+    match move child {
+        .Some(c) => match move c.detach() {
+            .Ok(_) => true
+            .Err(e) => {
+                let std.sys.IoDetachError { child: left, error: _ } = move e
+                move left.abort()
+                false
+            }
+        }
+        .None => false
+    }
+}

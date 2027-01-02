@@ -1,0 +1,179 @@
+/// The what's-new card (spec 2.11): a small card in a corner the tree does not reach, with what changed while the garden was out of
+/// sight. It lies under the notes, the rail and the cards. Its size is worked out here before it is drawn, so its place can be found,
+/// and it is drawn line for line as it was measured.
+namespace app.visits_news
+
+/// The card's widths, widest first: a narrow window leaves only a strip beside the tree.
+pub const WIDTHS: [f64; 4] = [276.0, 236.0, 200.0, 176.0]
+/// Its head (the name and Close) with the line under it that says since when.
+pub const HEAD_H: f64 = 30.0
+pub const SINCE_AT: f64 = 28.0
+pub const SINCE_H: f64 = 17.4
+pub const GAP: f64 = 10.0
+pub const LINE_GAP: f64 = 5.0
+pub const MARK_W: f64 = 16.0
+pub const MORE_H: f64 = 18.125
+pub const INBOX_H: f64 = 36.0
+
+/// How a card of a size is set: its pads, and its lines' type.
+@derive(Copy, Eq, Show)
+pub struct Look { w: f64, pad_x: f64, pad_top: f64, pad_bottom: f64, pt: f64, line: f64, narrow: bool }
+
+pub fn look(size: u8) -> Look {
+    let w = WIDTHS[std.num.min(size.to_u64(), 3)]
+    if size >= 2u8 { return Look { w, pad_x: 10.0, pad_top: 10.0, pad_bottom: 10.0, pt: app.theme.T_SMALL.to_f64(), line: 17.5, narrow: true } }
+    Look { w, pad_x: 16.0, pad_top: 14.0, pad_bottom: 12.0, pt: app.theme.T_BODY.to_f64(), line: 19.6, narrow: false }
+}
+
+/// How much wider than Tilth's own a script's typeface may set the Latin letters of a line, so that a line broken by Tilth's stays in the card.
+const ROOMIER: f32 = 1.15
+
+/// A line of the card broken to the card's width. A plant of a new species is in heavier type.
+pub fn broken(line: rules.visits.NewsLine, k: Look) -> Vec<str> {
+    let face: app.visits_words.Face = if line.kind is .Plant && line.fresh { .Semi } else { .Sans }
+    let plain = app.theme.sans(k.pt.to_f32())
+    let pt = if app.faces.of(plain, line.text).face == plain.face { plain.size_pt } else { plain.size_pt * ROOMIER }
+    app.visits_words.wrap(line.text, (k.w - 2.0 * k.pad_x - MARK_W).to_f32(), pt, face)
+}
+
+/// How tall the card's list is.
+priv fn lines_h(view: rules.visits.News, k: Look) -> f64 {
+    let h: f64 = 0.0
+    let rows: u64 = 0
+    for line in view.lines {
+        h += broken(line, k).len().to_f64() * k.line
+        rows += 1
+    }
+    if view.more > 0 {
+        h += MORE_H
+        rows += 1
+    }
+    if rows > 1 { h += (rows - 1).to_f64() * LINE_GAP }
+    h
+}
+
+/// The card's size with these lines, in one of its four widths.
+pub fn size(view: rules.visits.News, size: u8) -> rules.visits.Size {
+    let k = look(size)
+    let h = k.pad_top + SINCE_AT + SINCE_H + GAP + lines_h(view, k) + (if view.inbox != "" { GAP + INBOX_H - 4.0 } else { 0.0 }) + k.pad_bottom
+    rules.visits.Size { w: k.w, h: base.round_up(h) }
+}
+
+pub fn card_id() -> ui.Id { ui.key("root").child("news").child("place").child("card") }
+pub fn close_id() -> ui.Id { card_id().child("top").child("head").child("close").child("action") }
+pub fn inbox_id() -> ui.Id { card_id().child("inbox").child("action") }
+
+/// The mark before a line: a plant's, a new species' star, and a quiet one for the rest. A branch has its subject's dot instead.
+pub fn glyph(line: rules.visits.NewsLine) -> str {
+    match line.kind {
+        .Plant => if line.fresh { "\u{2605}" } else { "\u{25c6}" }
+        .Branch => "\u{25cf}"
+        .Streak => "\u{2573}"
+        _ => "\u{25c7}"
+    }
+}
+
+priv fn mark(mut v: ui.View<app.visits.Msg>, line: rules.visits.NewsLine, k: Look) {
+    v.row("mark", ui.Box { w: .Fixed(MARK_W.to_f32()), h: .Fixed(k.line.to_f32()), align: .Center }) { mut v =>
+        v.decorative()
+        if line.kind is .Branch {
+            app.kit.dot(mut v, "dot", line.color)
+            return
+        }
+        let ink = match line.kind {
+            .Plant => app.theme.ink()
+            .Streak => app.theme.warn()
+            _ => app.theme.ink3()
+        }
+        let pt: f32 = if line.kind is .Plant && line.fresh { 12.0 } else { 10.0 }
+        app.kit.text(mut v, "glyph", glyph(line), app.theme.text(app.theme.mono(pt), ink))
+    }
+}
+
+/// One thing that changed: its mark, then its words, each line of them as it was measured. A screen reader hears the sentence whole.
+priv fn entry(mut v: ui.View<app.visits.Msg>, i: u64, line: rules.visits.NewsLine, k: Look) {
+    v.row_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.describe_label(line.text)
+        mark(mut v, line, k)
+        let heavy = line.kind is .Plant && line.fresh
+        let face = if heavy { app.theme.semi(k.pt.to_f32()) } else { app.theme.sans(k.pt.to_f32()) }
+        let st = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: k.line.to_f32(), trim_line_height: false, ..face }, app.theme.ink()), line.text))
+        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.decorative()
+            let parts = broken(line, k)
+            for j in 0..parts.len() { v.row_ix(j, ui.Box { w: .Fill, h: .Fixed(k.line.to_f32()) }) { mut v => app.faces.write(mut v, "t", parts[j], st) } }
+        }
+    }
+}
+
+/// The line about sessions to review, which opens the inbox.
+priv fn inbox(mut v: ui.View<app.visits.Msg>, words: str, k: Look) {
+    v.stack("inbox", ui.Box { w: .Fill, h: .Fixed(INBOX_H.to_f32()) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), radius: app.theme.R_CTL, bg: .Some(app.theme.hover()), hover_bg: .Some(app.theme.press()), pressed_bg: .Some(app.theme.press()) })
+        v.button_box("action", "", .Fill, .Fill, st, app.visits.Msg.Inbox)
+        v.cursor(.Pointer)
+        v.describe_label(words)
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) })
+        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.decorative()
+            v.canvas_static("icon", ui.Size { w: 15.0, h: 15.0 }) { mut c => app.kit.paint_path(mut c, app.kit.Icon.Inbox.path(), 15.0 / 24.0, app.kit.Icon.Inbox.stroke() * 15.0 / 24.0, app.theme.ink()) }
+            app.kit.text(mut v, "words", words, app.theme.text(app.theme.medium(k.pt.to_f32()), app.theme.ink()))
+            v.spacer("room", .Fill, .Fixed(0.0))
+            if !k.narrow {
+                v.canvas_static("chev", ui.Size { w: 13.0, h: 13.0 }) { mut c => app.kit.paint_path(mut c, app.kit.Icon.Chev.path(), 13.0 / 24.0, app.kit.Icon.Chev.stroke() * 13.0 / 24.0, app.theme.ink3()) }
+            }
+        }
+    }
+}
+
+priv fn card(mut v: ui.View<app.visits.Msg>, view: rules.visits.News, shape: rules.visits.NewsShape) {
+    let k = look(shape.size)
+    let size = size(view, shape.size)
+    let pad = ui.Insets { left: k.pad_x.to_f32(), top: k.pad_top.to_f32(), right: k.pad_x.to_f32(), bottom: 0.0 }
+    // Its hairline lies outside its own size.
+    app.kit.card(mut v, "card", ui.Box { w: .Fixed(size.w.to_f32() + 2.0), h: .Fixed(size.h.to_f32() + 2.0) }, pad) { mut v =>
+        v.describe_dialog()
+        v.describe_label("What's new")
+        v.stack("top", ui.Box { w: .Fill, h: .Fixed((SINCE_AT + SINCE_H).to_f32()) }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD_H.to_f32()), align: .Center }) { mut v =>
+                app.kit.text(mut v, "title", "What's new", app.theme.text(ui.Font { line_height: 19.5, ..app.theme.mono(15.0) }, app.theme.ink()))
+                v.describe_heading()
+                v.spacer("room", .Fill, .Fixed(0.0))
+                app.kit.button(mut v, "close", "Close", app.kit.Btn { small: true }, app.visits.Msg.CloseNews)
+            }
+            let under = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: SINCE_AT.to_f32(), right: 0.0, bottom: 0.0 } })
+            v.col("since", ui.Box { style: under, w: .Fill, h: .Fill }) { mut v =>
+                app.kit.text(mut v, "words", view.since, app.theme.text(ui.Font { line_height: SINCE_H.to_f32(), trim_line_height: false, ..app.theme.mono(12.0) }, app.theme.ink3()))
+            }
+        }
+        v.spacer("g-lines", .Fill, .Fixed(GAP.to_f32()))
+        v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: LINE_GAP.to_f32() }) { mut v =>
+            for i in 0..view.lines.len() { entry(mut v, i, view.lines[i], k) }
+            if view.more > 0 {
+                let lead = v.style(ui.Style { pad: ui.Insets { left: MARK_W.to_f32(), top: 0.0, right: 0.0, bottom: 0.0 } })
+                v.row("more", ui.Box { style: lead, w: .Fill, h: .Fixed(MORE_H.to_f32()), align: .Center }) { mut v =>
+                    app.kit.text(mut v, "words", rules.visits.more_text(view.more), app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink3()))
+                }
+            }
+        }
+        if view.inbox != "" {
+            v.spacer("g-inbox", .Fill, .Fixed(GAP.to_f32()))
+            // It reaches a little past the card's own margins.
+            inbox(mut v, view.inbox, k)
+            v.margin_x(-6.0, -6.0)
+        }
+    }
+}
+
+/// The card in its corner; while it has none, a note says it waits. Escape closes the card while no other card is open over
+/// the garden, whose own Escape comes first.
+pub fn draw(s: app.State, mut v: ui.View<app.visits.Msg>) {
+    let vp = v.vp()
+    let .Some(n) = s.visits.news else { return }
+    let .Some(found) = app.visits.find(s, vp.w.to_f64(), vp.h.to_f64()) else { return }
+    if !s.card_open() { v.key(.Escape, ui.Mods {}, app.visits.Msg.CloseNews) }
+    let shape = rules.visits.news_shapes()[found.shape]
+    let place = v.style(ui.Style { pad: ui.Insets { left: found.x.to_f32() - 1.0, top: found.y.to_f32() - 1.0, right: 0.0, bottom: 0.0 } })
+    v.col("place", ui.Box { style: place, w: .Fill, h: .Fill }) { mut v => card(mut v, n.views[app.visits.view_at(n, found.shape)], shape) }
+}

@@ -1,0 +1,668 @@
+/// The Stats card's frame: where its parts stand in a window of any size, and how they are drawn. Its name with the range and the export, the
+/// filters and the tabs stay put; only the view under them scrolls. Where a row is too narrow for what it holds, the rest goes to a line under it.
+namespace app.stats_frame
+
+pub const ALL_SECTIONS: str = "All sections"
+pub const ALL_SUBJECTS: str = "All subjects"
+pub const ALL_SOURCES: str = "All sources"
+pub const BY_YOU: str = "Started by you"
+pub const DETECTED: str = "Detected"
+const EXPORT: str = "Export everything (JSON)"
+const TITLE: str = "Stats"
+
+/// A row of filters, and the space between two.
+pub const ROW_H: f32 = 30.0
+const ROW_GAP: f32 = 8.0
+const GAP: f32 = 10.0
+/// The card's name with the range and the export: one line, its edges, and the space between its parts.
+const HEAD_LINE: f32 = 34.0
+const HEAD_TOP: f32 = 10.0
+const HEAD_FOOT: f32 = 6.0
+const HEAD_GAP: f32 = 14.0
+const HEAD_ROW_GAP: f32 = 6.0
+/// The same once the export has gone to a line under the name: both lines stand closer.
+const HEAD_LINE_TWO: f32 = 28.0
+const HEAD_TOP_TWO: f32 = 9.0
+const HEAD_FOOT_TWO: f32 = 5.0
+/// The days the range comes to, on a line of their own.
+const DAYS_H: f32 = 12.0
+/// How far the box of the days reaches over their line and under it.
+const DAYS_SPARE: f32 = 6.0
+/// A tab, the room beside its word and between two.
+const TAB_H: f32 = 32.0
+const TAB_PAD: f32 = 9.0
+/// Beside the word of a range. Both it and a tab close up in a window this narrow.
+const RANGE_PAD: f32 = 10.0
+const NARROW_PAD: f32 = 7.0
+const NARROW_W: f32 = 800.0
+const TAB_GAP: f32 = 2.0
+/// A filter's list gives way down to the first before the days at the row's end go to a line of their own, and is never wider than the second.
+const SELECT_MIN: f32 = 132.0
+const SELECT_MAX: f32 = 180.0
+/// The card's own edges.
+const PAD: f32 = 16.0
+const BOTTOM: f32 = 12.0
+/// The line that says where a file went: the space over it and its line.
+const FOOT_TOP: f32 = 10.0
+const FOOT_LINE: f32 = 18.0
+/// What is kept clear round a mark the keyboard picked: above it, and below it for the line that reads it out.
+const CLEAR_ABOVE: f32 = 8.0
+const CLEAR_BELOW: f32 = 48.0
+/// The most rows of a tall mark that are brought into sight.
+const MARK_ROWS: i64 = 12
+
+/// One thing in the row of filters.
+@derive(Copy, Eq, Show)
+pub enum Cell { Select(app.stats.Pick), Clear, Days }
+
+/// Where a filter's list stands in the card: its line, its left and top from the card's corner, and its width.
+@derive(Copy, Eq, Show)
+pub struct Spot { of: app.stats.Pick, line: u64, x: f32, y: f32, w: f32 }
+
+/// Where the card's parts stand.
+pub struct Frame {
+    /// The card's corner in the window and its width, inside its hairline.
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    /// The tallest the card may be.
+    pub max_h: f32
+    pub head_h: f32
+    /// The export stands on a line of its own under the name and the range.
+    pub export_under: bool
+    /// A row of dates stands over the filters' lists.
+    pub dates: bool
+    /// The row of filters, line by line, and how wide a list is in each line.
+    pub lines: Vec<Vec<Cell>>
+    pub select_w: Vec<f32>
+    pub spots: Vec<Spot>
+    pub filters_h: f32
+    /// How many tabs stand in each line.
+    pub tab_rows: Vec<u64>
+    pub tabs_h: f32
+    /// From the card's top to the view.
+    pub above: f32
+    /// The tallest the view could be, as a chart with a height counts it.
+    pub room: f32
+    /// The tallest the view is before it scrolls.
+    pub body_max: f32
+    pub foot_h: f32
+    /// How wide a chart may be.
+    pub chart_w: f32
+}
+
+pub fn Frame.spot(f: Frame, of: app.stats.Pick) -> Option<Spot> {
+    for sp in f.spots {
+        if sp.of == of { return .Some(sp) }
+    }
+    .None
+}
+
+priv fn width(font: Option<scene.font.Font>, text: str, px: f32) -> f32 { app.stats_page.text_w(font, text, px.to_f64()).ceil().to_f32() }
+
+priv fn range_pad(s: app.State) -> f32 { if s.room.w <= NARROW_W { NARROW_PAD } else { RANGE_PAD } }
+priv fn tab_pad(s: app.State) -> f32 { if s.room.w <= NARROW_W { NARROW_PAD } else { TAB_PAD } }
+
+/// How tall a line of the filters is.
+priv fn line_h(line: [Cell]) -> f32 { if line.len() == 1 && line[0] == .Days { DAYS_H } else { ROW_H } }
+
+priv fn ranges_w(s: app.State) -> f32 {
+    let w: f32 = 4.0
+    let labels = rules.shell_stats.STATS_RANGE_LABELS
+    for i in 0..labels.len() {
+        let on = rules.shell_stats.STATS_RANGE_IDS[i] == s.stats.shown.range.word()
+        w += width(if on { s.stats.fonts.semi } else { s.stats.fonts.sans }, labels[i], app.theme.T_SMALL) + range_pad(s) * 2.0 + (if i > 0 { 1.0 } else { 0.0 })
+    }
+    w
+}
+
+priv fn small_button_w(s: app.State, word: str) -> f32 { width(s.stats.fonts.medium, word, app.theme.T_SMALL) + 22.0 }
+
+priv fn tab_w(s: app.State, i: u64) -> f32 {
+    let font = if i == s.stats.tab { s.stats.fonts.semi } else { s.stats.fonts.sans }
+    app.stats_page.text_w(font, rules.shell_stats.STATS_TAB_LABELS[i], app.theme.T_BODY.to_f64()).to_f32() + tab_pad(s) * 2.0
+}
+
+/// How many lines a text takes in a width.
+priv fn lines_of(font: Option<scene.font.Font>, text: str, px: f32, room: f32) -> f32 {
+    if room <= 0.0 { return 1.0 }
+    (width(font, text, px) / room).ceil().max(1.0)
+}
+
+/// How far under a whole pixel the view starts. The line of the export is 30.125 tall, which shows only where it stands under the name: a chart's place
+/// there can round to the next row, and so it does in the original.
+pub fn late(f: Frame) -> f32 { if f.export_under { 0.125 } else { 0.0 } }
+
+/// How tall a problem is in a room: its lines, which are not whole, with 6 over and under them.
+priv fn problem_h(s: app.State, words: str, room: f32) -> f32 {
+    12.0 + app.stats_type.prose(app.theme.T_SMALL) * lines_of(s.stats.fonts.sans, words, app.theme.T_SMALL, room - 22.0)
+}
+
+/// Where everything stands, from the window's size and what the card shows.
+pub fn frame(s: app.State) -> Frame {
+    let st = s.stats
+    let left = if s.sidebar.pinned { app.theme.SIDE } else { app.theme.RAIL }
+    let w = (s.room.w - left - 32.0).min(app.STATS_W).max(240.0)
+    let strip = app.strip(.Stats(s.sidebar.pinned), s.room.w)
+    // Under the top line's strip this card ends four lower than the others, as the original's does.
+    let max_h = s.room.h - s.card_top() - s.card_foot() + (if strip { 4.0 } else { 0.0 })
+    let known = !(st.data is .None)
+    let inner = w - PAD * 2.0
+
+    // The name, the range and the export share a line while they fit beside the close button.
+    let title_room = w - PAD - 8.0 - app.theme.ICON_BTN - 8.0
+    let title_w = width(st.fonts.mono, TITLE, app.theme.T_TITLE) + (if known { HEAD_GAP + ranges_w(s) } else { 0.0 })
+    let export_under = title_w + HEAD_GAP + small_button_w(s, EXPORT) > title_room
+    let head_h = if export_under { HEAD_TOP_TWO + HEAD_LINE_TWO + HEAD_ROW_GAP + ROW_H + HEAD_FOOT_TWO } else { HEAD_TOP + HEAD_LINE + HEAD_FOOT }
+
+    let dates = known && (st.shown.range == .Term || st.shown.range == .Custom)
+    let cells: Vec<Cell> = []
+    let widths: Vec<f64> = []
+    if known {
+        if st.choices.sections.len() > 0 {
+            cells.push(.Select(.Section))
+            widths.push(SELECT_MIN.to_f64())
+        }
+        cells.push(.Select(.Subject))
+        widths.push(SELECT_MIN.to_f64())
+        cells.push(.Select(.Source))
+        widths.push(SELECT_MIN.to_f64())
+        if rules.stats.is_filtered(st.shown) {
+            cells.push(.Clear)
+            // To the fraction of a pixel, because the lists share what it leaves.
+            widths.push(app.stats_page.text_w(st.fonts.medium, "Clear", app.theme.T_SMALL.to_f64()) + 22.0)
+        }
+        if st.days != "" {
+            cells.push(.Days)
+            widths.push(width(st.fonts.mono, st.days, 12.0).to_f64())
+        }
+    }
+    let counts = app.stats_page.flow(widths, GAP.to_f64(), inner.to_f64())
+    let lines: Vec<Vec<Cell>> = []
+    let select_w: Vec<f32> = []
+    let spots: Vec<Spot> = []
+    let at: u64 = 0
+    let top = head_h + (if dates { ROW_H + ROW_GAP } else { 0.0 })
+    for li in 0..counts.len() {
+        let line: Vec<Cell> = []
+        let fixed: f32 = 0.0
+        let lists: f32 = 0.0
+        for i in at..at + counts[li] {
+            line.push(cells[i])
+            if cells[i] is .Select(_) { lists += 1.0 } else { fixed += widths[i].to_f32() }
+        }
+        at += counts[li]
+        let gaps = (line.len().to_f32() - 1.0) * GAP
+        // The lists share the room evenly, which need not come to whole pixels: each is drawn from the pixel nearest its left edge to the one
+        // nearest its right, as the original's are, so one may be a pixel wider than the next and the gaps stay 10.
+        let each = if lists > 0.0 { ((inner - fixed - gaps) / lists).min(SELECT_MAX).max(40.0) } else { 0.0 }
+        let x = PAD
+        for c in line {
+            if c is .Select(of) {
+                let from = x.round()
+                spots.push(Spot { of, line: li, x: from, y: top + li.to_f32() * (ROW_H + ROW_GAP), w: (x + each).round() - from })
+                x += each + GAP
+            }
+        }
+        select_w.push(each)
+        lines.push(move line)
+    }
+    let filters_h: f32 = if dates { ROW_H + ROW_GAP } else { 0.0 }
+    for line in lines { filters_h += line_h(line) + ROW_GAP }
+
+    let tab_widths: Vec<f64> = []
+    for i in 0..rules.shell_stats.STATS_TAB_LABELS.len() { tab_widths.push(tab_w(s, i).to_f64()) }
+    let tab_rows = app.stats_page.flow(tab_widths, TAB_GAP.to_f64(), (w - PAD - 8.0).to_f64())
+    let tabs_h = tab_rows.len().to_f32() * TAB_H
+
+    let foot_h = if st.saved == "" {
+        0.0
+    } else if st.save_failed {
+        // Whole, though its lines are not: what is over it then ends on a pixel, and so does the card.
+        problem_h(s, st.saved, inner).round() + FOOT_TOP
+    } else {
+        FOOT_TOP + FOOT_LINE * lines_of(st.fonts.sans, st.saved, app.theme.T_SMALL, inner - 4.0)
+    }
+    let above = head_h + filters_h + tabs_h + 1.0
+    Frame {
+        x: s.room.w - 16.0 - w
+        y: s.card_top()
+        w
+        max_h
+        head_h
+        export_under
+        dates
+        lines
+        select_w
+        spots
+        filters_h
+        tab_rows
+        tabs_h
+        above
+        room: (max_h - above).max(0.0).floor()
+        body_max: (max_h - above - BOTTOM - foot_h).max(60.0)
+        foot_h
+        chart_w: w - (app.stats_page.PAD_LEFT + app.stats_page.PAD_RIGHT).to_f32()
+    }
+}
+
+// ---- where things are, for the keyboard ----
+
+priv fn card() -> ui.Id { app.card_at("stats").child("card") }
+
+/// The tab `i`: the one that takes the keyboard after an arrow key.
+pub fn tab_id(s: app.State, i: u64) -> ui.Id {
+    let rows = frame(s).tab_rows
+    let row: u64 = 0
+    let first: u64 = 0
+    for r in 0..rows.len() {
+        if i >= first && i < first + rows[r] { row = r }
+        first += rows[r]
+    }
+    card().child("tabs").child("row").index(row).child("tab").index(i).child("action")
+}
+
+priv fn pick_key(of: app.stats.Pick) -> str {
+    match of { .Section => "section", .Subject => "subject", .Source => "source" }
+}
+
+/// The box of a filter's list, and its button.
+pub fn select_box(s: app.State, of: app.stats.Pick) -> ui.Id {
+    let line = if frame(s).spot(of) is .Some(sp) { sp.line } else { 0 }
+    card().child("filters").child("line").index(line).child(pick_key(of))
+}
+pub fn select_id(s: app.State, of: app.stats.Pick) -> ui.Id { select_box(s, of).child("action") }
+
+priv fn date_key(of: app.stats.DateOf) -> str {
+    match of { .Term => "term", .From => "from", .To => "to" }
+}
+
+/// The field of a date, and the button that opens its calendar.
+pub fn date_id(of: app.stats.DateOf) -> ui.Id { card().child("filters").child("dates").child(date_key(of)).child("box").child("in") }
+pub fn calendar_id(of: app.stats.DateOf) -> ui.Id {
+    card().child("filters").child("dates").child(date_key(of)).child("box").child("cal").child("open").child("action")
+}
+
+/// The picture of the chart that is part `part` of the view.
+pub fn box_id(part: u64) -> ui.Id { card().child("body").child("in").child("part").index(part).child("box") }
+
+/// Where a lit mark is in its chart, from the chart's top left corner: its top and how much of it is to be in sight.
+pub fn mark_rect(s: app.State, m: app.stats.Mark) -> Option<ui.Rect> {
+    if m.part >= s.stats.page.parts.len() { return .None }
+    if s.stats.page.parts[m.part] is .Figure(f) && f.chart is .Some(chart) {
+        let c = app.stats_chart.cell(s.room.scale.to_f64())
+        for h in chart.hits {
+            if h.index == m.mark {
+                return .Some(ui.Rect { x: h.col.to_f32() * c.w, y: h.row.to_f32() * c.h, w: h.w.to_f32() * c.w, h: std.num.min(h.h, MARK_ROWS).to_f32() * c.h })
+            }
+        }
+    }
+    .None
+}
+
+/// How far the view is to be scrolled so that a mark at `y`, `h` tall, is in sight with room over it and for its readout under it.
+pub fn reveal_mark(y: f32, h: f32, body: ui.Rect, scroll: f32) -> f32 {
+    let above = body.y + CLEAR_ABOVE - y
+    if above > 0.0 { return (scroll - above).max(0.0) }
+    let below = y + h - (body.y + body.h - CLEAR_BELOW)
+    if below > 0.0 { return scroll + below }
+    scroll
+}
+
+// ---- drawing ----
+
+priv fn in_range(i: u64) -> app.stats.Msg { app.stats.Msg.Range(i) }
+priv fn in_range_key(i: u64) -> app.stats.Msg { app.stats.Msg.RangeKey(i) }
+
+/// The button of range `i`.
+pub fn range_id(i: u64) -> ui.Id { app.card_at("stats").child("card").child("head").child("title").child("line").child("ranges").index(i).child("cell").child("b") }
+
+/// Whether Tab passes `id` by. The ranges are one stop and the tabs are one, each at the one that is on, as a group of radio buttons and
+/// a row of tabs are in the original: the arrow keys go between them.
+pub fn passed(s: app.State, id: ui.Id) -> bool {
+    if !(s.panel is .Stats) || s.stats.data is .None { return false }
+    let on = range_at(s)
+    for i in 0..rules.shell_stats.STATS_RANGE_IDS.len() { if i != on && id == range_id(i) { return true } }
+    for i in 0..rules.shell_stats.STATS_TAB_IDS.len() { if i != s.stats.tab && id == tab_id(s, i) { return true } }
+    false
+}
+priv fn in_menu(m: app.kit.MenuMsg) -> app.stats.Msg { app.stats.Msg.Menu(m) }
+
+priv fn range_at(s: app.State) -> u64 {
+    for i in 0..rules.shell_stats.STATS_RANGE_IDS.len() {
+        if rules.shell_stats.STATS_RANGE_IDS[i] == s.stats.shown.range.word() { return i }
+    }
+    0
+}
+
+priv fn export_button(s: app.State, mut v: ui.View<app.stats.Msg>) {
+    app.kit.button(mut v, "export", EXPORT, app.kit.Btn { small: true, firm: true, waits: s.stats.busy }, app.stats.Msg.Export)
+}
+
+priv fn head(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: PAD, top: if f.export_under { HEAD_TOP_TWO } else { HEAD_TOP }, right: 8.0, bottom: if f.export_under { HEAD_FOOT_TWO } else { HEAD_FOOT } } })
+    v.row("head", ui.Box { style: pad, w: .Fill, h: .Fixed(f.head_h), gap: 8.0, align: .Center }) { mut v =>
+        v.col("title", ui.Box { w: .Fill, h: .Hug, gap: HEAD_ROW_GAP }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Fixed(if f.export_under { HEAD_LINE_TWO } else { HEAD_LINE }), gap: HEAD_GAP, align: .Center }) { mut v =>
+                app.stats_type.set(mut v, "name", TITLE, app.theme.text(app.theme.mono(app.theme.T_TITLE), app.theme.ink()), s.stats.lines, 20.0, if f.export_under { HEAD_LINE_TWO } else { HEAD_LINE }, true, true)
+                if !(s.stats.data is .None) { app.kit.segments(mut v, "ranges", "Range", rules.shell_stats.STATS_RANGE_LABELS, range_at(s), in_range, in_range_key, range_pad(s)) }
+                if !f.export_under {
+                    v.spacer("gap", .Fill, .Fixed(0.0))
+                    export_button(s, mut v)
+                }
+            }
+            if f.export_under {
+                v.row("under", ui.Box { w: .Fill, h: .Fixed(ROW_H) }) { mut v =>
+                    v.spacer("gap", .Fill, .Fixed(0.0))
+                    export_button(s, mut v)
+                }
+            }
+        }
+        app.kit.icon_button(mut v, "close", "Close $TITLE", .Close, false, app.stats.Msg.Close)
+    }
+}
+
+/// A filter that opens a list: a ruled box that says what is picked, with a mark at its end. The button is the child "action".
+priv fn select(s: app.State, mut v: ui.View<app.stats.Msg>, of: app.stats.Pick, w: f32) {
+    let label = match of { .Section => "Section", .Subject => "Subject", .Source => "Source" }
+    let value: str = ""
+    for it in app.stats.menu_items(s, of) {
+        if it.checked { value = it.label.clone() }
+    }
+    let open = s.stats.menu.open && s.stats.menu_of == of
+    v.stack(pick_key(of), ui.Box { w: .Fixed(w), h: .Fixed(ROW_H) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, font: app.theme.sans(app.theme.T_SMALL), pad: ui.Insets.zero(), ..app.theme.field() })
+        v.button_box("action", "", .Fill, .Fill, st, app.stats.Msg.OpenMenu(of))
+        v.cursor(.Pointer)
+        v.describe_label(label)
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, value)
+        app.kit.select_face(mut v, value, app.theme.sans(app.theme.T_SMALL), w)
+    }
+}
+
+/// Where a date's box starts in its row.
+priv fn date_left(mut v: ui.View<app.stats.Msg>, of: app.stats.DateOf) -> f32 {
+    let medium = app.theme.medium(app.theme.T_BODY)
+    match of {
+        .Term => app.stats_dates.span(0.0, app.faces.width(mut v, "Term started", medium), GAP).left
+        .From => app.stats_dates.span(0.0, app.faces.width(mut v, "From", medium), GAP).left
+        .To => {
+            let from = app.stats_dates.span(0.0, app.faces.width(mut v, "From", medium), GAP)
+            app.stats_dates.span(from.next, app.faces.width(mut v, "To", medium), GAP).left
+        }
+    }
+}
+
+/// A date in the filters' row, `at` from the row's start. Gives the room to leave after it and where the next one starts.
+priv fn date(s: app.State, mut v: ui.View<app.stats.Msg>, key: str, label: str, of: app.stats.DateOf, at: f32) -> (f32, f32) {
+    let name_w = app.faces.width(mut v, label, app.theme.medium(app.theme.T_BODY))
+    let sp = app.stats_dates.span(at, name_w, GAP)
+    app.stats_dates.field(mut v, key, label, of, app.stats.date_text(s, of), s.stats.in_date == .Some(of), s.stats.lines, at, sp, s.room.scale)
+    (sp.next - sp.right, sp.next)
+}
+
+priv fn filters(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: PAD, top: 0.0, right: PAD, bottom: ROW_GAP } })
+    v.col("filters", ui.Box { style: pad, w: .Fill, h: .Hug, gap: ROW_GAP }) { mut v =>
+        v.describe_label("Filters")
+        if f.dates {
+            v.row("dates", ui.Box { w: .Fill, h: .Fixed(ROW_H), align: .Center }) { mut v =>
+                if s.stats.shown.range == .Term {
+                    let (gap, _) = date(s, mut v, "term", "Term started", .Term, 0.0)
+                    if s.stats.term_error != "" {
+                        v.spacer("gap", .Fixed(gap), .Fixed(0.0))
+                        app.kit.text(mut v, "error", s.stats.term_error, app.theme.body())
+                        v.describe_live_polite()
+                    }
+                } else {
+                    let (gap, next) = date(s, mut v, "from", "From", .From, 0.0)
+                    v.spacer("gap", .Fixed(gap), .Fixed(0.0))
+                    let _ = date(s, mut v, "to", "To", .To, next)
+                }
+            }
+        }
+        for li in 0..f.lines.len() {
+            v.row_at("line", li, ui.Box { w: .Fill, h: .Fixed(line_h(f.lines[li])), gap: GAP, align: .Center }) { mut v =>
+                for c in f.lines[li] {
+                    match c {
+                        .Select(of) => select(s, mut v, of, if f.spot(of) is .Some(sp) { sp.w } else { f.select_w[li] })
+                        .Clear => app.kit.button(mut v, "clear", "Clear", app.kit.Btn { kind: .Quiet, small: true, firm: true }, app.stats.Msg.Clear)
+                        .Days => {
+                            // The days the range comes to, for the views that count by it, at the row's end.
+                            // On a line of their own the letters start over the line's top, so their box reaches over it and under it alike.
+                            let tall = line_h(f.lines[li]) + 2.0 * DAYS_SPARE
+                            v.row("end", ui.Box { w: .Fill, h: .Fixed(tall), align: .Center, justify: .End }) { mut v =>
+                                app.stats_type.set(mut v, "days", s.stats.days, app.theme.text(app.theme.mono(12.0), app.theme.ink3()), s.stats.lines, 12.0, tall, false, false, true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn tab_key(a: app.stats.Arrow) -> app.stats.Msg { app.stats.Msg.TabKey(a) }
+
+/// The nine views: words in a row on a rule, the one in sight brighter, heavier and underlined on it. Left and Right go round, Home and End to the
+/// ends, and the keyboard goes with the view.
+priv fn tabs(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 0.0, right: PAD, bottom: 0.0 } })
+    v.col("tabs", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+        v.describe_label("Views")
+        let i: u64 = 0
+        for r in 0..f.tab_rows.len() {
+            let first = i
+            i += f.tab_rows[r]
+            v.row_at("row", r, ui.Box { w: .Fill, h: .Fixed(TAB_H), gap: TAB_GAP }) { mut v =>
+                for t in first..first + f.tab_rows[r] { tab(s, mut v, t) }
+            }
+        }
+    }
+}
+
+priv fn tab(s: app.State, mut v: ui.View<app.stats.Msg>, i: u64) {
+    let on = i == s.stats.tab
+    let label = rules.shell_stats.STATS_TAB_LABELS[i]
+    // As wide as its word is when the window writes it, which closes up pairs of letters that the page's own count of a width cannot.
+    v.stack_at("tab", i, ui.Box { w: .Hug, h: .Fixed(TAB_H) }) { mut v =>
+        let id = v.scope_id().child("action")
+        // A tab has no ground of its own, pressed or not, and the keyboard's ring lies just inside its edge.
+        let st = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
+        app.kit.ring_inside(mut v, id)
+        v.button_box("action", "", .Fill, .Fill, st, app.stats.Msg.Tab(i))
+        v.cursor(.Pointer)
+        v.describe_label(label)
+        v.describe(ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 }), "")
+        let none = ui.Mods {}
+        v.on_key(.Left, none, tab_key(.Left))
+        v.on_key(.Right, none, tab_key(.Right))
+        v.on_key(.Home, none, tab_key(.Home))
+        v.on_key(.End, none, tab_key(.End))
+        let lit = on || v.is_hovered(id)
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(tab_pad(s), 0.0) })
+        v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill }) { mut v =>
+            v.decorative()
+            let look = app.theme.text(if on { app.theme.semi(app.theme.T_BODY) } else { app.theme.sans(app.theme.T_BODY) }, if lit { app.theme.ink() } else { app.theme.ink3() })
+            app.stats_type.set(mut v, "word", label, look, s.stats.lines, app.stats_type.prose(app.theme.T_BODY), TAB_H)
+        }
+        if on {
+            v.col("under", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.decorative()
+                v.spacer("lead", .Fixed(0.0), .Fill)
+                let line = v.style(ui.Style { bg: .Some(app.theme.ink()) })
+                v.rect("line", ui.Box { style: line, w: .Fill, h: .Fixed(2.0) })
+            }
+        }
+    }
+}
+
+/// Where Tab stops at the view itself, after the tabs and before what the view holds, as the original's does: the keyboard's ring lies just
+/// inside the view's edge, and the card's keys (`draw_over`) scroll it from there. It takes no room: it lies under the view, which is
+/// drawn after it, so the pointer reaches it only where the view has nothing of its own.
+/// The rule over the view is the view's own edge in the original, so the ring goes round it too, and is drawn after it. Nothing can be
+/// laid out before where it stands, so the stop is a box twice the view's height and 2, centred on the view's top, that keeps to its lower half
+/// and one row over it.
+priv fn view_stop(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
+    if s.stats.failed || s.stats.data is .None { return }
+    let tall = s.stats.page.height.to_f32().min(f.body_max)
+    // Neither box is kept from a screen reader: the stop is found in the card through them.
+    v.row("view", ui.Box { w: .Fill, h: .Fixed(0.0), align: .Center }) { mut v =>
+        let lower = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: tall, right: 0.0, bottom: 1.0 } })
+        v.col("at", ui.Box { style: lower, w: .Fill, h: .Fixed(2.0 * (tall + 1.0)) }) { mut v =>
+            v.stack("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let id = v.scope_id().child("keys")
+                app.kit.ring_inside(mut v, id)
+                let st = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
+                v.button_box("keys", "", .Fill, .Fill, st, app.stats.Msg.ViewPress)
+                v.describe_label("${rules.shell_stats.STATS_TAB_LABELS[s.stats.tab]}, view. The arrow keys scroll it.")
+            }
+        }
+    }
+}
+
+/// Where Tab stops at the view.
+pub fn view_id() -> ui.Id { card().child("view").child("at").child("in").child("keys") }
+
+/// The view: the one part that scrolls, under the rule the tabs stand on.
+priv fn body(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
+    app.kit.rule2(mut v, "rule")
+    view_stop(s, mut v, f)
+    // A note that heads a view stands a little nearer the tabs than a chart's name does.
+    let lift: f32 = if s.stats.page.parts.len() > 0 && s.stats.page.parts[0] is .Note(_) && !s.stats.failed { app.stats_page.NOTE_RISE.to_f32() } else { 0.0 }
+    v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: f.body_max }) { mut v =>
+        let pad = v.style(ui.Style {
+            pad: ui.Insets {
+                left: app.stats_page.PAD_LEFT.to_f32()
+                top: app.stats_page.PAD_TOP.to_f32() + late(f) - lift
+                right: app.stats_page.PAD_RIGHT.to_f32()
+                bottom: s.stats.page.foot.to_f32()
+            }
+        })
+        v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+            v.describe_label(rules.shell_stats.STATS_TAB_LABELS[s.stats.tab])
+            if s.stats.failed {
+                app.kit.problem(mut v, "unread", app.stats.UNREAD)
+                // What is under it starts on a pixel.
+                let tall = problem_h(s, app.stats.UNREAD, f.chart_w)
+                v.spacer("unread-gap", .Fill, .Fixed((tall + GAP).round() - tall))
+            }
+            let none = app.stats_chart.Picture {}
+            let c = app.stats_chart.cell(s.room.scale.to_f64())
+            let away = !(pinned(s, f) is .None)
+            for i in 0..s.stats.page.parts.len() {
+                match s.stats.page.parts[i] {
+                    .Figure(fig) => {
+                        let lit: Option<u64> = if s.stats.picked is .Some(m) && m.part == i { .Some(m.mark) } else { .None }
+                        let top = if i < s.stats.page.tops.len() { s.stats.page.tops[i] } else { 0.0 }
+                        let room = f.w - (app.stats_page.PAD_LEFT + app.stats_page.PAD_RIGHT).to_f32()
+                        if i < s.stats.pictures.len() {
+                            app.stats_chart.figure(mut v, i, fig, s.stats.pictures[i], lit, c, s.stats.lines, top, room, away)
+                        } else {
+                            app.stats_chart.figure(mut v, i, fig, none, lit, c, s.stats.lines, top, room, away)
+                        }
+                    }
+                    .Facts(rows) => app.stats_chart.facts(mut v, i, rows, s.stats.lines)
+                    .Note(words) => app.stats_chart.note(mut v, i, words, s.stats.lines)
+                    .Empty(words) => app.stats_chart.empty(mut v, i, words, s.stats.lines)
+                }
+            }
+        }
+    }
+}
+
+/// Where the last file went, or why it did not.
+priv fn foot(s: app.State, mut v: ui.View<app.stats.Msg>) {
+    if s.stats.saved == "" { return }
+    let pad = v.style(ui.Style { pad: ui.Insets { left: PAD, top: FOOT_TOP, right: PAD, bottom: 0.0 } })
+    v.col("foot", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+        if s.stats.save_failed {
+            app.kit.problem(mut v, "failed", s.stats.saved)
+            return
+        }
+        let edge = v.style(ui.Style { pad: ui.Insets.xy(2.0, 0.0) })
+        v.col("saved", ui.Box { style: edge, w: .Fill, h: .Hug }) { mut v =>
+            let st = v.style(ui.Style { color: .Some(app.theme.ink()), font: ui.Font { line_height: FOOT_LINE, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) } })
+            v.text_box("words", s.stats.saved, .Fill, .Hug, st)
+            v.describe_live_polite()
+        }
+    }
+}
+
+pub fn draw(s: app.State, mut v: ui.View<app.stats.Msg>) {
+    let f = frame(s)
+    let st = v.style(ui.Style { pad: ui.Insets.all(1.0), ..app.theme.card() })
+    v.col("card", ui.Box { style: st, w: .Fixed(f.w + 2.0), h: .Hug }) { mut v =>
+        v.describe_dialog()
+        v.describe_label(TITLE)
+        v.key(.Escape, ui.Mods {}, app.stats.Msg.Close)
+        head(s, mut v, f)
+        if !(s.stats.data is .None) { filters(s, mut v, f) }
+        tabs(s, mut v, f)
+        body(s, mut v, f)
+        foot(s, mut v)
+        // The card ends on a pixel, so the rule round it is as sharp there as at its sides.
+        let over = if s.stats.saved != "" && s.stats.save_failed {
+            let tall = problem_h(s, s.stats.saved, f.w - PAD * 2.0)
+            tall - tall.round()
+        } else { 0.0 }
+        v.spacer("bottom", .Fill, .Fixed(BOTTOM - over))
+    }
+    app.kit.solid(mut v)
+}
+
+/// The line at the view's foot: its words, how far under the view's top it starts, and how much of it shows.
+@derive(Eq, Show)
+pub struct Pin { words: str, top: f32, h: f32 }
+
+/// What the line at the view's foot says: the lit mark, while the mark's own line is scrolled out under the view. A chart taller than the view
+/// still says what is picked. None while the mark's own line is in sight. The line lies over the view's last row and takes nothing from the
+/// pointer, so it never takes its own mark away. It keeps the view's own edge under it, and never stands over its chart's name.
+pub fn pinned(s: app.State, f: Frame) -> Option<Pin> {
+    let .Some(m) = s.stats.picked else { return .None }
+    let page = s.stats.page
+    if m.part >= page.parts.len() || m.part >= page.tops.len() { return .None }
+    if page.parts[m.part] is .Figure(fig) && fig.chart is .Some(chart) {
+        if m.mark >= chart.marks.len() { return .None }
+        let seen = page.height.to_f32().min(f.body_max)
+        let top = page.tops[m.part].to_f32() - s.stats.scroll
+        let noted = if fig.note != "" { app.stats_page.NOTE_LIFT + app.stats_page.NOTE_H } else { 0.0 }
+        let read = top + (app.stats_page.HEAD_H + noted + app.stats_page.HEAD_GAP + chart.rows.to_f64() * page.cell_h + app.stats_page.READ_GAP).to_f32()
+        let line = app.stats_page.READ_H.to_f32()
+        let rest = seen - app.stats_page.PAD_BOTTOM.to_f32() - line
+        if read <= rest || top >= seen { return .None }
+        let at = rest.max(top)
+        return .Some(Pin { words: chart.marks[m.mark].clone(), top: at, h: line.min(seen - at) })
+    }
+    .None
+}
+
+priv fn in_key(k: app.kit.CardKey) -> app.stats.Msg { app.stats.Msg.Key(k) }
+
+/// What lies over everything while the card is open, and the arrows, which are the card's while the keyboard is in it.
+pub fn draw_over(s: app.State, mut v: ui.View<app.stats.Msg>) {
+    if s.card_focus.inside { app.kit.card_keys(mut v, "keys", in_key) }
+    let f = frame(s)
+    if pinned(s, f) is .Some(pin) {
+        // As wide as a chart's own line, so the keyboard's ring shows beside it.
+        let at = v.style(ui.Style { pad: ui.Insets { left: f.x + app.stats_page.PAD_LEFT.to_f32(), top: f.y + f.above + pin.top, right: 0.0, bottom: 0.0 } })
+        v.col("pinned", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
+            let edge = v.style(ui.Style { bg: .Some(app.theme.ground()), clip_children: true })
+            v.col("pin", ui.Box { style: edge, w: .Fixed(f.chart_w), h: .Fixed(pin.h) }) { mut v =>
+                v.decorative()
+                app.stats_chart.readout(mut v, "read", pin.words, true, s.stats.lines)
+            }
+        }
+    }
+    if s.stats.menu.open {
+        let label = match s.stats.menu_of { .Section => "Section", .Subject => "Subject", .Source => "Source" }
+        app.kit.menu(mut v, "menu", label, "", s.stats.menu, app.stats.menu_items(s, s.stats.menu_of), in_menu)
+    }
+    if s.stats.calendar.open {
+        let today: str = if s.stats.data is .Some(d) { d.today.clone() } else { "" }
+        let x = f.x + PAD + date_left(mut v, s.stats.calendar.of)
+        // Against the field's foot, in line with its left edge.
+        app.stats_dates.draw(mut v, s.stats.calendar, x + 1.0, f.y + f.head_h + ROW_H + 1.0, today)
+    }
+}

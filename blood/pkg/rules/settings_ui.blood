@@ -1,0 +1,559 @@
+/// The rules of Settings, onboarding's last step and the composer's hotkey (spec 2.8 and 2.11): the sections and their order, which section the index
+/// marks, a hotkey being recorded, a hotkey's text for the composer and for screen readers, quiet hours as two typed times, what an export holds in words,
+/// when an import may start, and onboarding's steps.
+namespace rules.settings_ui
+
+// ---- the sections, in the spec's order ----
+
+@derive(Copy, Eq, Show)
+pub enum SectionId { Goal, Garden, Hotkeys, Desktop, Notify, Data, Tour, Trash }
+
+pub fn SectionId.word(s: rules.settings_ui.SectionId) -> str {
+    match s {
+        .Goal => "goal", .Garden => "garden", .Hotkeys => "hotkeys", .Desktop => "desktop",
+        .Notify => "notify", .Data => "data", .Tour => "tour", .Trash => "trash",
+    }
+}
+
+pub struct SettingsSection {
+    id: rules.settings_ui.SectionId
+    /// Its heading in the panel.
+    title: str
+    /// Its word in the index over the panel, where there is room for one.
+    short: str
+}
+
+priv fn section(id: rules.settings_ui.SectionId, title: str, short: str) -> rules.settings_ui.SettingsSection {
+    rules.settings_ui.SettingsSection { id, title: title.clone(), short: short.clone() }
+}
+
+/// Settings from top to bottom, Recently removed last.
+pub fn sections() -> Vec<rules.settings_ui.SettingsSection> {
+    [
+        section(.Goal, "Daily goal", "Goal"),
+        section(.Garden, "Garden", "Garden"),
+        section(.Hotkeys, "Hotkeys", "Hotkeys"),
+        section(.Desktop, "Desktop", "Desktop"),
+        section(.Notify, "Notifications", "Notifications"),
+        section(.Data, "Your data", "Data"),
+        section(.Tour, "Tour", "Tour"),
+        section(.Trash, "Recently removed", "Removed"),
+    ]
+}
+
+/// The id of a section's heading.
+pub fn heading_id(id: rules.settings_ui.SectionId) -> str { "set-${id.word()}" }
+
+/// The least scroll, in px, each section that cannot reach the index's line gets a share of.
+const TAIL_SHARE: f64 = 24.0
+
+/// How far the card is scrolled and can be, its height, and the height of its head and index together.
+@derive(Copy, Eq, Show)
+pub struct CardView { scroll_top: f64, max: f64, height: f64, head: f64 }
+
+priv fn last_at(tops: [f64], line: f64) -> i64 {
+    let at: i64 = 0
+    for i in 0..tops.len() {
+        if tops[i] <= line { at = i.to_i64() }
+    }
+    at
+}
+
+/// Which section the index marks, from where each section starts in the card (`tops`). It is the last section whose top has reached the line under the
+/// index. The last sections are short and can never come up to that line. So from where the last one that can reaches it (or a little sooner, when that
+/// leaves too little scroll to share), the line runs on ahead of the scroll, down to the card's end: each of them is marked in turn, for a share of that
+/// stretch as long as the section is tall, and the end marks the last. -1 with no sections.
+pub fn section_at(tops: [f64], view: rules.settings_ui.CardView) -> i64 {
+    let n = tops.len().to_i64()
+    if n == 0 { return -1 }
+    let max = view.max.max(0.0)
+    let scroll_top = view.scroll_top.min(max).max(0.0)
+    // A pixel early, since a jump may land a pixel short.
+    let line = scroll_top + view.head + 1.0
+    let reach = last_at(tops, max + view.head + 1.0)
+    let share = max - TAIL_SHARE * (n - 1 - reach).to_f64()
+    let start = (tops[reach.to_u64()] - view.head - 1.0).min(share).max(0.0)
+    if reach == n - 1 || scroll_top <= start { return last_at(tops, line) }
+    let line0 = start + view.head + 1.0
+    let end = (max + view.height).max(tops[(n - 1).to_u64()])
+    last_at(tops, line0 + ((scroll_top - start) / (max - start)) * (end - line0))
+}
+
+// ---- hotkeys ----
+
+pub const HOTKEY_UNSET: str = "Not set"
+pub const RECORD_HINT: str = "Press the keys. Escape cancels."
+/// Why nothing may come of the keys: a combination another program holds never reaches Tilth. On Windows only its modifiers do (they come and go with no
+/// key between them), so the hint says it while the recording goes on; on Linux the window loses the keyboard, which ends it.
+pub const RECORD_MISSED: str = "Only part of that arrived. If you pressed more, another app is using those keys. Escape cancels."
+pub const RECORD_LOST: str = "Recording stopped: another window took the keyboard. If you pressed the keys, another app is using them."
+
+/// What a hotkey's row says of its action.
+pub fn hotkey_note(a: rules.HotkeyAction) -> str {
+    match a {
+        .Toggle => "Starts the subject you studied last, or stops the session.",
+        .Open => "Brings this window forward.",
+        .Widget => "Shows or hides the small window.",
+        .Link => "In a session locked to a link: lets it go, or locks it again.",
+    }
+}
+
+/// The part of a key event a recording reads, with the names a web page gives them: `key` is what is typed ("g", "Control", "Escape"), `code` the place
+/// pressed ("KeyG", "Digit1").
+pub struct KeyPress {
+    key: str
+    code: str
+    ctrl: bool = false
+    alt: bool = false
+    shift: bool = false
+    meta: bool = false
+    repeat: bool = false
+}
+
+const MODIFIER_KEYS: [str; 15] = [
+    "Control", "Alt", "AltGraph", "Shift", "Meta", "OS", "Super", "Hyper", "Fn", "FnLock", "CapsLock", "NumLock", "ScrollLock", "Symbol", "SymbolLock",
+]
+
+/// The keys held with it, as the store reads them. On a Mac they are shown by the names its keyboard has.
+priv fn held_names(e: rules.settings_ui.KeyPress, mac: bool) -> Vec<str> {
+    let names: Vec<str> = []
+    if mac {
+        if e.meta { names.push("Cmd") }
+        if e.ctrl { names.push("Ctrl") }
+        if e.alt { names.push("Opt") }
+        if e.shift { names.push("Shift") }
+    } else {
+        if e.ctrl { names.push("Ctrl") }
+        if e.alt { names.push("Alt") }
+        if e.shift { names.push("Shift") }
+        if e.meta { names.push("Win") }
+    }
+    names
+}
+
+/// A key press as text for setting a hotkey: the modifiers held, then the key. A letter is taken from `key` when it is A to Z (so a keyboard laid out
+/// another way gives the letter printed on it), anything else from `code` ("Digit1", "ArrowUp", "F5"), which the store reads. None for a modifier on its
+/// own.
+pub fn press_text(e: rules.settings_ui.KeyPress, mac: bool) -> Option<str> {
+    for m in MODIFIER_KEYS {
+        if e.key == m { return .None }
+    }
+    let b: [u8] = e.key
+    let letter = b.len() == 1 && ((b[0] >= 'a' && b[0] <= 'z') || (b[0] >= 'A' && b[0] <= 'Z'))
+    let main = if letter {
+        rules.shell_fold.upper(e.key)
+    } else if e.code != "" {
+        e.code.clone()
+    } else {
+        e.key.clone()
+    }
+    let names = held_names(e, mac)
+    names.push(main)
+    .Some(std.text.join(names, "+"))
+}
+
+/// What shows while only modifiers are held: "Ctrl+Alt+", or "" with none.
+pub fn held_text(e: rules.settings_ui.KeyPress, mac: bool) -> str {
+    let names = held_names(e, mac)
+    if names.len() == 0 { "" } else { "${std.text.join(names, "+")}+" }
+}
+
+/// A recording under way: the key that will be saved when it is let go (`main` its place, `keys` the text to send), and what the row shows meanwhile.
+@derive(Eq, Show)
+pub struct Recording {
+    main: Option<str> = .None
+    keys: Option<str> = .None
+    shown: str = ""
+    /// Modifiers came and went with no key between them.
+    missed: bool = false
+}
+
+pub fn Recording.new() -> rules.settings_ui.Recording { rules.settings_ui.Recording { } }
+
+@derive(Eq, Show)
+pub enum RecordStep {
+    /// Go on recording.
+    Wait(rules.settings_ui.Recording),
+    /// Escape: stop, and keep the hotkey as it was.
+    Cancel,
+    /// A plain Tab: stop, and let the key move focus on, so the keyboard is never held in the row.
+    Leave,
+    /// The main key was let go: save these keys.
+    Save(str),
+}
+
+@derive(Copy, Eq, Show)
+pub enum KeyType { Down, Up }
+
+/// A modifier key by the name it has in a hotkey's text, or None for any other key. AltGr is Ctrl and Alt at once on Windows, and counts as Alt here.
+priv fn modifier_name(key: str, mac: bool) -> Option<str> {
+    match key {
+        "Control" => .Some("Ctrl"),
+        "Alt" | "AltGraph" => .Some(if mac { "Opt" } else { "Alt" }),
+        "Shift" => .Some("Shift"),
+        "Meta" | "OS" | "Super" => .Some(if mac { "Cmd" } else { "Win" }),
+        _ => .None,
+    }
+}
+
+/// The keys as the row shows them while they are held: as the store will write them ("Cmd+Opt+G", not "Cmd+Opt+KeyG") when it can read them.
+priv fn shown_keys(keys: str, mac: bool) -> str { rules.desktop.hotkey_text(keys, mac) ?? keys.clone() }
+
+priv fn same(r: rules.settings_ui.Recording) -> rules.settings_ui.Recording {
+    rules.settings_ui.Recording { main: r.main.clone(), keys: r.keys.clone(), shown: r.shown.clone(), missed: r.missed }
+}
+
+priv fn place_of_key(e: rules.settings_ui.KeyPress) -> str { if e.code != "" { e.code.clone() } else { e.key.clone() } }
+
+/// Whether `name` is one of the modifiers of `keys` (every part but the last).
+priv fn held_in(keys: str, name: str) -> bool {
+    let parts: Vec<str> = []
+    for p in keys.split("+") { parts.push(p.clone()) }
+    for i in 0..parts.len() {
+        if i + 1 < parts.len() && parts[i] == name { return true }
+    }
+    false
+}
+
+priv fn part_count(text: str) -> u64 {
+    let n: u64 = 0
+    for p in text.split("+") {
+        let _ = p
+        n += 1
+    }
+    n
+}
+
+/// One key event while a hotkey is recorded. The keys are read when the main key goes down and saved once the combination is let go, never on the way
+/// down: saved while still held, key repeat would fire the new hotkey at once. It is let go when the main key comes up, or when one of the modifiers
+/// held with it does. The second matters on a Mac, where a key let go while Cmd is down sends no release at all, so Cmd+Opt+G would never be saved; and
+/// with a modifier gone the keys still down are no longer the hotkey, so repeat cannot fire it. A key that was already down when the recording began
+/// (the Enter that pressed the button) is not part of it.
+pub fn record_step(state: rules.settings_ui.Recording, kind: rules.settings_ui.KeyType, e: rules.settings_ui.KeyPress, mac: bool) -> rules.settings_ui.RecordStep {
+    if kind == .Down {
+        if e.repeat { return .Wait(same(state)) }
+        if e.key == "Escape" { return .Cancel }
+        if e.key == "Tab" && !e.ctrl && !e.alt && !e.meta { return .Leave }
+        let .Some(keys) = rules.settings_ui.press_text(e, mac) else {
+            let next = same(state)
+            if state.keys is .None { next.shown = rules.settings_ui.held_text(e, mac) }
+            return .Wait(next)
+        }
+        let shown = shown_keys(keys, mac)
+        return .Wait(rules.settings_ui.Recording { main: .Some(place_of_key(e)), keys: .Some(keys), shown })
+    }
+    if state.main is .None || state.keys is .None {
+        let next = same(state)
+        next.shown = rules.settings_ui.held_text(e, mac)
+        // Two modifiers or more were a combination, let go with no key read: it says so. One tapped alone is nothing to explain.
+        next.missed = state.missed || part_count(state.shown) > 2
+        return .Wait(next)
+    }
+    let main = state.main.clone() ?? ""
+    let keys = state.keys.clone() ?? ""
+    if place_of_key(e) == main { return .Save(keys) }
+    if modifier_name(e.key, mac) is .Some(released) && held_in(keys, released) { return .Save(keys) }
+    .Wait(same(state))
+}
+
+/// What a hotkey's row says under its note.
+@derive(Eq, Show)
+pub struct Trouble { error: str, problem: str, retry: bool }
+
+/// `error` is what the store said to the last change tried here (new keys refused, or the same keys tried again), and `problem` is why the saved keys do
+/// not work (spec 2.8: one refused at launch stays saved, and its row says so). While the saved keys do not work the row keeps the way to try them again,
+/// whatever was said last, so a retry that is refused can be made again and never takes its own button away. The store's answer to a retry is the
+/// problem's own words, and then they are said once. Nothing shows while the row records.
+pub fn hotkey_trouble(recording: bool, error: str, problem: Option<str>) -> rules.settings_ui.Trouble {
+    if recording { return rules.settings_ui.Trouble { error: "", problem: "", retry: false } }
+    let still = problem.clone() ?? ""
+    rules.settings_ui.Trouble {
+        error: if error == still { "" } else { error.clone() },
+        problem: still,
+        retry: problem is .Some(_),
+    }
+}
+
+/// Said when keys that did not work are tried again and still do not.
+pub fn retry_said(action: rules.HotkeyAction, keys: str, message: str) -> str {
+    "$keys still does not work for ${rules.desktop.name_of(action)}. $message"
+}
+
+/// The Start/Stop hotkey as the composer shows it: its keys when they are set and work, else "" (nothing shows).
+pub fn composer_hotkey(hotkeys: [rules.Hotkey]) -> str {
+    for h in hotkeys {
+        if h.action == .Toggle {
+            return if h.keys != "" && h.problem is .None { h.keys.clone() } else { "" }
+        }
+    }
+    ""
+}
+
+/// Whether the Start/Stop hotkey has room before Stop while a session runs. `open` is the bar's room without it, `key` its width with the gap beside it,
+/// and `need` what the bar takes at its fullest (every cell, and its figures under it). It shows only where the bar gives up nothing for it, and not
+/// before all three are measured.
+pub fn run_key_fits(open: f64, key: f64, need: f64) -> bool {
+    if !(open > 0.0) || !(key > 0.0) || !(need > 0.0) { return false }
+    open - key >= need
+}
+
+priv fn aria_key(part: str) -> str {
+    match rules.classify.lower(part) {
+        "ctrl" => "Control",
+        "alt" => "Alt",
+        "opt" => "Alt",
+        "shift" => "Shift",
+        "cmd" => "Meta",
+        "win" => "Meta",
+        "up" => "ArrowUp",
+        "down" => "ArrowDown",
+        "left" => "ArrowLeft",
+        "right" => "ArrowRight",
+        _ => part.clone(),
+    }
+}
+
+/// A hotkey as screen readers are told of it: "Ctrl+Alt+G" is "Control+Alt+G". None for none, so nothing is said.
+pub fn aria_shortcut(keys: str) -> Option<str> {
+    if keys == "" { return .None }
+    let out: Vec<str> = []
+    for part in keys.split("+") { out.push(aria_key(part)) }
+    .Some(std.text.join(out, "+"))
+}
+
+/// What a hotkey's button is called: its action, its keys, and what pressing it does.
+pub fn recorder_label(action: rules.HotkeyAction, keys: str, recording: bool) -> str {
+    let name = rules.desktop.name_of(action)
+    if recording { return "Recording the hotkey for $name. Press the keys, or Escape to cancel." }
+    if keys == "" { "Hotkey for $name: not set. Press to record one." } else { "Hotkey for $name: $keys. Press to change it." }
+}
+
+/// Said once a hotkey is saved or cleared.
+pub fn hotkey_said(action: rules.HotkeyAction, keys: str) -> str {
+    let name = rules.desktop.name_of(action)
+    if keys == "" { "$name has no hotkey now." } else { "$name is now $keys." }
+}
+
+// ---- the desktop's notes ----
+
+pub const AUTOSTART_NOTE: str = "Tilth starts with your computer, hidden in the tray."
+pub const AUTOSTART_NOTE_NO_TRAY: str = "Tilth starts with your computer."
+pub const AUTOSTART_UNAVAILABLE: str = "Only an installed Tilth can do this."
+pub const WIDGET_NOTE: str = "A small window with the tree and the timer, always on top."
+pub const WIDGET_FAILED: str = "The widget could not open."
+pub const NO_TRAY_NOTE: str = "There is no tray icon on this computer, so closing the window quits Tilth."
+
+/// What closing the window does, as the row says it.
+pub fn close_note(on: bool) -> str {
+    if on { "Closing the window keeps Tilth running: tracking, the timer and hotkeys go on." } else { "Closing the window quits Tilth." }
+}
+
+/// How long after it was turned on a widget that is off again is taken to have failed to open, not to have been closed by its own button.
+pub const WIDGET_OPENS_MS: i64 = 3000
+
+/// The widget was turned on at `asked_at` and the desktop now says it is off: it could not open, if that is soon enough after.
+pub fn widget_failed(asked_at: Option<i64>, now: i64, widget_on: bool) -> bool {
+    let .Some(asked) = asked_at else { return false }
+    !widget_on && now - asked >= 0 && now - asked <= WIDGET_OPENS_MS
+}
+
+// ---- quiet hours ----
+
+pub const QUIET_TYPED_ERROR: str = "Type a time, like 22:00."
+pub const QUIET_SAME_ERROR: str = "Pick two different times."
+pub const QUIET_NOTE: str = "Nothing is sent in these hours, and nothing is saved up for later."
+/// The streak notice is sent only to save a streak there is (spec 2.8: the streak is at least 1, today has a goal and it is not met).
+pub const STREAK_NOTE: str = "Once a day from 20:00, while your streak still needs today's goal."
+
+/// Quiet hours in parts.
+@derive(Eq, Show)
+pub struct QuietParts { from: str, to: str }
+
+priv fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Whether five bytes from `at` are a time of the 24-hour clock, "HH:MM".
+priv fn is_clock(b: [u8], at: u64) -> bool {
+    let tens = b[at]
+    let hours_ok = (tens == '0' || tens == '1') && digit(b[at + 1]) || tens == '2' && b[at + 1] >= '0' && b[at + 1] <= '3'
+    hours_ok && b[at + 2] == ':' && b[at + 3] >= '0' && b[at + 3] <= '5' && digit(b[at + 4])
+}
+
+/// Quiet hours as the setting has them ("22:00-08:00", or "" for none), in parts. None for text that is neither.
+pub fn quiet_parts(value: str) -> Option<rules.settings_ui.QuietParts> {
+    let b: [u8] = value
+    if b.len() != 11 || b[5] != '-' || !is_clock(b, 0) || !is_clock(b, 6) { return .None }
+    .Some(rules.settings_ui.QuietParts { from: value[0..5].clone(), to: value[6..11].clone() })
+}
+
+priv fn number(b: [u8], from: u64, to: u64) -> i64 {
+    let n: i64 = 0
+    for i in from..to { n = n * 10 + (b[i] - '0').to_i64() }
+    n
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// A time typed in Settings, as "HH:MM" on the 24-hour clock: "22:00", "22", "8:30", "0830", "8.30", or with am and pm, "10pm", "7:15 am", "12am".
+/// Spaces around it are ignored. None for anything else.
+pub fn parse_time(typed: str) -> Option<str> {
+    let text = rules.classify.lower(rules.classify.trim(typed))
+    let b: [u8] = text
+    let n = b.len()
+    let run: u64 = 0
+    while run < n && digit(b[run]) { run += 1 }
+    if run == 0 { return .None }
+    let hour: i64 = 0
+    let minute: i64 = 0
+    let at = run
+    if run < n && (b[run] == ':' || b[run] == '.') {
+        if run > 2 || run + 2 >= n || !digit(b[run + 1]) || !digit(b[run + 2]) { return .None }
+        hour = number(b, 0, run)
+        minute = number(b, run + 1, run + 3)
+        at = run + 3
+    } else if run <= 2 {
+        hour = number(b, 0, run)
+    } else if run <= 4 {
+        hour = number(b, 0, run - 2)
+        minute = number(b, run - 2, run)
+    } else {
+        return .None
+    }
+    let half = rules.classify.trim(text[at..n])
+    if half != "" {
+        if half != "am" && half != "pm" && half != "a" && half != "p" { return .None }
+        if hour < 1 || hour > 12 { return .None }
+        hour = hour % 12 + if half.starts_with("p") { 12 } else { 0 }
+    }
+    if hour > 23 || minute > 59 { return .None }
+    .Some("${two(hour)}:${two(minute)}")
+}
+
+@derive(Copy, Eq, Show)
+pub enum TimeField { From, To }
+
+/// The setting for two typed times, or the words that say why not and which field they are about.
+@derive(Eq, Show)
+pub enum QuietValue {
+    Value(str),
+    Bad(str, rules.settings_ui.TimeField),
+}
+
+/// `edited` is the field typed in, when only one was.
+pub fn quiet_value(from: str, to: str, edited: rules.settings_ui.TimeField) -> rules.settings_ui.QuietValue {
+    let .Some(a) = rules.settings_ui.parse_time(from) else { return .Bad(QUIET_TYPED_ERROR.clone(), .From) }
+    let .Some(b) = rules.settings_ui.parse_time(to) else { return .Bad(QUIET_TYPED_ERROR.clone(), .To) }
+    if a == b { return .Bad(QUIET_SAME_ERROR.clone(), edited) }
+    .Value("$a-$b")
+}
+
+/// The minutes of the day of "HH:MM".
+priv fn clock_minutes(t: str) -> i64 {
+    let b: [u8] = t
+    number(b, 0, 2) * 60 + number(b, 3, 5)
+}
+
+/// A few words under the two times: how long they are quiet for, and that hours ending before they start run into the next day. Both are "HH:MM".
+pub fn quiet_aside(from: str, to: str) -> str {
+    let over = clock_minutes(to) < clock_minutes(from)
+    let span = (clock_minutes(to) - clock_minutes(from) + 1440) % 1440
+    let h = span / 60
+    let m = span % 60
+    let long = if m == 0 { "$h h" } else if h == 0 { "$m min" } else { "$h h $m min" }
+    if over { "$long, until $to the next day" } else { "$long, the same day" }
+}
+
+// ---- your data ----
+
+priv fn count(n: i64, one: str, many: str) -> str { "$n ${if n == 1 { one } else { many }}" }
+
+/// What is in an export, as the panel says it before it asks: "Exported 22 Dec 2026. 9 subjects, 214 sessions, 131 h."
+pub fn import_text(summary: rules.ImportSummary) -> str {
+    let mins = std.num.max(0, summary.focused_s) / 60
+    let time = if mins < 60 { "$mins min" } else { "${mins / 60} h" }
+    let day = rules.shell_collection.day_text(summary.exported_on)
+    "Exported $day. ${count(summary.subjects, "subject", "subjects")}, ${count(summary.sessions, "session", "sessions")}, $time."
+}
+
+pub const IMPORT_ASK: str = "This replaces the garden that is here. Tilth backs it up first, and hotkeys stay as they are on this computer."
+pub const IMPORT_DONE: str = "Imported. That garden is here now, and the one before it is in the backups."
+pub const IMPORT_NOTE: str = "Replaces this garden with one from an export."
+pub const IMPORT_UNREADABLE: str = "Tilth could not read that file."
+
+/// Where an import stands: nothing chosen (with what the last one came to), a file being read, the question asked of it, and the garden being replaced.
+/// It is kept outside the card, so an import that is under way when Settings closes still has somewhere to say how it ended.
+@derive(Eq, Show)
+pub enum ImportStage {
+    Idle(Option<str>, bool),
+    Reading(str),
+    Asking(rules.settings_ui.Chosen, Option<str>),
+    Importing(rules.settings_ui.Chosen),
+}
+
+/// The file chosen to import: its name, its text, and what is in it.
+@derive(Eq, Show)
+pub struct Chosen { name: str, text: str, summary: rules.ImportSummary }
+
+/// Nothing chosen and nothing to say.
+pub fn ImportStage.idle() -> rules.settings_ui.ImportStage { .Idle(.None, false) }
+
+/// What is left of an import when Settings closes. One that is replacing the garden goes on, and what it comes to is kept for the next time Settings is
+/// opened: Tilth cannot stop it, and a failure must not go unsaid. Anything else is dropped: a question nobody answered is not asked again later, and
+/// words already read are not said twice.
+pub fn import_kept(move stage: rules.settings_ui.ImportStage) -> rules.settings_ui.ImportStage {
+    if stage is .Importing(_) { stage } else { rules.settings_ui.ImportStage.idle() }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Escape { Cancel, Hold, Pass }
+
+/// Escape on the question an import asks: it takes the question back and leaves Settings open, as Escape in a field drops the edit and no more. While
+/// the garden is being replaced there is nothing to take back, and Settings stays so that the result is seen.
+pub fn import_escape(stage: rules.settings_ui.ImportStage) -> rules.settings_ui.Escape {
+    match stage {
+        .Asking(_, _) => .Cancel,
+        .Importing(_) => .Hold,
+        _ => .Pass,
+    }
+}
+
+/// Why an import cannot start now, in the store's own words; "" when it can. A session must not be open (spec 2.11 "Import"). `open` is the open
+/// session's source.
+pub fn import_blocked(open: Option<rules.Source>) -> str {
+    match open {
+        .None => "",
+        .Some(.Manual) => "Stop the session first.",
+        .Some(.Auto) => "Wait for the tracked session to end.",
+    }
+}
+
+// ---- onboarding's steps ----
+
+@derive(Copy, Eq, Show)
+pub enum OnboardStep { Subjects, Apps, Login, Titles }
+
+/// Onboarding's steps on this computer: the subjects, the apps when there are seeded rules to choose from, launch at login where the system can register
+/// it (never in a debug build, spec 2.8), and on a Mac that does not let Tilth read window titles, the step that asks for it. That one is last, though
+/// it follows from the apps: it may end in a restart, by Tilth's own button or by macOS's "Quit & Reopen", and onboarding does not come back after one
+/// (the garden is marked onboarded as the first step is left). Last, a restart there skips nothing.
+pub fn onboard_steps(apps: bool, login: bool, titles: bool) -> Vec<rules.settings_ui.OnboardStep> {
+    let steps: Vec<rules.settings_ui.OnboardStep> = [.Subjects]
+    if apps { steps.push(.Apps) }
+    if login { steps.push(.Login) }
+    if titles { steps.push(.Titles) }
+    steps
+}
+
+/// The step after `step`, or None when it is the last and onboarding ends.
+pub fn next_step(steps: [rules.settings_ui.OnboardStep], step: rules.settings_ui.OnboardStep) -> Option<rules.settings_ui.OnboardStep> {
+    for i in 0..steps.len() {
+        if steps[i] == step {
+            return if i + 1 < steps.len() { .Some(steps[i + 1]) } else { .None }
+        }
+    }
+    .None
+}
+
+/// The button that carries a step forward: Done on the last one.
+pub fn forward_word(steps: [rules.settings_ui.OnboardStep], step: rules.settings_ui.OnboardStep) -> str {
+    if rules.settings_ui.next_step(steps, step) is .None { "Done" } else { "Next" }
+}

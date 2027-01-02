@@ -1,0 +1,254 @@
+/// One frame of the garden: what is in view is found or built within its share of time, drawn through the raster, and the labels, the rain
+/// and the opening's seed are laid over it.
+namespace app.garden
+
+/// With motion paused and the view at rest for this long, a frame may spend this long on the land, so the finished garden is there in a
+/// few frames. In ms.
+const QUIET_MS: f64 = 250.0
+const QUIET_BUILD_MS: f64 = 50.0
+/// While the opening is still dark, a frame may spend this long on what its light will reach.
+const DARK_BUILD_MS: f64 = 16.0
+/// What the plants and the decorations may each spend of a frame.
+const BED_MS: f64 = 3.0
+/// A label shows once its crown has grown in by this much.
+const LABEL_GROWN: f64 = 0.06
+/// The seed's own colour.
+const SEED: base.V3 = base.v3(1.0, 0.94, 0.72)
+/// A label's black plate and the composer keep the animals from resting under them: the composer's band at the picture's foot, and how wide
+/// it is, in points.
+const COMPOSER_BAND: f64 = 90.0
+/// The glinting limbs' box is this many cells wider than they are.
+const LIT_ROOM: f64 = 2.0
+
+/// The most cores a frame is shared over. The rest of the computer is the user's.
+const HANDS: u64 = 4
+
+/// The whole frame into the picture's pixels.
+fn draw(mut p: Picture) {
+    let .Some(zoo) = std.mem.take(mut p.zoo) else { return }
+    let f = look(mut p, zoo)
+    for s in shown(p.isle, p.tree, zoo, p.bed, p.decor, p.terrain, f) { p.raster.draw(p.pal, s.mesh, s.how) }
+    let drawn = scene.terrain.now_ms()
+    p.zoo = .Some(move zoo)
+    let over = lay(mut p, f)
+    p.raster.paint(mut p.px[..], p.sky, over.ring, over.labels[..], over.drops[..], over.veil)
+    note(mut p, f, drawn)
+}
+
+/// `draw` on several cores. The picture is the same.
+fn draw_shared(mut p: Picture) needs { std.tasks.Tasks } {
+    let hands = std.num.min(std.tasks.Tasks.width(), HANDS).to_u32()
+    let .Some(zoo) = std.mem.take(mut p.zoo) else { return }
+    let f = look(mut p, zoo)
+    p.raster.share_all(hands, p.pal, shown(p.isle, p.tree, zoo, p.bed, p.decor, p.terrain, f)[..])
+    let drawn = scene.terrain.now_ms()
+    p.zoo = .Some(move zoo)
+    let over = lay(mut p, f)
+    p.raster.share_paint(hands, mut p.px[..], p.sky, over.ring, over.labels[..], over.drops[..], over.veil)
+    note(mut p, f, drawn)
+}
+
+/// What a frame shows, found before any of it is drawn.
+struct Found {
+    /// When the frame was begun, when the land was looked through and when the drawing began, in ms.
+    began: f64
+    picking: f64
+    drawing: f64
+    /// Where the opening's light falls, while it plays.
+    opening: Option<base.V3>
+    cam: scene.Camera
+    grow: f64
+    tree: scene.Showing
+    animals: Vec<scene.herd.Drawn>
+    plants: Vec<scene.plants.Shown>
+    things: Vec<scene.decor.Shown>
+    plots: Vec<u64>
+}
+
+/// What lies over the garden.
+struct Over { ring: Option<scene.Ripple>, labels: Vec<scene.Label>, drops: Vec<scene.Drop>, veil: Option<scene.Veil> }
+
+/// Finds and builds what is in view, and begins the frame.
+priv fn look(mut p: Picture, zoo: scene.animals.Zoo) -> Found {
+    let began = scene.terrain.now_ms()
+    let f = p.seen
+    let opening = !(p.playing is .None)
+    let held = if p.playing is .Some(o) { !(o.held is .None) } else { false }
+    let heart = if p.playing is .Some(o) { o.heart } else { base.v3(0.0, 0.0, 0.0) }
+    let grow = p.asked.grow ?? f.grow
+    let cam = p.rig.seen(f.zoom, f.yaw, f.pitch)
+    let view = scene.camera.view_of(cam)
+    p.eye = .Some(cam)
+    let row_px = p.raster.row_px().to_f64()
+    let seconds = p.clock / 1000.0
+
+    p.herd.update(zoo, seconds, .{ night: p.night, paused: p.paused, avoid: kept_clear(p), sight: .Some(.{ cam, view, row_px }) }, p.raster)
+    let animals = p.herd.drawn(zoo, cam, view, row_px)
+
+    let picking = scene.terrain.now_ms()
+    let quiet = p.paused && p.now - p.hand_at >= QUIET_MS
+    let plants = p.bed.pick(mut p.pal, cam, view, p.now, if quiet { QUIET_BUILD_MS } else { BED_MS })
+    let things = p.decor.pick(mut p.pal, cam, view, p.now, p.night, if quiet { QUIET_BUILD_MS } else { BED_MS })
+    let plots: Vec<u64> = []
+    if p.over is .Some(over) {
+        plots = p.terrain.pick(mut p.pal, over, cam, view, if quiet { QUIET_BUILD_MS } else { scene.terrain.BUILD_MS })
+        if opening && !held && f.wake <= 0.0 { build_ahead(mut p, over, DARK_BUILD_MS - (scene.terrain.now_ms() - picking)) }
+    }
+    let drawing = scene.terrain.now_ms()
+
+    let wake: Option<scene.Wake> = if opening && f.wake.is_finite() { .Some(.{ x: heart.x, y: heart.y, z: heart.z, r: f.wake, crest: f.crest }) } else { .None }
+    let glint: f64 = 0.0
+    if p.lit_at is .Some(at) {
+        let left = 1.0 - base.clamp01((p.now - at) / GLINT_MS)
+        glint = GLINT_LIGHT * left * left
+    }
+    p.raster.begin(cam, grow, seconds, glint, wake)
+    Found {
+        began, picking, drawing, opening: if opening { .Some(heart) } else { .None }, cam, grow
+        tree: if opening { scene.Showing { grow: .Some(f.tree), ..scene.PLAIN } } else { scene.PLAIN }, animals, plants, things, plots
+    }
+}
+
+/// The frame's meshes in the order they are drawn.
+priv fn shown(
+    isle: Option<scene.Mesh>, tree: scene.skin.TreeMeshes, zoo: scene.animals.Zoo, bed: scene.plants.PlantBed, decor: scene.decor.DecorBed,
+    terrain: scene.terrain.Terrain, f: Found,
+) -> Vec<scene.raster.Shown> {
+    let out: Vec<scene.raster.Shown> = []
+    if isle is .Some(m) { out.push(.{ mesh: m, how: scene.PLAIN }) }
+    if tree.trunk is .Some(m) { out.push(.{ mesh: m, how: f.tree }) }
+    for b in tree.boughs { out.push(.{ mesh: b.mesh, how: f.tree }) }
+    if tree.tuft is .Some(m) { out.push(.{ mesh: m, how: f.tree }) }
+    for a in f.animals { out.push(.{ mesh: zoo.all[a.creature].parts[a.part].mesh, how: a.how }) }
+    for s in f.plants { out.push(.{ mesh: bed.mesh(s.key), how: s.showing }) }
+    for s in f.things { out.push(.{ mesh: decor.mesh(s.key), how: s.showing }) }
+    for key in f.plots { out.push(.{ mesh: terrain.mesh(key), how: scene.PLAIN }) }
+    out
+}
+
+/// Places what lies over the frame just drawn.
+priv fn lay(mut p: Picture, found: Found) -> Over {
+    let f = p.seen
+    let opening = !(found.opening is .None)
+    let labels = place_labels(mut p, if opening { f.tree } else { found.grow }, f.labels)
+    let marks: Vec<scene.Mark> = []
+    if found.opening is .Some(heart) && !(f.seed is .None) {
+        if p.raster.cell_from(found.cam, scene.camera.view_of(found.cam), heart.x, heart.y, heart.z) is .Some((col, row, _)) {
+            for c in scene.opening.seed_cells(f.seed, col, row, p.raster.cols.to_i32(), p.raster.rows.to_i32()) {
+                marks.push(.{ col: c.col, row: c.row, glyph: c.glyph, rgb: app.garden_labels.dim(scene.raster.pack(SEED, 1.0), c.light) })
+            }
+        }
+    }
+    let veil: Option<scene.Veil> = if opening { .Some(.{ sky: f.sky, marks }) } else { .None }
+    let ring: Option<scene.Ripple> = .None
+    if p.ring is .Some(at) { ring = .Some(.{ x: at.x, y: at.y, z: at.z, age: base.clamp01((p.now - p.ring_at) / (RIPPLE_S * 1000.0)) }) }
+    let drops: Vec<scene.Drop> = []
+    if p.rain_at is .Some(at) { drops = scene.rain.rain_at(base.hash32(p.world, p.showers), p.raster.cols.to_i32(), p.raster.rows.to_i32(), p.now - at) }
+    Over { ring, labels, drops, veil }
+}
+
+/// Keeps what the frame cost, for --fps.
+priv fn note(mut p: Picture, f: Found, drawn: f64) {
+    if !p.asked.fps { return }
+    p.gauge.add(.{ work: scene.terrain.now_ms() - f.began, mesh: drawn - f.drawing, pick: f.drawing - f.picking, gap: p.gap })
+    if p.gauge.full() || p.note == "" {
+        let said = p.gauge.take()
+        p.note = "${said}, ${seen_counts(p, f.grow)}"
+    }
+}
+
+/// Builds what the opening's light is about to reach, from the view it ends on and from halfway there, so its frames cost what the garden's
+/// do at rest.
+priv fn build_ahead(mut p: Picture, over: scene.land.Overhang, left: f64) {
+    let .Some(o) = p.playing else { return }
+    let half = scene.opening.opening_at((scene.opening.CAM_FROM + scene.opening.CAM_TO) / 2.0, o.size, .{ replay: o.replay })
+    let rest = left
+    for cam in [p.rig.cam, p.rig.seen(half.zoom, half.yaw, half.pitch)] {
+        let view = scene.camera.view_of(cam)
+        for what in 0..3 {
+            if rest <= 0.5 { return }
+            let from = scene.terrain.now_ms()
+            match what {
+                0 => { let _ = p.terrain.pick(mut p.pal, over, cam, view, rest / 2.0) }
+                1 => { let _ = p.bed.pick(mut p.pal, cam, view, p.now, rest / 2.0) }
+                _ => { let _ = p.decor.pick(mut p.pal, cam, view, p.now, p.night, rest / 2.0) }
+            }
+            rest -= scene.terrain.now_ms() - from
+        }
+    }
+}
+
+/// A subject's label as it reads now.
+fn words_of(p: Picture, i: u64) -> str {
+    let b = p.branches[i]
+    app.garden_labels.label_text(b.name, b.minutes, i.to_i64() == p.hot || i.to_i64() == p.pinned)
+}
+
+/// Finds each label's cell for the frame just drawn. `share` is how much of the labels the opening shows yet.
+priv fn place_labels(mut p: Picture, grow: f64, share: f64) -> Vec<scene.Label> {
+    let out: Vec<scene.Label> = []
+    let .Some(shape) = std.mem.take(mut p.shape) else { return out }
+    let wants: Vec<scene.labels.Want> = []
+    let light: Map<u32, f64> = Map.new()
+    for a in shape.anchors {
+        if grow < a.birth + LABEL_GROWN || share <= 0.0 || a.subject.to_u64() >= p.branches.len() { continue }
+        let .Some((col, row, depth)) = p.raster.cell_of(a.at.x, a.at.y, a.at.z) else { continue }
+        // Far off, the tree thins out to black. Its labels dim with it and go when its crown has no light left.
+        let lit = app.garden_labels.label_light(depth, p.rig.cam.far_from, p.rig.cam.far_depth)
+        if lit <= 0.0 { continue }
+        light.insert(a.subject, lit * share)
+        let text = words_of(p, a.subject.to_u64())
+        wants.push(.{ id: a.subject, col, row, cells: p.raster.cells_of(text).to_i32(), weight: p.branches[a.subject.to_u64()].points })
+    }
+    p.shape = .Some(move shape)
+    p.placed = scene.labels.layout(wants, p.raster.cols.to_i32(), p.raster.rows.to_i32(), mut p.held)
+    for at in p.placed {
+        let lit = light.lookup(at.id) ?? 0.0
+        let colour = scene.raster.pack(scene.skin.subject_glow(p.branches[at.id.to_u64()].color), 1.0)
+        out.push(.{ col: at.col, row: at.row, text: words_of(p, at.id.to_u64()), rgb: app.garden_labels.dim(colour, lit), light: lit })
+    }
+    // The view can move under a pointer at rest, so what it is on is asked again after every layout.
+    p.hover()
+    out
+}
+
+/// The cells the animals keep from resting over: the composer and all below it, the labels, and the limbs glinting now.
+priv fn kept_clear(p: Picture) -> Vec<scene.herd.Box> {
+    let out: Vec<scene.herd.Box> = []
+    let k = p.scale.to_f64()
+    let cw = p.cw
+    let ch = p.ch
+    if p.covered > 0.0 {
+        let wide = p.w.to_f64() / k
+        let bar = app.theme.COMPOSER_W.to_f64().min(wide - app.theme.RAIL.to_f64() * 2.0)
+        let left = (wide - bar) / 2.0
+        let high = p.h.to_f64() / k - COMPOSER_BAND
+        out.push(.{
+            c0: ((left * k - p.raster.origin_x.to_f64()) / cw).floor(), r0: ((high * k - p.raster.origin_y.to_f64()) / ch).floor(),
+            c1: (((left + bar) * k - p.raster.origin_x.to_f64()) / cw).ceil(), r1: ((p.h.to_f64() - p.raster.origin_y.to_f64()) / ch).ceil(),
+        })
+    }
+    for l in p.placed { out.push(.{ c0: (l.col - 1).to_f64(), r0: l.row.to_f64(), c1: (l.col + l.cells).to_f64(), r1: l.row.to_f64() }) }
+    if p.lit_at is .None || p.lit.len() == 0 { return out }
+    let .Some(shape) = p.shape else { return out }
+    let (c0, r0, c1, r1) = (std.f64.INFINITY, std.f64.INFINITY, std.f64.NEG_INFINITY, std.f64.NEG_INFINITY)
+    for limb in shape.limbs {
+        if !p.lit.contains(limb.id) { continue }
+        for n in limb.nodes {
+            let .Some((col, row, _)) = p.raster.cell_of(n.p.x, n.p.y, n.p.z) else { continue }
+            c0 = c0.min(col)
+            r0 = r0.min(row)
+            c1 = c1.max(col)
+            r1 = r1.max(row)
+        }
+    }
+    if c0 <= c1 { out.push(.{ c0: c0 - LIT_ROOM, r0: r0 - LIT_ROOM, c1: c1 + LIT_ROOM, r1: r1 + LIT_ROOM }) }
+    out
+}
+
+/// What the last frame drew and what is kept, for --fps.
+priv fn seen_counts(p: Picture, grow: f64) -> str {
+    let r = p.raster
+    let cam = p.rig.cam
+    "grow ${app.garden_gauge.fixed(grow)}, ${r.drawn} of ${r.tris} triangles, ${r.verts} vertices, ${r.filled} of ${r.cols}x${r.rows} cells, ramp ${r.glyphs}, ${p.cw.to_i64()}x${p.ch.to_i64()} px cells, plots ${p.terrain.shown[0]} full ${p.terrain.shown[1]} light ${p.terrain.shown[2]} bare, plants ${p.bed.shown.0} full ${p.bed.shown.1} light of ${p.bed.count()} (${p.bed.verts} vertices kept), decorations ${p.decor.shown.0} full ${p.decor.shown.1} light of ${p.decor.count()} (${p.decor.verts} vertices kept), animals ${p.herd.count()}, cache ${p.terrain.pieces()} meshes ${p.terrain.verts} of ${scene.terrain.CAP_VERTS} vertices, ${p.terrain.tiles_held()} of ${scene.terrain.CAP_TILES} tiles, at ${app.garden_gauge.fixed(cam.target.x)} ${app.garden_gauge.fixed(cam.target.z)}"
+}

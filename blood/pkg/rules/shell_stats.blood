@@ -1,0 +1,308 @@
+/// The Stats panel (2.10): its ranges and tabs, the keys that move among tabs and marks, dates in words, what stands under a chart along time, the term's
+/// date field, and the words and tile layout it needs.
+///
+/// A range is its id, as `STATS_RANGE_IDS` lists them. Dates are local "YYYY-MM-DD".
+namespace rules.shell_stats
+
+/// The ranges, in the order the panel offers them, and their labels.
+pub const STATS_RANGE_IDS: [str; 6] = ["today", "7d", "30d", "term", "all", "custom"]
+pub const STATS_RANGE_LABELS: [str; 6] = ["Today", "7 days", "30 days", "Term", "All", "Custom"]
+
+/// The nine views, in the order of their tabs, and their labels.
+pub const STATS_TAB_IDS: [str; 9] = ["overview", "subjects", "trend", "lockin", "blocked", "rhythm", "distraction", "garden", "records"]
+pub const STATS_TAB_LABELS: [str; 9] = ["Overview", "Subjects", "Trend", "Lock-in", "Blocked", "Rhythm", "Distraction", "Garden", "Records"]
+
+/// The tab a key ("ArrowRight", "Home" and so on) moves to from tab `i` of `n`: Left and Right go round, Home and End to the ends. None for any other key.
+pub fn step_tab(i: i64, n: i64, key: str) -> Option<i64> {
+    if key == "ArrowRight" { return .Some((i + 1) % n) }
+    if key == "ArrowLeft" { return .Some((i - 1 + n) % n) }
+    if key == "Home" { return .Some(0) }
+    if key == "End" { return .Some(n - 1) }
+    .None
+}
+
+/// How a chart's marks lie: in a row, on a calendar (a week a column, Monday on top), or on a weekday by hour grid.
+@derive(Copy, Eq, Show)
+pub enum MarkLayout { Row, Weeks, Hours }
+
+/// How far an arrow key moves among the marks.
+priv fn key_step(layout: rules.shell_stats.MarkLayout, key: str) -> Option<i64> {
+    let (left, right, up, down): (i64, i64, i64, i64) = match layout {
+        .Row => (-1, 1, -1, 1),
+        .Weeks => (-7, 7, -1, 1),
+        .Hours => (-1, 1, -24, 24),
+    }
+    if key == "ArrowLeft" { return .Some(left) }
+    if key == "ArrowRight" { return .Some(right) }
+    if key == "ArrowUp" { return .Some(up) }
+    if key == "ArrowDown" { return .Some(down) }
+    .None
+}
+
+/// The mark an arrow key picks next in a chart of `n`, from the one picked. Up and Down move in a row as Left and Right do; on a calendar Left and Right
+/// move a week; on the hour grid Up and Down move a weekday, and Left and Right stay in it. With nothing picked, a key picks the first mark, or the last
+/// one with Left, Up or End. At an edge it stays. None for any other key, or no marks.
+pub fn step_mark(layout: rules.shell_stats.MarkLayout, picked: Option<i64>, n: i64, key: str) -> Option<i64> {
+    if n <= 0 { return .None }
+    if key == "Home" { return .Some(0) }
+    if key == "End" { return .Some(n - 1) }
+    let .Some(step) = key_step(layout, key) else { return .None }
+    let at: i64 = picked ?? -1
+    if picked.is_none() || at >= n { return .Some(if step < 0 { n - 1 } else { 0 }) }
+    let next = at + step
+    if next < 0 || next >= n { return .Some(at) }
+    if layout == .Hours && (step == 1 || step == -1) && std.i64.div_floor(next, 24) != std.i64.div_floor(at, 24) { return .Some(at) }
+    .Some(next)
+}
+
+// ---- dates in words ----
+
+priv fn weekday_short(day: str) -> str { rules.shell_onboard.WEEKDAYS_SHORT[(base.zone.weekday_of(day) - 1).to_u64()].clone() }
+
+/// A local date with its weekday: "Mon 21 Dec 2026".
+pub fn day_words(day: str) -> str { "${weekday_short(day)} ${rules.shell_collection.day_text(day)}" }
+
+/// Two local dates, ends included, saying each month and year once: "14 to 20 Dec 2026", "30 Nov to 6 Dec 2026", "28 Dec 2026 to 3 Jan 2027".
+pub fn span_text(from: str, to: str) -> str {
+    if from == to { return rules.shell_collection.day_text(to) }
+    let words = rules.shell_collection.day_text(from).split(" ")
+    let same: str = if from.len() >= 7 && to.len() >= 7 && from[0..7] == to[0..7] {
+        words[0].clone()
+    } else if words.len() == 3 && from.len() >= 4 && to.len() >= 4 && from[0..4] == to[0..4] {
+        "${words[0]} ${words[1]}"
+    } else {
+        std.text.join(words, " ")
+    }
+    "$same to ${rules.shell_collection.day_text(to)}"
+}
+
+/// What a point of a chart along time stands for.
+@derive(Copy, Eq, Show)
+pub enum Unit { Day, Week }
+
+/// A day, or the days of a week that a range holds.
+@derive(Eq, Show)
+pub struct DateSpan { from: str, to: str }
+
+/// A day's or a week's name in a readout.
+pub fn bucket_text(from: str, to: str, unit: rules.shell_stats.Unit) -> str {
+    match unit { .Day => rules.shell_stats.day_words(from), .Week => rules.shell_stats.span_text(from, to) }
+}
+
+/// The digits of a date from `at`, as a number; 0 when they are not there.
+priv fn part(day: str, at: u64, len: u64) -> i64 {
+    let b: [u8] = day
+    let n: i64 = 0
+    if at + len > b.len() { return 0 }
+    for i in at..at + len {
+        if b[i] < '0' || b[i] > '9' { return 0 }
+        n = n * 10 + (b[i] - '0').to_i64()
+    }
+    n
+}
+
+/// "14 Dec".
+priv fn short_date(day: str) -> str {
+    let words = rules.shell_collection.day_text(day).split(" ")
+    if words.len() < 2 { return day.clone() }
+    "${words[0]} ${words[1]}"
+}
+
+/// What stands under a chart along time, one for each point, none where nothing does. Up to 10 days: every day, "Mon 21". More days: the Mondays,
+/// "14 Dec". Weeks: the ones a month starts in, January by its year; past 60 weeks only a quarter's months, and past 4 years only the years.
+pub fn time_ticks(points: [rules.shell_stats.DateSpan], unit: rules.shell_stats.Unit) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = []
+    let n = points.len()
+    if unit == .Day {
+        let few = n <= 10
+        for i in 0..n {
+            let from = points[i].from.clone()
+            if few {
+                out.push(.Some("${weekday_short(from)} ${part(from, 8, 2)}"))
+            } else if base.zone.weekday_of(from) == 1 {
+                out.push(.Some(short_date(from)))
+            } else {
+                out.push(.None)
+            }
+        }
+        return out
+    }
+    let every: i64 = if n > 208 { 12 } else if n > 60 { 3 } else { 1 }
+    for i in 0..n {
+        let from: view str = points[i].from
+        let to: view str = points[i].to
+        let starts = part(from, 8, 2) == 1 || (from.len() >= 7 && to.len() >= 7 && from[0..7] != to[0..7])
+        let month = part(to, 5, 2) - 1
+        if !starts || month < 0 || month % every != 0 {
+            out.push(.None)
+        } else if month == 0 {
+            out.push(.Some(to[0..4].clone()))
+        } else {
+            out.push(.Some(rules.shell_collection.MONTHS[month.to_u64()].clone()))
+        }
+    }
+    out
+}
+
+// ---- the dates the user picks ----
+
+/// The earliest date the panel takes: a year still being typed ("0202") is before it, and is not asked for or saved.
+pub const EARLIEST_TYPED: str = "1970-01-01"
+
+priv fn before(a: str, b: str) -> bool { a.cmp(b) == .Less }
+
+/// Whether a date field's value is a whole date the user can mean: not empty, not a year half typed, not after today.
+pub fn typed_day(value: str, today: str) -> bool {
+    let b: [u8] = value
+    if b.len() != 10 { return false }
+    for i in 0..10 {
+        let ok = if i == 4 || i == 7 { b[i] == '-' } else { b[i] >= '0' && b[i] <= '9' }
+        if !ok { return false }
+    }
+    !before(value, rules.shell_stats.EARLIEST_TYPED) && !before(today, value)
+}
+
+/// What to do with the term's date.
+@derive(Copy, Eq, Show)
+pub enum TermStep { Save, Refuse, Back }
+
+/// Save it (an emptied field clears it), refuse a day after today, or go back to the saved one (half typed, or the same).
+priv fn term_step(value: str, saved: str, today: str, partial: bool) -> rules.shell_stats.TermStep {
+    if value == saved || (value == "" && partial) { return .Back }
+    if value == "" || rules.shell_stats.typed_day(value, today) { return .Save }
+    if before(today, value) { .Refuse } else { .Back }
+}
+
+/// An edit of the term's date. A typed date is a date after every key, so it is settled only on Enter or on leaving the field; one from the calendar is
+/// settled at once. A calendar may give a date for every month passed on the way, so `before` keeps what stood before the edit, and `sent` what was last
+/// saved.
+@derive(Eq, Show)
+pub struct TermEdit { typing: bool, before: str, sent: str }
+
+/// The field was pressed: a new edit of what is saved now.
+pub fn term_opened(saved: str) -> rules.shell_stats.TermEdit { rules.shell_stats.TermEdit { typing: false, before: saved.clone(), sent: saved.clone() } }
+
+/// A key was pressed in the field: from here on it is typed, and what the calendar saved before that stands.
+pub fn term_typed(move edit: rules.shell_stats.TermEdit) -> rules.shell_stats.TermEdit {
+    if edit.typing { return edit }
+    rules.shell_stats.TermEdit { typing: true, before: edit.sent.clone(), sent: edit.sent.clone() }
+}
+
+/// The date in the field, settled: what to do, what to save if anything, and the edit from here on.
+@derive(Eq, Show)
+pub struct Settled { step: rules.shell_stats.TermStep, save: Option<str>, edit: rules.shell_stats.TermEdit }
+
+/// Settles the field. A refused date brings back the one from before the edit when the calendar saved others on the way. `partial` is the field saying some
+/// of its parts are filled in and some are not.
+pub fn term_settle(move edit: rules.shell_stats.TermEdit, value: str, saved: str, today: str, partial: bool) -> rules.shell_stats.Settled {
+    let step = term_step(value, saved, today, partial)
+    if step == .Save {
+        edit.sent = value.clone()
+        if edit.typing { edit.before = value.clone() }
+        return rules.shell_stats.Settled { step, save: .Some(value.clone()), edit }
+    }
+    if step == .Refuse && edit.sent != edit.before {
+        edit.sent = edit.before.clone()
+        let back = edit.before.clone()
+        return rules.shell_stats.Settled { step, save: .Some(back), edit }
+    }
+    rules.shell_stats.Settled { step, save: .None, edit }
+}
+
+/// Whether a custom range has a year still being typed: no range yet, rather than two thousand years. `from` and `to` are "" when not given.
+pub fn half_typed(range: str, from: str, to: str) -> bool {
+    range == "custom" && (before(from, rules.shell_stats.EARLIEST_TYPED) || before(to, rules.shell_stats.EARLIEST_TYPED))
+}
+
+/// What the panel asks for while the range is not known yet.
+pub fn range_ask(range: str, from: str, to: str, today: str) -> str {
+    if range == "term" { return "Pick the day your term started." }
+    let b: [u8] = from
+    let dated = b.len() >= 4 && b[0] >= '0' && b[0] <= '9' && b[1] >= '0' && b[1] <= '9' && b[2] >= '0' && b[2] <= '9' && b[3] >= '0' && b[3] <= '9'
+    if dated && before(today, from) { return "That starts after today. Pick an earlier day." }
+    let earliest = rules.shell_stats.EARLIEST_TYPED
+    if !before(from, earliest) && !before(to, earliest) && before(to, from) { return "The first day is after the last. Swap them." }
+    "Pick the first and the last day."
+}
+
+// ---- the filters ----
+
+/// The section and subject a query picks. None: every one.
+@derive(Eq, Show)
+pub struct Picked { section_id: Option<str>, subject_id: Option<str> }
+
+/// What the filters offer a query: the ids of the sections and of the subjects.
+@derive(Eq, Show)
+pub struct Offered { sections: Vec<str>, subjects: Vec<str> }
+
+priv fn lost(id: Option<str>, list: [str]) -> bool {
+    let .Some(x) = id else { return false }
+    for have in list {
+        if have == x { return false }
+    }
+    true
+}
+
+/// The picks without a section or subject the filters no longer offer (merged away, or deleted with no time), and without a subject that is not in the
+/// section picked any more (moved to another since, as picking a section clears one). `offer` gives what the filters offer some picks. Equal to the picks
+/// given when nothing changes.
+pub fn keep_offered(picked: rules.shell_stats.Picked, offer: |rules.shell_stats.Picked| -> rules.shell_stats.Offered) -> rules.shell_stats.Picked {
+    let kept = picked.clone()
+    let first = offer(picked.clone())
+    if lost(kept.section_id, first.sections) { kept.section_id = .None }
+    let second = offer(kept.clone())
+    if lost(kept.subject_id, second.subjects) { kept.subject_id = .None }
+    kept
+}
+
+// ---- words ----
+
+/// Where an export went: a full path, or only the name it was offered under.
+pub fn saved_text(where: str) -> str {
+    if where.contains("/") || where.contains("\\") { "Saved to $where" } else { "Saved as $where" }
+}
+
+/// One of something, or several: "1 session", "12 sessions". `many` is the word with an s when none is given.
+pub fn count_text(n: i64, one: str, many: Option<str>) -> str {
+    let word: str = if n == 1 {
+        one.clone()
+    } else if many is .Some(m) {
+        m.clone()
+    } else {
+        "${one}s"
+    }
+    "$n $word"
+}
+
+// ---- stat tiles ----
+
+/// The widest a tile needs to be for its note.
+pub const TILE_NOTE_MAX: i64 = 30
+
+/// One layout of stat tiles at a width: how many stand in the first row, and how wide the first tile is.
+@derive(Copy, Eq, Show)
+pub struct TileRow { across: i64, width: i64 }
+
+/// The width in cells to lay stat tiles out at so they stand in even rows (six as 6, 3, 2 or 1 across, never 4 and 2), each wide enough for its note where
+/// the width allows: the widest grid no wider than `cols` that does it. Tiles never stand in one column to make room for a note while two fit side by side:
+/// the note is cut then, and the readout has it whole. `widest_note` is the longest note in cells, `count` the number of tiles, and `layout` lays the
+/// tiles out at a width.
+pub fn even_cols(cols: i64, widest_note: i64, count: i64, layout: |i64| -> rules.shell_stats.TileRow) -> i64 {
+    let want = std.num.max(0, widest_note) + 2
+    let even: i64 = 0
+    let found = false
+    let c = cols
+    while c >= 36 {
+        let row = layout(c)
+        if row.across != 0 && count % row.across == 0 {
+            if found && row.across == 1 { break }
+            if row.width >= std.num.min(rules.shell_stats.TILE_NOTE_MAX, want) { return c }
+            if !found {
+                even = c
+                found = true
+            }
+        }
+        c -= 1
+    }
+    if found { even } else { cols }
+}

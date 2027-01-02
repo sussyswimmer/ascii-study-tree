@@ -1,0 +1,736 @@
+/// A made-up garden, for a look at the screens without studying and for their tests: `--sample` shows it, and nothing of it is ever written down.
+/// It is the same garden for the same clock. What the screens ask of it works as far as it needs to for them to be seen: a session starts and stops,
+/// a name or a setting changes, a rule is turned off. It is not the store, and no rule of Tilth is tried on it.
+namespace app.sample
+
+const MINUTE: i64 = 60000
+const HOUR: i64 = 3600000
+const DAY: i64 = 86400000
+
+/// What the garden is made from, and everything that changes as it is used.
+pub struct World {
+    pub garden: rules.Garden
+    pub rulebook: Vec<rules.Rule>
+    pub inbox: Vec<rules.InboxSession>
+    pub trash: rules.Trash
+    pub desktop: rules.Desktop
+    pub link: rules.LinkState
+    /// What is told as new since the garden was last seen, until it is marked seen (the moment "news").
+    pub fresh: Option<rules.WhatsNew> = .None
+    /// How many ids have been given.
+    made: i64 = 0
+}
+
+priv fn sections() -> Vec<rules.Section> {
+    [
+        rules.Section { id: "sec-1", name: "Sciences", sort: 0 }
+        rules.Section { id: "sec-2", name: "Languages", sort: 1 }
+        rules.Section { id: "sec-3", name: "Practice tests", sort: 2 }
+    ]
+}
+
+priv fn a_subject(id: str, section: str, name: str, color: str, sort: i64, points: i64, move week: Vec<i64>, now: i64) -> rules.Subject {
+    let sum: i64 = 0
+    let ago: Option<i64> = .None
+    for i in 0..week.len() {
+        sum += week[i]
+        if week[i] > 0 && ago is .None { ago = .Some(i.to_i64()) }
+    }
+    rules.Subject {
+        id: id.clone(), name: name.clone(), color: color.clone(), sort, points, week, minutes7d: sum
+        section_id: if section == "" { .None } else { .Some(section.clone()) }
+        archived: false
+        last_studied_at: match ago { .Some(d) => .Some(now - d * DAY - 2 * HOUR), .None => if points > 0 { .Some(now - 11 * DAY) } else { .None } }
+    }
+}
+
+priv fn subjects(now: i64) -> Vec<rules.Subject> {
+    let out = [
+        a_subject("sub-1", "sec-1", "Economics", "#A63A2B", 0, 2140, [72, 95, 0, 50, 110, 0, 40], now)
+        a_subject("sub-2", "sec-1", "Mathematics", "#2F4A8A", 1, 1630, [0, 45, 60, 0, 25, 0, 0], now)
+        a_subject("sub-3", "sec-1", "Biology", "#1F6B52", 2, 410, [0, 0, 0, 0, 30, 20, 0], now)
+        a_subject("sub-4", "sec-2", "中文", "#7A3B73", 0, 760, [0, 35, 0, 0, 0, 0, 30], now)
+        a_subject("sub-5", "sec-2", "Français avancé", "#1E6478", 1, 95, [0, 0, 0, 0, 0, 0, 0], now)
+        a_subject("sub-6", "sec-3", "Reading and Writing", "#855510", 0, 320, [0, 0, 25, 0, 0, 0, 0], now)
+        a_subject("sub-7", "", "Chess", "#56682A", 0, 0, [0, 0, 0, 0, 0, 0, 0], now)
+        a_subject("sub-8", "sec-3", "An old subject", "#A83660", 1, 140, [0, 0, 0, 0, 0, 0, 0], now)
+    ]
+    out[7].archived = true
+    out
+}
+
+priv fn unlock(kind: rules.UnlockKind, id: str, at: i64) -> rules.Unlock { rules.Unlock { kind, ref_id: id.clone(), at } }
+
+/// Species by their place in the catalogue, one plant each, oldest first: some of every rarity, and some of them twice.
+priv fn planted() -> Vec<u64> { [0, 1, 6, 0, 2, 7, 3, 12, 1, 8, 4, 17, 2, 9, 13, 5, 0, 10, 18, 21] }
+
+pub fn World.new(now: i64, zone: base.zone.Zone) -> World {
+    let species = rules.plants.species_catalog().species
+    let plants: Vec<rules.Plant> = []
+    let unlocks: Vec<rules.Unlock> = []
+    let found: Set<str> = Set.new()
+    let which = planted()
+    for i in 0..which.len() {
+        let s: view rules.plants.Species = species[which[i]]
+        let at = now - (which.len() - i).to_i64() * 2 * DAY
+        plants.push(rules.Plant { id: "plant-${i}", session_id: "ses-${i}", species: s.id.clone(), rarity: s.rarity, slot: i.to_i64(), planted_at: at })
+        if !found.contains(s.id) {
+            found.insert(s.id.clone())
+            unlocks.push(unlock(.Species, s.id, at))
+        }
+    }
+    for id in ["snail", "butterfly", "rabbit", "bird", "cat", "fox"] { unlocks.push(unlock(.Animal, id, now - 12 * DAY)) }
+    for id in ["bench", "lantern", "fence", "pond", "birdbath", "beehive"] { unlocks.push(unlock(.Decor, id, now - 6 * DAY)) }
+    rules.plants.sort_unlocks(mut unlocks)
+    let settings: Map<str, str> = Map.new()
+    settings.insert("onboarded", "1")
+    settings.insert("tour.done", "1")
+    let today = zone.day(now)
+    let goals = rules.streak.default_goals()
+    World {
+        garden: rules.Garden {
+            seed: 20261221u32, total_points: 5495
+            sections: sections(), subjects: subjects(now)
+            open_session: .None, start_subject_id: .Some("sub-1")
+            settings
+            today: rules.Today { date: today.clone(), focused_s: 72 * 60, goal_s: rules.streak.goal_seconds_on(today, goals), streak_day: false }
+            streak: rules.Streak { current: 6, best: 14, freeze_left: 1 }
+            goals, plants, unlocks
+            animals_max: 3
+            visit: .None
+            stretch_s: 0
+            inbox_count: 3
+            tracker: rules.Tracker { on: true, available: true, titles: .On }
+        }
+        rulebook: the_rules()
+        inbox: an_inbox(now)
+        trash: rules.Trash {
+            sections: []
+            subjects: [rules.Deleted { row: a_subject("sub-9", "sec-2", "Latin", "#855510", 2, 60, [0, 0, 0, 0, 0, 0, 0], now), deleted_at: now - 3 * DAY }]
+            rules: []
+        }
+        desktop: a_desktop(false)
+        link: rules.LinkState { phase: .Off, browser: .Some("Chrome"), away: false, stuck: false, lost: false, returns: 0, keys: "Ctrl+Alt+Shift+U" }
+    }
+}
+
+/// The rules a garden starts with, and two of a subject's own.
+pub fn the_rules() -> Vec<rules.Rule> {
+    let seeds: Vec<rules.RuleInput> = try { rules.engine.seed_rules()? } catch { _ => [] }
+    seeds.push(rules.RuleInput { kind: .Map, match_on: .Title, pattern: "macro|micro|IS-LM", label: "Economics", subject_id: .Some("sub-1") })
+    seeds.push(rules.RuleInput { kind: .Map, match_on: .Title, pattern: "HSK|中文", label: "中文", subject_id: .Some("sub-4") })
+    let out: Vec<rules.Rule> = []
+    for i in 0..seeds.len() { out.push(a_rule("rule-${i + 1}", i.to_i64(), seeds[i].clone())) }
+    out
+}
+
+priv fn a_rule(id: str, sort: i64, move r: rules.RuleInput) -> rules.Rule {
+    rules.Rule {
+        id: id.clone(), sort, kind: r.kind, match_on: r.match_on, pattern: r.pattern.clone(), label: r.label.clone()
+        subject_id: r.subject_id, enabled: r.enabled, flag: r.flag
+    }
+}
+
+/// Three sessions that wait: one with its subject, one unsorted, and one whose subject is archived.
+pub fn an_inbox(now: i64) -> Vec<rules.InboxSession> {
+    [
+        waiting("inb-1", .Some("sub-1"), now - DAY - 3 * HOUR, [25, 31, 12])
+        waiting("inb-2", .None, now - 6 * HOUR, [14, 9])
+        waiting("inb-3", .Some("sub-8"), now - 2 * HOUR, [41])
+    ]
+}
+
+/// A session of runs so many minutes long, four minutes apart.
+priv fn waiting(id: str, move subject: Option<str>, start: i64, lengths: Vec<i64>) -> rules.InboxSession {
+    let t = start
+    let focused: i64 = 0
+    let longest: i64 = 0
+    let runs: Vec<rules.Run> = []
+    for m in lengths {
+        runs.push(rules.Run { started_at: t, ended_at: t + m * MINUTE })
+        focused += m * 60
+        if m * 60 > longest { longest = m * 60 }
+        t += (m + 4) * MINUTE
+    }
+    let gaps = lengths.len().to_i64() - 1
+    rules.InboxSession {
+        id: id.clone(), subject_id: move subject, started_at: start, ended_at: t - 4 * MINUTE, focused_s: focused
+        idle_s: 150 * gaps, distracted_s: 90 * gaps, longest_run_s: longest, runs
+    }
+}
+
+pub fn some_apps() -> Vec<rules.App> {
+    let names = ["Firefox", "Google Chrome", "Discord", "Files", "LibreOffice Writer", "Obsidian", "Spotify", "Steam", "Terminal", "Visual Studio Code"]
+    let keys = ["firefox", "chrome", "discord", "nautilus", "soffice", "obsidian", "spotify", "steam", "gnome-terminal", "code"]
+    let out: Vec<rules.App> = []
+    for i in 0..names.len() { out.push(rules.App { name: names[i].clone(), key: keys[i].clone() }) }
+    out
+}
+
+priv fn key(action: rules.HotkeyAction, keys: str, move problem: Option<str>) -> rules.Hotkey { rules.Hotkey { action, keys: keys.clone(), problem } }
+
+pub fn a_desktop(mac: bool) -> rules.Desktop {
+    rules.Desktop {
+        tray: true, widget_on: false, close_to_tray: true, mac
+        autostart: rules.Autostart { on: true, available: true }
+        hotkeys: [
+            key(.Toggle, if mac { "Cmd+Opt+G" } else { "Ctrl+Alt+G" }, .None)
+            key(.Open, "", .None)
+            key(.Widget, "Ctrl+Alt+W", .Some("Another app is using it."))
+            key(.Link, if mac { "Cmd+Opt+Shift+U" } else { "Ctrl+Alt+Shift+U" }, .None)
+        ]
+        notify: rules.Notify { plant: true, goal: true, streak: true, quiet: "22:00-08:00" }
+        titles_list: if mac { .Some(.Accessibility) } else { .None }
+    }
+}
+
+/// Everything the what's-new card can say, all at once.
+pub fn some_news(now: i64) -> rules.WhatsNew {
+    rules.WhatsNew {
+        since: now - 9 * HOUR
+        plants: [
+            rules.NewPlant { species: "moonflower", rarity: .Rare, is_new: true }
+            rules.NewPlant { species: "clover", rarity: .Common, is_new: false }
+        ]
+        branches: [
+            rules.GrownBranch { subject_id: "sub-1", name: "Economics", color: "#A63A2B", from: 1700, to: 2140 }
+            rules.GrownBranch { subject_id: "sub-4", name: "中文", color: "#7A3B73", from: 752, to: 760 }
+        ]
+        animals: ["fox"], decor: ["beehive"], freezes_used: 1, streak_ended: .None, inbox: 3
+    }
+}
+
+/// 120 days of study for the Stats screen, the last of them today: most days have one to three sessions, some have none, and the days of a garden keep
+/// their goals.
+pub fn figures(w: World, now: i64, zone: base.zone.Zone) -> rules.StatsData {
+    let rng = base.Rng.new(7u32)
+    let g: view rules.Garden = w.garden
+    let today = zone.day(now)
+    let sessions: Vec<rules.StatsSession> = []
+    let daily: Vec<rules.StatsDaily> = []
+    let blocked = ["rule-7", "rule-8", "rule-9", "rule-11", "rule-13"]
+    for back in 0..120 {
+        let date = base.zone.add_days(today, back.to_i64() - 119)
+        let start = zone.day_start(date)
+        let sum: i64 = 0
+        let many = (rng.next() * 3.6).to_i64()
+        for k in 0..many {
+            let at = start + (8 + k * 4) * HOUR + (rng.next() * 100.0).to_i64() * MINUTE
+            if at > now - 2 * HOUR { continue }
+            let t = at
+            let focused: i64 = 0
+            let idle: i64 = 0
+            let away: i64 = 0
+            let runs: Vec<rules.StatsRun> = []
+            let blocks: Vec<rules.StatsBlock> = []
+            for n in 0..1 + (rng.next() * 3.0).to_i64() {
+                let run = 6 + (rng.next() * rng.next() * 95.0).to_i64()
+                let slept = rng.next() < 0.06
+                runs.push(rules.StatsRun { started_at: t, ended_at: t + run * MINUTE, ended_by: .Some(if slept { "sleep" } else if n % 2 == 0 { "idle" } else { "distract" }) })
+                focused += run * 60
+                t += run * MINUTE
+                if rng.next() < 0.5 {
+                    let back_to_it = rng.next() < 0.6
+                    blocks.push(rules.StatsBlock {
+                        rule_id: blocked[(rng.next() * 5.0).to_u64()].clone(), at: t
+                        response: .Some(if back_to_it { .Back } else if rng.next() < 0.6 { .Allow5 } else { .Ignored }), responded_at: .Some(t + 4000)
+                    })
+                    away += 110
+                    t += 110000
+                }
+                idle += 170
+                t += 170000
+            }
+            if focused < 600 { continue }
+            let s = g.subjects[(rng.next() * rng.next() * 6.99).to_u64()]
+            sessions.push(rules.StatsSession {
+                id: "st-${back}-${k}", subject_id: s.id.clone(), source: if rng.next() < 0.3 { .Auto } else { .Manual }, open: false
+                started_at: at, ended_at: t, focused_s: focused, idle_s: idle, distracted_s: away
+                days: [rules.StatsDay { date: date.clone(), focused_s: focused }], runs, blocks
+            })
+            sum += focused
+        }
+        let goal = rules.streak.goal_seconds_on(date, g.goals)
+        daily.push(rules.StatsDaily { date: date.clone(), focused_s: sum, goal_s: goal, streak_day: rules.streak.is_streak_day(sum, goal), freeze_used: false })
+    }
+    let named: Vec<rules.StatsRule> = []
+    for r in w.rulebook { named.push(rules.StatsRule { id: r.id.clone(), label: r.label.clone(), deleted: false }) }
+    let parts: Vec<rules.StatsSection> = []
+    for s in g.sections { parts.push(rules.StatsSection { id: s.id.clone(), name: s.name.clone(), sort: s.sort, deleted: false }) }
+    let of: Vec<rules.StatsSubject> = []
+    for s in g.subjects {
+        of.push(rules.StatsSubject { id: s.id.clone(), section_id: s.section_id.clone(), name: s.name.clone(), color: s.color.clone(), sort: s.sort, archived: s.archived, deleted: false, points: s.points })
+    }
+    rules.StatsData { now, today, sections: parts, subjects: of, rules: named, sessions, daily }
+}
+
+priv fn World.id(mut w: World, kind: str) -> str {
+    w.made += 1
+    "${kind}-new-${w.made}"
+}
+
+priv fn World.subject_at(w: World, id: str) -> Option<u64> {
+    for i in 0..w.garden.subjects.len() { if w.garden.subjects[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn World.rule_at(w: World, id: str) -> Option<u64> {
+    for i in 0..w.rulebook.len() { if w.rulebook[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn World.waiting_at(w: World, id: str) -> Option<u64> {
+    for i in 0..w.inbox.len() { if w.inbox[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn World.plant(mut w: World, session: str, now: i64) -> rules.Planted {
+    let slot = w.garden.plants.len().to_i64()
+    w.garden.plants.push(rules.Plant { id: "plant-${slot}", session_id: session.clone(), species: "glow-cap", rarity: .Rare, slot, planted_at: now })
+    let found = false
+    for u in w.garden.unlocks { if u.ref_id == "glow-cap" { found = true } }
+    if !found { w.garden.unlocks.push(unlock(.Species, "glow-cap", now)) }
+    rules.Planted { id: "plant-${slot}", session_id: session.clone(), species: "glow-cap", rarity: .Rare, slot, planted_at: now, is_new: !found, luck: 1 }
+}
+
+/// What the sample says to a request, and what happened with it.
+pub fn World.answer(mut w: World, move ask: app.Ask, now: i64, zone: base.zone.Zone, mut news: Vec<app.News>) -> app.Answer {
+    match move ask {
+        .Look => .Good(.Done)
+        .Browser => .Good(.Done)
+        .System => .Good(.Done)
+        .Read => .Good(.Done)
+        .Tick => {
+            // A minute of study, credited from the first.
+            let .Some(open) = w.garden.open_session.clone() else { return .Good(.Done) }
+            let id = open.subject_id.clone() ?? ""
+            open.focused_s += 60
+            open.points += 1
+            w.garden.total_points += 1
+            w.garden.today.focused_s += 60
+            w.garden.stretch_s += 60
+            if w.subject_at(id) is .Some(i) { w.garden.subjects[i].points += 1 }
+            news.push(.Tick(rules.Tick { subject_id: id, points_delta: 1, total_points: w.garden.total_points, focused_s: open.focused_s }))
+            w.garden.open_session = .Some(move open)
+            .Good(.Done)
+        }
+
+        .CreateSection { name } => {
+            let s = rules.Section { id: w.id("sec"), name: try { rules.names.clean_name(name)? } catch { rules.names.Refused { message } => return .Bad(message) }, sort: w.garden.sections.len().to_i64() }
+            w.garden.sections.push(s.clone())
+            .Good(.Section(s))
+        }
+        .RenameSection { id, name } => {
+            for i in 0..w.garden.sections.len() { if w.garden.sections[i].id == id { w.garden.sections[i].name = name.clone() } }
+            .Good(.Done)
+        }
+        .DeleteSection { id } => {
+            w.garden.sections.retain(|s| s.id != id)
+            for i in 0..w.garden.subjects.len() { if w.garden.subjects[i].section_id == .Some(id.clone()) { w.garden.subjects[i].section_id = .None } }
+            .Good(.Done)
+        }
+        .CreateSubject { name, section_id, color } => {
+            let used: Vec<str> = []
+            for s in w.garden.subjects { if !s.archived { used.push(s.color.clone()) } }
+            let named = try { rules.names.clean_name(name)? } catch { rules.names.Refused { message } => return .Bad(message) }
+            let s = a_subject(w.id("sub"), section_id ?? "", named, color ?? rules.names.pick_color(used), 99, 0, [0, 0, 0, 0, 0, 0, 0], now)
+            w.garden.subjects.push(s.clone())
+            .Good(.Subject(s))
+        }
+        .UpdateSubject { id, patch } => {
+            let .Some(i) = w.subject_at(id) else { return .Bad("That subject is not in the garden.") }
+            if patch.name is .Some(n) { w.garden.subjects[i].name = try { rules.names.clean_name(n)? } catch { rules.names.Refused { message } => return .Bad(message) } }
+            if patch.color is .Some(c) { w.garden.subjects[i].color = c.clone() }
+            if patch.section_id is .Some(to) { w.garden.subjects[i].section_id = to.clone() }
+            .Good(.Subject(w.garden.subjects[i].clone()))
+        }
+        .ArchiveSubject { id, archived } => {
+            if w.subject_at(id) is .Some(i) { w.garden.subjects[i].archived = archived }
+            .Good(.Done)
+        }
+        .DeleteSubject { id } => {
+            if w.subject_at(id) is .Some(i) {
+                let row = try { w.garden.subjects.remove(i)? } catch { _ => return .Bad("That subject is not in the garden.") }
+                w.trash.subjects.push(rules.Deleted { row, deleted_at: now })
+            }
+            .Good(.Done)
+        }
+        .MergeSubjects { from_id, into_id } => {
+            let .Some(from) = w.subject_at(from_id) else { return .Bad("That subject is not in the garden.") }
+            let row = try { w.garden.subjects.remove(from)? } catch { _ => return .Bad("That subject is not in the garden.") }
+            let .Some(into) = w.subject_at(into_id) else { return .Bad("That subject is not in the garden.") }
+            w.garden.subjects[into].points += row.points
+            .Good(.Subject(w.garden.subjects[into].clone()))
+        }
+        .Reorder { kind, ids, section_id } => {
+            for n in 0..ids.len() {
+                match kind {
+                    .Sections => { for i in 0..w.garden.sections.len() { if w.garden.sections[i].id == ids[n] { w.garden.sections[i].sort = n.to_i64() } } }
+                    _ => {
+                        if w.subject_at(ids[n]) is .Some(i) {
+                            w.garden.subjects[i].sort = n.to_i64()
+                            w.garden.subjects[i].section_id = section_id.clone()
+                        }
+                    }
+                }
+            }
+            .Good(.Done)
+        }
+
+        .Start { subject_id, link, whole } => {
+            if whole || link is .Some(_) { w.link.phase = .On }
+            let open = rules.Session { id: w.id("ses"), subject_id: .Some(subject_id), started_at: now, focused_s: 0, points: 0, source: .Manual, idle_s: 0, distracted_s: 0, state: .Some(.Study) }
+            w.garden.open_session = .Some(open.clone())
+            news.push(.Changed)
+            .Good(.Session(open))
+        }
+        .Stop => {
+            let .Some(open) = w.garden.open_session.clone() else { return .Bad("No session is open.") }
+            w.garden.open_session = .None
+            w.garden.stretch_s = 0
+            w.link.phase = .Off
+            let planted = w.plant(open.id, now)
+            news.push(.Changed)
+            news.push(.Planted(planted.clone()))
+            .Good(.Stopped(rules.Stopped { session: move open, counted: true, planted: .Some(planted) }))
+        }
+        .Toggle => {
+            if w.garden.open_session is .Some(_) { return w.answer(.Stop, now, zone, mut news) }
+            let id = w.garden.start_subject_id.clone() ?? "sub-1"
+            w.answer(.Start { subject_id: id, link: .None, whole: false }, now, zone, mut news)
+        }
+
+        .Set { key, value } => {
+            if key == "animals.max" { w.garden.animals_max = rules.plants.parse_animals_max(rules.plants.animal_catalog(), value) ?? 3 }
+            if rules.streak.goal_weekday(key) is .Some(day) { w.garden.goals[day.to_u64()] = rules.streak.parse_goal(value) ?? 0 }
+            if key == "tracker.on" { w.garden.tracker.on = value == "1" }
+            if key == "notify.plant" { w.desktop.notify.plant = value == "1" }
+            if key == "notify.goal" { w.desktop.notify.goal = value == "1" }
+            if key == "notify.streak" { w.desktop.notify.streak = value == "1" }
+            if key == rules.desktop.QUIET_KEY { w.desktop.notify.quiet = value.clone() }
+            if key == rules.desktop.CLOSE_KEY { w.desktop.close_to_tray = value == "1" }
+            w.garden.settings.insert(key, value)
+            .Good(.Done)
+        }
+        .Trash => .Good(.Trash(w.trash.clone()))
+        .Restore { kind, id } => {
+            let _ = kind
+            let back: Vec<rules.Subject> = []
+            for d in w.trash.subjects { if d.row.id == id { back.push(d.row.clone()) } }
+            for d in w.trash.rules { if d.row.id == id { w.rulebook.push(d.row.clone()) } }
+            for d in w.trash.sections { if d.row.id == id { w.garden.sections.push(d.row.clone()) } }
+            w.trash.sections.retain(|d| d.row.id != id)
+            w.trash.subjects.retain(|d| d.row.id != id)
+            w.trash.rules.retain(|d| d.row.id != id)
+            for s in back { w.garden.subjects.push(s.clone()) }
+            .Good(.Done)
+        }
+
+        .Rules => .Good(.Rules(w.rulebook.clone()))
+        .CreateRule { input } => {
+            let r = a_rule(w.id("rule"), w.rulebook.len().to_i64(), move input)
+            w.rulebook.push(r.clone())
+            .Good(.Rule(r))
+        }
+        .UpdateRule { id, patch } => {
+            let .Some(i) = w.rule_at(id) else { return .Bad("That rule is not in the garden.") }
+            if patch.kind is .Some(v) { w.rulebook[i].kind = v }
+            if patch.match_on is .Some(v) { w.rulebook[i].match_on = v }
+            if patch.pattern is .Some(v) { w.rulebook[i].pattern = v.clone() }
+            if patch.label is .Some(v) { w.rulebook[i].label = v.clone() }
+            if patch.subject_id is .Some(v) { w.rulebook[i].subject_id = v.clone() }
+            if patch.enabled is .Some(v) { w.rulebook[i].enabled = v }
+            if patch.flag is .Some(v) { w.rulebook[i].flag = v }
+            .Good(.Rule(w.rulebook[i].clone()))
+        }
+        .DeleteRule { id } => {
+            if w.rule_at(id) is .Some(i) {
+                let row = try { w.rulebook.remove(i)? } catch { _ => return .Good(.Done) }
+                w.trash.rules.push(rules.Deleted { row, deleted_at: now })
+            }
+            .Good(.Done)
+        }
+        .ReorderRules { ids } => {
+            let out: Vec<rules.Rule> = []
+            for id in ids { if w.rule_at(id) is .Some(i) { if (try w.rulebook.remove(i)).ok() is .Some(x) { out.push(x.clone()) } } }
+            for r in w.rulebook { out.push(r.clone()) }
+            for i in 0..out.len() { out[i].sort = i.to_i64() }
+            w.rulebook = out
+            .Good(.Done)
+        }
+        .Apps => .Good(.Apps(some_apps()))
+        .Inbox => .Good(.Inbox(w.inbox.clone()))
+        .Resolve { id, action, subject_id, split_at } => {
+            let .Some(i) = w.waiting_at(id) else { return .Bad("That session is not in the inbox.") }
+            let planted: Option<rules.Planted> = .None
+            match action {
+                .Plant => {
+                    let gone = try { w.inbox.remove(i)? } catch { _ => return .Bad("That session is not in the inbox.") }
+                    let p = w.plant(gone.id, now)
+                    // A plant is told of wherever it was planted, as Stop tells of its own.
+                    news.push(.Planted(p.clone()))
+                    planted = .Some(move p)
+                }
+                .Discard => { let _ = (try w.inbox.remove(i)).ok() }
+                .Split => {
+                    let .Some(at) = split_at else { return .Bad("Pick a time inside the session.") }
+                    if !split_waiting(mut w, i, at) { return .Bad("Pick a time inside the session.") }
+                }
+                _ => { w.inbox[i].subject_id = subject_id }
+            }
+            w.garden.inbox_count = w.inbox.len().to_i64()
+            .Good(.Resolved(rules.Resolved { planted, sessions: w.inbox.clone() }))
+        }
+        .Lockin { response } => {
+            let _ = response
+            .Good(.Done)
+        }
+
+        .LinkDo { action } => {
+            w.link.phase = match action { .Relock => .On, _ => w.link.phase }
+            news.push(.Link)
+            .Good(.Link(w.link.clone()))
+        }
+        .SetUpLink => .Good(.Done)
+
+        .Stats => .Good(.Stats(figures(w, now, zone)))
+        .SaveCsv { name, text } => .Good(.Path("Downloads/${name} (${text.len()} characters)"))
+        .ExportJson => .Good(.Path("Downloads/tilth.json"))
+        .PickImport => .Good(.File { name: "tilth.json", text: "{}" })
+        .CheckImport { text } => if text == "" { .Bad("That file is not a Tilth export.") } else { .Good(.Import(rules.ImportSummary { exported_on: zone.day(now - 9 * DAY), subjects: 9, sessions: 214, focused_s: 131 * 3600 })) }
+        .ImportJson { text } => {
+            let _ = text
+            news.push(.Another)
+            .Good(.Done)
+        }
+
+        .Desktop => .Good(.Desktop(w.desktop.clone()))
+        .SetHotkey { action, keys } => {
+            for i in 0..w.desktop.hotkeys.len() {
+                if w.desktop.hotkeys[i].action == action { w.desktop.hotkeys[i] = rules.Hotkey { action, keys: keys.clone(), problem: .None } }
+            }
+            .Good(.Desktop(w.desktop.clone()))
+        }
+        .SetAutostart { on } => {
+            w.desktop.autostart.on = on
+            .Good(.Desktop(w.desktop.clone()))
+        }
+        .SetWidget { on } => {
+            w.desktop.widget_on = on
+            news.push(.Desktop)
+            .Good(.Desktop(w.desktop.clone()))
+        }
+        .RecordHotkey { on } => {
+            let _ = on
+            .Good(.Done)
+        }
+        .OpenGarden { compose } => {
+            if compose { news.push(.Compose) }
+            .Good(.Done)
+        }
+        .Quit => .Good(.Done)
+        .AskTitles => .Good(.Done)
+        .Restart => .Good(.Done)
+
+        .WhatsNew => .Good(.WhatsNew(w.fresh.clone()))
+        .MarkSeen => {
+            w.fresh = .None
+            .Good(.Done)
+        }
+        .Recover { action } => {
+            let _ = action
+            news.push(.Another)
+            .Good(.Done)
+        }
+    }
+}
+
+/// The sample at a moment that is worth a look: "session" (one is on, with idle and distracted time), "tracked" (the tracker found one), "idle", "distracted" and "clock" (a session as its last sample left it, or with none), "visitor" (a gold
+/// hare is here), "link" (a session locked to a link), "away" (the same, with the user in another app and the overlay over it), "lockin" (a blocked app is in front), "new" (a garden nobody has been in, so onboarding shows),
+/// "recovery", "recovery-busy" and "recovery-newer" (it cannot be opened), "mac" (a Mac that gives no window titles), "news" (the garden is seen again after hours away), "met" (today's goal is met).
+/// Any other word leaves the sample as it is.
+pub fn World.at_moment(mut w: World, moment: str, mut s: app.State) {
+    let now = s.wall_ms
+    match moment {
+        "session" => w.study(.Manual, now)
+        "tracked" => w.study(.Auto, now)
+        "idle" => w.study_in(.Some(.Idle), now)
+        "distracted" => w.study_in(.Some(.Distract), now)
+        "clock" => w.study_in(.None, now)
+        "visitor" => {
+            w.garden.visit = .Some(rules.Visit { visitor: "gold-hare", arrived_at: now - HOUR, leaves_at: now + 23 * HOUR, plants_left: 3, luck: 2 })
+            w.garden.stretch_s = 2 * 3600 + 600
+        }
+        "link" => {
+            w.study(.Manual, now)
+            w.link.phase = .On
+            w.link.returns = 3
+            s.widget_on = true
+            w.desktop.widget_on = true
+        }
+        "away" => {
+            w.study(.Manual, now)
+            w.link.phase = .On
+            w.link.returns = 3
+            w.link.away = true
+            s.widget_on = true
+            w.desktop.widget_on = true
+            s.overlay_on = true
+        }
+        "lockin" => {
+            w.study(.Manual, now)
+            s.lockin = .Some(rules.LockinEvent { show: true, block_id: "block-1", label: "YouTube", goal_left_s: 4320 })
+            s.overlay_on = true
+        }
+        "new" => {
+            w.garden.sections.clear()
+            w.garden.subjects.clear()
+            w.garden.plants.clear()
+            w.garden.unlocks.clear()
+            w.garden.settings = Map.new()
+            w.garden.total_points = 0
+            w.garden.start_subject_id = .None
+            w.garden.streak = rules.Streak { current: 0, best: 0, freeze_left: 1 }
+            w.garden.today.focused_s = 0
+            w.garden.inbox_count = 0
+            w.inbox.clear()
+        }
+        "recovery" => { s.recovery = .Some(rules.Recovery { kind: .Damaged, reason: "The garden's file is damaged.", backup: .Some(s.zone.day(now - DAY)) }) }
+        "recovery-busy" => { s.recovery = .Some(rules.Recovery { kind: .Busy, reason: "Another program is using the garden.", backup: .None }) }
+        "recovery-newer" => { s.recovery = .Some(rules.Recovery { kind: .Newer, reason: "A newer Tilth made this garden.", backup: .None }) }
+        "news" => { w.fresh = .Some(some_news(now)) }
+        "mac" => {
+            w.desktop = a_desktop(true)
+            w.garden.tracker.titles = .Off
+        }
+        "met" => {
+            w.garden.today.focused_s = w.garden.today.goal_s + 300
+            w.garden.today.streak_day = true
+            w.garden.streak.current += 1
+        }
+        // Moments joined by a plus are all applied, in order: "new+mac" is a new garden on a Mac.
+        _ => { if moment.contains("+") { for part in moment.split("+") { w.at_moment(part, mut s) } } }
+    }
+}
+
+/// A session of 42 minutes is on, in the first subject.
+priv fn World.study(mut w: World, source: rules.Source, now: i64) {
+    w.garden.open_session = .Some(rules.Session {
+        id: "ses-open", subject_id: .Some("sub-1"), started_at: now - 49 * MINUTE, focused_s: 42 * 60, points: 42, source, idle_s: 300, distracted_s: 120
+        state: .Some(.Study)
+    })
+    w.garden.stretch_s = 72 * 60
+}
+
+/// A session the user started, as its last sample left it: idle, pulled away, or with no sample at all (the clock drives it).
+priv fn World.study_in(mut w: World, state: Option<rules.SampleState>, now: i64) {
+    w.garden.open_session = .Some(rules.Session {
+        id: "ses-open", subject_id: .Some("sub-1"), started_at: now - 49 * MINUTE, focused_s: 42 * 60, points: 42, source: .Manual, idle_s: 300, distracted_s: 120
+        state
+    })
+    w.garden.stretch_s = 72 * 60
+}
+
+/// Puts what the sample holds into the state, as the loop does with what the store, the desktop and the link lock say.
+pub fn World.show(w: World, mut s: app.State) {
+    s.read = .Some(w.garden.clone())
+    s.desktop.hear(w.desktop.clone())
+    s.link = w.link.clone()
+    s.widget_on = w.desktop.widget_on
+}
+
+/// Does one thing and shows what came of it. A look is a minute of study, so a session of the sample moves while it is watched.
+pub fn World.carry(mut w: World, mut s: app.State, move ask: app.Ask, mut news: Vec<app.News>) -> app.Answer {
+    if ask is .Quit { s.quit = true }
+    let look = ask is .Look
+    if look && w.garden.open_session is .None { return .Good(.Done) }
+    let quiet = reads_only(ask)
+    let opens = ask is .Recover { .. }
+    let answer = w.answer(if look { .Tick } else { move ask }, s.wall_ms, s.zone, mut news)
+    // The recovery page's way on opens the garden.
+    if opens && answer is .Good(_) { s.recovery = .None }
+    if !quiet {
+        w.show(mut s)
+        news.push(.Read)
+    }
+    answer
+}
+
+/// Whether a request changes nothing, so nobody has to hear of it.
+priv fn reads_only(ask: app.Ask) -> bool {
+    match ask {
+        .Trash => true
+        .Rules => true
+        .Apps => true
+        .Inbox => true
+        .Stats => true
+        .Desktop => true
+        .WhatsNew => true
+        .MarkSeen => true
+        .PickImport => true
+        .CheckImport { .. } => true
+        .SaveCsv { .. } => true
+        .ExportJson => true
+        .RecordHotkey { .. } => true
+        _ => false
+    }
+}
+
+/// A state with the sample in it and the card `panel` open, for a screen's tests: what the screens asked for has been answered. Use `settle` after each
+/// message sent with `app.on`.
+pub fn stage(panel: app.Panel) -> (app.State, World) {
+    let s = app.State.new()
+    s.wall_ms = NOON
+    let w = World.new(NOON, s.zone)
+    w.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Read), mut cmds)
+    if !(panel is .None) { app.on(mut s, .Open(panel.clone()), mut cmds) }
+    w.settle(mut s)
+    (s, w)
+}
+
+/// Noon on Wednesday 23 December 2026, UTC: when `stage` is.
+pub const NOON: i64 = 1798027200000
+
+/// Answers what the screens have asked for and tells them the news, as the loop does, until nothing is left. What they ask of the window (the focus, a
+/// later message) is not followed: a test of that reads the `Cmds` it gives `app.on`.
+pub fn World.settle(mut w: World, mut s: app.State) {
+    let news: Vec<app.News> = []
+    for _ in 0..16 {
+        let cmds = ui.Cmds.new<app.Msg>()
+        for a in move s.take_asks() {
+            let answer = w.carry(mut s, a.ask, mut news)
+            if !(a.who is .Shell) { app.on(mut s, .Answered { who: a.who, tag: a.tag, answer: move answer }, mut cmds) }
+        }
+        for n in move std.mem.take(mut news) { app.on(mut s, .News(move n), mut cmds) }
+        if s.out.is_empty() { return }
+    }
+}
+
+/// Splits the waiting session at `i` as the store does (`rules.engine.split_session`): the first part keeps its id, the second gets one of
+/// its own, and a part under 10 focused minutes is discarded. False when `at` is not strictly inside the session.
+priv fn split_waiting(mut w: World, i: u64, at: i64) -> bool {
+    let x = w.inbox[i].clone()
+    let runs: Vec<rules.engine.StoredRun> = []
+    for k in 0..x.runs.len() { runs.push(rules.engine.StoredRun { id: "${x.id}-run-$k", started_at: x.runs[k].started_at, ended_at: x.runs[k].ended_at }) }
+    let whole = rules.engine.Whole { started_at: x.started_at, ended_at: x.ended_at, focused_s: x.focused_s, idle_s: x.idle_s, distracted_s: x.distracted_s }
+    let parts = try { rules.engine.split_session(whole, move runs, at)? } catch { rules.names.Refused { .. } => return false }
+    let out: Vec<rules.InboxSession> = []
+    for k in 0..w.inbox.len() {
+        if k != i {
+            out.push(w.inbox[k].clone())
+            continue
+        }
+        if parts.first.status is .Inbox { out.push(waiting_half(x.id, x.subject_id, parts.first)) }
+        if parts.second.status is .Inbox { out.push(waiting_half("${x.id}-b", x.subject_id, parts.second)) }
+    }
+    w.inbox = move out
+    true
+}
+
+priv fn waiting_half(id: str, subject_id: Option<str>, h: rules.engine.Half) -> rules.InboxSession {
+    let runs: Vec<rules.Run> = []
+    for r in h.runs { if r.ended_at > r.started_at { runs.push(rules.Run { started_at: r.started_at, ended_at: r.ended_at }) } }
+    rules.InboxSession { id: id.clone(), subject_id: subject_id.clone(), started_at: h.started_at, ended_at: h.ended_at, focused_s: h.focused_s, idle_s: h.idle_s, distracted_s: h.distracted_s, longest_run_s: h.longest_run_s, runs }
+}

@@ -1,0 +1,326 @@
+namespace app
+
+/// Christmas Eve 2026, noon in UTC.
+const NOON: i64 = 1798113600000
+
+/// The app with the sample garden read and the picture able to draw it, as the flags ask.
+fn grown(flags: [str]) -> State needs { std.sys.Fs } {
+    let s = State.new()
+    if app.garden.test_font() is .Some(f) { s.garden.set_font(move f) } else { assert false }
+    for f in flags { s.with_flag(f) }
+    s.garden.resize(700.0, 568.0, 1.0, app.theme.COMPOSER_PX)
+    s.wall_ms = NOON
+    s.read = .Some(app.sample.World.new(NOON, base.zone.Zone.utc()).garden.clone())
+    s
+}
+
+fn State.say(mut s: State, move m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    app.on(mut s, move m, mut cmds)
+}
+
+/// Frames of 0.1 s, painted.
+fn State.run(mut s: State, n: u64) {
+    for _ in 0..n {
+        s.now_ns += 100000000
+        s.say(.Frame)
+        if s.paint { s.garden.paint() }
+        s.paint = false
+    }
+}
+
+/// The middle of the first label in sight, if there is one.
+fn State.a_label(s: State) -> Option<(f32, f32)> {
+    for row in 0..56 {
+        for col in 8..98 {
+            let x = col.to_f32() * 7.0 + 3.0
+            let y = row.to_f32() * 10.0 + 5.0
+            if s.garden.label_at(x, y) is .Some(_) { return .Some((x + 7.0, y)) }
+        }
+    }
+    .None
+}
+
+test "the setting pauses motion, the system's wish holds it, and --still is not undone by either" {
+    provide { std.sys.Host } {
+        let s = grown([])
+        assert !s.held_still()
+        if s.read is .Some(g) {
+            let g2 = g.clone()
+            g2.settings.insert(MOTION_KEY.clone(), MOTION_PAUSED.clone())
+            s.read = .Some(move g2)
+        }
+        s.say(.News(.Read))
+        assert s.still && s.held_still() && s.garden.opening() is .Done && s.opening is .Done
+        s.say(.Still(false))
+        assert !s.still && !s.held_still()
+        s.calm = true
+        assert s.held_still()
+
+        let t = grown(["--still"])
+        t.say(.News(.Read))
+        assert t.still
+    }
+}
+
+test "the sky follows the local clock" {
+    let s = State.new()
+    s.zone = base.zone.Zone.utc()
+    s.wall_ms = NOON
+    assert s.hour() == 12.0
+    s.wall_ms = NOON - 1
+    assert s.hour() < 12.0 && s.hour() > 11.999
+    s.wall_ms = NOON + 12 * 3600000
+    assert s.hour() == 0.0
+}
+
+test "until the opening lets it in there is no shell, and it is there when it is over" {
+    provide { std.sys.Host } {
+        let s = grown([])
+        s.say(.News(.Read))
+        assert s.garden.opening() is .Wait && s.opening is .Wait
+        let d = open(s)
+        let rail = ui.key("root").child("left").child("nav").child("rail")
+        assert d.w.rect_of(rail) is .None && d.w.rect_of(composer_id()) is .None
+        s.run(28)
+        d = open(s)
+        assert !(d.w.rect_of(ui.key("root").child("name").child("slip")) is .None)
+        assert d.w.rect_of(rail) is .None
+        s.run(16)
+        assert s.opening is .Done
+        d = open(s)
+        assert !(d.w.rect_of(rail) is .None) && !(d.w.rect_of(composer_id()) is .None)
+        assert d.w.rect_of(ui.key("root").child("name").child("slip")) is .None
+    }
+}
+
+test "any key, press or wheel ends the opening, and so do Compose and Settings from outside" {
+    provide { std.sys.Host } {
+        let hands: Vec<Msg> = [
+            .Hand(.Wake)
+            .Hand(.Home)
+            .Hand(.Press { x: 300.0, y: 300.0, at_ns: 1 })
+            .Hand(.Wheel { dy: 120.0, notch: true, pinch: false })
+            .News(.Compose)
+            .News(.Settings)
+        ]
+        for m in hands {
+            let s = grown(["--points=60"])
+            s.say(.News(.Read))
+            s.run(3)
+            assert s.opening is .Wait
+            s.say(m.clone())
+            assert s.opening is .In
+            // A press or a wheel turned at a shell not yet in sight does nothing else.
+            assert s.press is .None
+            let (_, _, _, dist) = s.garden.view()
+            assert dist == 1.0
+            s.run(5)
+            assert s.opening is .Done
+        }
+        // A key reaches the app from the window too.
+        let s = grown(["--points=60"])
+        s.say(.News(.Read))
+        s.run(3)
+        let d = open(s)
+        d.key(mut s, .Enter)
+        assert s.opening is .In
+    }
+}
+
+test "a click on a subject's label is that subject's and not the ground's" {
+    provide { std.sys.Host } {
+        let s = grown(["--still"])
+        s.say(.News(.Read))
+        s.run(40)
+        let .Some((x, y)) = s.a_label() else { assert false; return }
+        let was = s.garden.heard()
+        s.say(.Hand(.Press { x, y, at_ns: 1 }))
+        s.say(.Hand(.Release { x, y, at_ns: 2 }))
+        assert s.garden.heard() == was
+        // Its card opens, and a second press on the label leaves it open.
+        let .Some(key) = s.garden.label_at(x, y) else { assert false; return }
+        assert s.panel == Panel.Subject(key.clone())
+        s.say(.Hand(.Press { x, y, at_ns: 3 }))
+        s.say(.Hand(.Release { x, y, at_ns: 4 }))
+        assert s.panel == Panel.Subject(key)
+        // A placeholder has no card: its hours stay in sight.
+        let t = grown(["--still", "--points=600"])
+        t.say(.News(.Read))
+        t.run(40)
+        let .Some((tx, ty)) = t.a_label() else { assert false; return }
+        let heard0 = t.garden.heard()
+        t.say(.Hand(.Press { x: tx, y: ty, at_ns: 1 }))
+        t.say(.Hand(.Release { x: tx, y: ty, at_ns: 2 }))
+        assert t.garden.heard() == heard0 + 1
+        let (_, _, _, dist) = t.garden.view()
+        assert dist == 1.0
+    }
+}
+
+test "a screen reader hears what the picture is and how long each subject was studied" {
+    provide { std.sys.Host } {
+        let s = grown(["--still"])
+        assert garden_words(s).starts_with("Tilth garden drawn in 3D characters.") && !garden_words(s).contains("Branches")
+        s.say(.News(.Read))
+        let words = garden_words(s)
+        assert words.contains("Branches of the tree and time studied.")
+        for one in s.garden.said() { assert words.contains(one) }
+        // A garden that cannot be opened is black and has nothing to say.
+        s.read = .None
+        s.garden.shut()
+        assert !garden_words(s).contains("Branches")
+    }
+}
+
+test "a key, a press or the wheel ends Replay growth too, which plays under the shell" {
+    provide { std.sys.Host } {
+        let hands: Vec<Msg> = [.Hand(.Wake), .Hand(.Press { x: 300.0, y: 300.0, at_ns: 1 }), .Hand(.Wheel { dy: 120.0, notch: true, pinch: false })]
+        for m in hands {
+            let s = grown(["--points=60", "--opening=0"])
+            s.say(.News(.Read))
+            s.run(3)
+            s.garden.replay()
+            s.run(3)
+            assert s.garden.in_opening() && s.garden.opening() is .Done
+            s.say(m.clone())
+            // Nothing is hidden, so the press and the wheel do their work as well.
+            if m is .Hand(h) && h is .Press { .. } { assert !(s.press is .None) }
+            s.run(4)
+            assert !s.garden.in_opening()
+        }
+    }
+}
+
+test "another garden moves unless it holds a wish to be paused, and under the system's wish the switch keeps nothing" {
+    provide { std.sys.Host } {
+        let s = grown([])
+        s.say(.News(.Read))
+        s.say(.Still(true))
+        assert s.still
+        s.say(.News(.Another))
+        assert !s.still && !s.held_still()
+        let t = grown(["--still"])
+        t.say(.News(.Read))
+        t.say(.News(.Another))
+        assert t.still
+
+        let c = grown([])
+        c.calm = true
+        let _ = c.take_asks()
+        c.say(.Still(false))
+        assert !c.still && c.take_asks().is_empty()
+    }
+}
+
+test "the system's wish for less motion ends what moves at once, and when it goes the switch stands as the user left it" {
+    provide { std.sys.Host } {
+        let s = grown(["--points=60"])
+        s.say(.News(.Read))
+        s.run(3)
+        assert s.opening is .Wait && s.ticking()
+        s.calm = true
+        s.say(.News(.Calm))
+        assert s.opening is .Done && !s.garden.in_opening()
+        // The finished garden is drawn, and then no more frames are asked for.
+        s.run(60)
+        assert !s.ticking()
+        // Nothing moves that is asked for now: no replay, no rain, no glide.
+        s.garden.replay()
+        assert !s.garden.in_opening()
+        s.say(.News(.Goal(rules.Goal { date: "2026-12-24", focused_s: 7200, goal_s: 7200 })))
+        s.run(60)
+        assert !s.ticking() && !s.still
+        s.calm = false
+        s.say(.News(.Calm))
+        assert !s.held_still() && s.ticking() && s.opening is .Done
+        // A garden paused by its switch stays paused.
+        s.say(.Still(true))
+        s.calm = true
+        s.say(.News(.Calm))
+        s.calm = false
+        s.say(.News(.Calm))
+        assert s.still && s.held_still()
+    }
+}
+
+test "a part of the shell that is coming, under its veil, is as bright as a page's opacity shows it, and so is the garden behind it" {
+    for share in [0.05f64, 0.118, 0.3, 0.5, 0.7, 0.905, 0.98] {
+        let part = coming(ui.Style {}, share).opacity
+        let left = 1.0 - veil(share).a
+        // What shows of the part, and what the part and its veil let through of the garden.
+        assert (left * part - fade_light(share)).abs() < 0.0001
+        assert (left * (1.0 - part) - fade_through(share)).abs() < 0.0001
+        // Turf behind it comes out as a page mixes it: the part's share of the ground's number and the rest of the turf's.
+        let page = fade_curve(share * FADE_GROUND + (1.0 - share) * FADE_TURF)
+        assert (fade_through(share).to_f64() * fade_curve(FADE_TURF) + fade_curve(share * FADE_GROUND) - page).abs() < 0.0001
+        // The top line's words have no ground to hide the garden: they are only as faint.
+        assert coming_bare(ui.Style {}, share).opacity == fade_light(share)
+    }
+    // Half its share is far less than half the light: a fifth of it. The numbers are the ground's own.
+    assert fade_light(0.5) > 0.2 && fade_light(0.5) < 0.23
+    assert (fade_curve(FADE_GROUND).to_f32() - app.theme.ground().r).abs() < 0.0002
+    // Arrived, it is itself and no veil is left; before it starts there is neither. From its first moment it can be pressed.
+    assert coming(ui.Style {}, 1.0).opacity == 1.0 && veil(1.0).a == 0.0
+    assert coming(ui.Style {}, 0.0).opacity == 0.0 && veil(0.0).a == 0.0
+    assert coming(ui.Style {}, 0.0001).opacity > 0.0
+}
+
+test "the slip with the garden's name fades as a page's opacity would: its ground lets the garden through, its words are as faint" {
+    let ground = app.theme.ground()
+    assert fade_solid(ground, 1.0) == ground && fade_solid(ground, 0.0).a == 0.0
+    assert fade_ink(app.theme.ink(), 1.0) == app.theme.ink() && fade_ink(app.theme.ink(), 0.0).a == 0.0
+    for share in [0.259f64, 0.5, 0.966] {
+        let c = fade_solid(app.theme.rim(), share)
+        // The garden behind it keeps what the page leaves of it, and the hairline gives what the page shows of it.
+        assert ((1.0 - c.a) - fade_through(share)).abs() < 0.0001
+        assert (c.a * c.r - ui.Color.over_srgb(app.theme.black(), app.theme.rim(), share.to_f32()).r).abs() < 0.0001
+        assert fade_ink(app.theme.ink2(), share).a == fade_light(share)
+    }
+    // Half way, the garden is more than half hidden and the words are a fifth as bright.
+    assert fade_solid(ground, 0.5).a > 0.55 && fade_solid(ground, 0.5).a < 0.7
+}
+
+test "a part that stands whole as it comes is shown through by the garden laid over it, so its dark words keep their edge" {
+    for share in [0.05f64, 0.3, 0.5, 0.905] {
+        let over = fade_over(share)
+        let left = 1.0 - veil(share).a
+        assert standing(ui.Style {}, share).opacity == 1.0
+        assert (left * (1.0 - over) - fade_light(share)).abs() < 0.0001
+        assert (left * over - fade_through(share)).abs() < 0.0001
+    }
+    assert standing(ui.Style {}, 0.0).opacity == 0.0 && standing(ui.Style {}, 1.0).opacity == 1.0
+}
+
+test "while the shell fades in, the garden lies over the composer and the rail, and a sidebar that is pinned open has the rail under it" {
+    provide { std.sys.Host } {
+        let s = grown([])
+        if s.read is .Some(was) {
+            let g = was.clone()
+            g.settings.insert(app.sidebar.PIN_KEY.clone(), "1")
+            s.read = .Some(move g)
+        }
+        s.say(.News(.Read))
+        let n: u64 = 0
+        while n < 200 && !(s.garden.shares().composer > 0.0) {
+            s.now_ns += 20000000
+            s.say(.Frame)
+            if s.paint { s.garden.paint() }
+            s.paint = false
+            n += 1
+        }
+        let share = s.garden.shares()
+        assert share.rail > 0.0 && share.rail < 1.0 && share.composer < 1.0
+        let root = ui.key("root")
+        let d = open(s)
+        assert !(d.w.rect_of(root.child("foot-garden")) is .None)
+        assert !(d.w.rect_of(root.child("left-garden")) is .None)
+        assert !(d.w.rect_of(rail_id("stats")) is .None)
+        assert d.w.rect_of(app.sidebar.side_id()) is .Some(_)
+        s.run(16)
+        d = open(s)
+        assert d.w.rect_of(root.child("foot-garden")) is .None
+        assert d.w.rect_of(root.child("left-garden")) is .None
+        assert d.w.rect_of(rail_id("stats")) is .None
+    }
+}

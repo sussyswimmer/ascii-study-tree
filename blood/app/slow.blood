@@ -1,0 +1,245 @@
+/// What takes long enough to hold the window still: the list of apps, a big import, a garden's recovery, a file dialog that is a program of its own, a file on its way
+/// to the disk. Each is a job that a thread of its own does, and the loop goes on meanwhile. A job that needs the garden takes it along and brings it back, so nobody else can touch it in between.
+namespace app.slow
+
+/// How often a dialog is looked at, in ms.
+const DIALOG_MS: i64 = 100
+
+@derive(Eq, Show)
+pub enum What {
+    /// The apps that have a window, which only the first thread can ask for. The others are looked for.
+    Apps { running: Vec<rules.App> }
+    /// The file dialog where the system has none of its own, and the file that was picked in it.
+    Pick
+    /// The file that was picked in the system's own.
+    Read { path: str }
+    Check { text: str, zone: base.zone.Zone }
+    Import { text: str }
+    Recover { choice: rules.Recover }
+    /// A new file in the first of the folders that is there.
+    Save { folders: Vec<Option<str>>, name: str, bytes: Vec<u8> }
+}
+
+/// The job behind an ask, when it is a thread's to do.
+pub fn order_of(ask: app.Ask, zone: base.zone.Zone) -> Option<What> {
+    match ask {
+        .Apps => .Some(.Apps { running: [] })
+        .CheckImport { text } => .Some(.Check { text: text.clone(), zone: zone.clone() })
+        .ImportJson { text } => .Some(.Import { text: text.clone() })
+        .Recover { action } => .Some(.Recover { choice: action })
+        _ => .None
+    }
+}
+
+/// Whether the job takes the garden along.
+pub fn What.borrows(w: What) -> bool {
+    match w {
+        .Import { .. } => true
+        .Recover { .. } => true
+        _ => false
+    }
+}
+
+pub linear struct Job {
+    who: app.For
+    tag: str
+    what: What
+    keeper: Option<app.keeper.Keeper>
+    now: app.keeper.Now
+}
+
+/// A job for a thread, with the garden when it needs it.
+pub fn job(who: app.For, tag: str, move what: What, move keeper: Option<app.keeper.Keeper>, now: app.keeper.Now) -> Job {
+    Job { who, tag: tag.clone(), what: move what, keeper: move keeper, now }
+}
+
+pub linear struct Done {
+    who: app.For
+    tag: str
+    answer: app.Answer
+    keeper: Option<app.keeper.Keeper>
+    /// Another garden is open now.
+    replaced: bool
+}
+
+/// What is left of a job once the garden is back in its place.
+pub struct Ended {
+    pub who: app.For
+    pub tag: str
+    pub answer: app.Answer
+    /// Another garden is open now.
+    pub replaced: bool
+}
+
+/// The garden the job had along, if it did.
+pub fn Done.garden(mut d: Done) -> Option<app.keeper.Keeper> { std.mem.replace(mut d.keeper, .None) }
+
+/// The rest of it. A garden that was not taken out is closed.
+pub fn Done.end(move d: Done) -> Ended needs { std.sys.Fs } {
+    let Done { who, tag, answer, keeper, replaced } = move d
+    if move keeper is .Some(k) { k.close() }
+    Ended { who, tag, answer, replaced }
+}
+
+/// The way the jobs go to the threads, and the way back for what came of them.
+pub fn jobs() -> std.sync.Channel<Job> { std.sync.Channel.new<Job>(0) }
+pub fn results() -> std.sync.Channel<Done> { std.sync.Channel.new<Done>(0) }
+
+priv fn close_job(move j: Job) needs { std.sys.Fs } {
+    let Job { who: _, tag: _, what: _, keeper, now: _ } = move j
+    if move keeper is .Some(k) { k.close() }
+}
+
+priv fn close_done(move d: Done) needs { std.sys.Fs } {
+    let Done { who: _, tag: _, answer: _, keeper, replaced: _ } = move d
+    if move keeper is .Some(k) { k.close() }
+}
+
+/// Lets go of it, once no thread waits at it any more.
+pub fn clear(move jobs: std.sync.Channel<Job>, move done: std.sync.Channel<Done>) needs { std.sys.Fs } {
+    while move (jobs.try_recv()) is .Ok(j) { close_job(move j) }
+    while move (done.try_recv()) is .Ok(d) { close_done(move d) }
+    std.sync.Channel.close_drain(move jobs, { move j => close_job(move j) })
+    std.sync.Channel.close_drain(move done, { move d => close_done(move d) })
+}
+
+/// Tells the threads to go home. A dialog that is still open is put away.
+pub fn stop(jobs: std.sync.Channel<Job>) { std.sync.Channel.close(jobs) }
+
+/// Hands over a job. False when the threads have gone home, and then the garden it held is closed.
+pub fn give(jobs: std.sync.Channel<Job>, move j: Job) -> bool needs { std.sys.Fs } {
+    match move jobs.try_send(move j) {
+        .Ok(_) => true
+        .Err(.Full { item }) => {
+            close_job(move item)
+            false
+        }
+        .Err(.Closed { item }) => {
+            close_job(move item)
+            false
+        }
+    }
+}
+
+/// One that is done, when there is one.
+pub fn take(done: std.sync.Channel<Done>) -> Option<Done> { (move done.try_recv()).ok() }
+
+/// Waits for one that is done.
+pub fn wait(done: std.sync.Channel<Done>) -> Option<Done> { (try done.recv()).ok() }
+
+/// What a thread does until `stop`.
+pub fn hand(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Clock, desk.Sys } {
+    loop {
+        let job = try { jobs.recv()? } catch { _ => return }
+        match move done.try_send(work(move job, jobs)) {
+            .Ok(_) => {}
+            .Err(.Full { item }) => close_done(move item)
+            .Err(.Closed { item }) => close_done(move item)
+        }
+    }
+}
+
+/// Does one job. `until` is the way the jobs come: once it is closed, a dialog is not waited for.
+pub fn work(move j: Job, until: std.sync.Channel<Job>) -> Done needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Clock, desk.Sys } {
+    let Job { who, tag, what, keeper, now } = move j
+    let replaced = false
+    let answer: app.Answer = .Good(.Done)
+    match what {
+        .Apps { running } => { answer = .Good(.Apps(desk.apps.list_with(running))) }
+        .Pick => { answer = pick(until) }
+        .Read { path } => { answer = read_picked(path) }
+        .Check { text, zone } => {
+            answer = try { .Good(.Import(store.import.look(text, zone, now.ms)?)) } catch { e => .Bad(e.message) }
+        }
+        .Save { folders, name, bytes } => {
+            answer = try { .Good(.Path(store.stats.save_new(store.stats.first_folder(folders)?, name, bytes)?)) } catch { e => .Bad(e.message) }
+        }
+        _ => {}
+    }
+    if move keeper is .Some(k) {
+        match what {
+            .Import { text } => {
+                answer = try {
+                    k.import(text, now)?
+                    replaced = true
+                    .Good(.Done)
+                } catch { e => .Bad(e.message) }
+            }
+            .Recover { choice } => {
+                answer = try {
+                    k.recover(choice, now)?
+                    replaced = true
+                    .Good(.Done)
+                } catch { e => .Bad(e.message) }
+            }
+            _ => {}
+        }
+        return Done { who, tag, answer, keeper: .Some(move k), replaced }
+    }
+    Done { who, tag, answer, keeper: .None, replaced }
+}
+
+// ---- the file to import ----
+
+/// The last part of a path, whichever way its slashes lean.
+pub fn file_name(path: str) -> str {
+    let from: u64 = 0
+    let at: u64 = 0
+    for b in std.bytes.of_str(path) {
+        at += 1
+        if b == '/' || b == '\\' { from = at }
+    }
+    path[from..]
+}
+
+/// Reads the file that was picked. One too big for an export is refused before any of it is read.
+pub fn read_picked(path: str) -> app.Answer needs { std.sys.Fs } {
+    let name = file_name(path)
+    let too_big = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.len > rules.portable.MAX_BYTES } catch { _ => false }
+    if too_big { return .Bad("$name: ${rules.portable.TOO_BIG}") }
+    try {
+        let bytes = std.sys.Fs.read_regular_bounded(path, rules.portable.MAX_BYTES)?
+        .Good(.File { name: name.clone(), text: std.text.from_utf8_lossy(bytes) })
+    } catch { _ => .Bad("$name: ${rules.settings_ui.IMPORT_UNREADABLE}") }
+}
+
+pub const NO_DIALOG: str = "Install zenity or kdialog to choose a file."
+pub const DIALOG_FAILED: str = "The file dialog did not open."
+/// What the dialog is called.
+pub const DIALOG: str = "Import a garden"
+
+/// What a dialog answered: the program is not there, nothing was picked, or the path.
+enum Picked { Missing, Nothing, Path(str) }
+
+/// Runs one dialog to its end, or until the app ends.
+priv fn ask(program: str, args: [str], until: std.sync.Channel<Job>) -> Picked needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options) catch { _ => return .Missing }
+    while (try child.try_wait()).ok() is .Some(.None) {
+        if std.sync.Channel.is_closed(until) {
+            child.abort()
+            return .Nothing
+        }
+        std.sys.Clock.sleep(std.time.millis(DIALOG_MS))
+    }
+    match move (try child.close()) {
+        .Ok(out) => {
+            let path = std.text.trim_matches(out.stdout, "\n")
+            if path == "" { .Nothing } else { .Path(path) }
+        }
+        .Err(_) => .Nothing
+    }
+}
+
+priv fn pick(until: std.sync.Channel<Job>) -> app.Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    // GNOME's dialog and the ones like it, then KDE's.
+    let got = ask("zenity", ["--file-selection", "--title=$DIALOG", "--file-filter=*.json"], until)
+    if got is .Missing { got = ask("kdialog", ["--title", DIALOG, "--getopenfilename", ".", "*.json"], until) }
+    match got {
+        .Missing => .Bad(NO_DIALOG)
+        .Nothing => .Good(.Done)
+        .Path(p) => read_picked(p)
+    }
+}

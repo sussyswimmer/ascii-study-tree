@@ -1,0 +1,449 @@
+/// Every cell, light and pixel held to what the garden draws (tools/vectors/raster.ts).
+namespace scene.raster
+
+@derive(std.Json)
+priv struct WantMesh {
+    verts: u32, tris: u32, ball: Vec<f64>,
+    pos: str, from: str, via: str, nrm: str, birth: str, span: str, ao: str, sway: str, tone: str,
+    gust: str, kind: str, index: str, ramp: str, dots: str, dot_ramp: str, fresh: str,
+}
+@derive(std.Json)
+priv struct WantPart { mesh: u64, grow: f64, glint: f64, dim: f64, pose: Vec<f64>, ball: Vec<f64>, halo: u8 }
+@derive(std.Json)
+priv struct WantFrame {
+    name: str, cells: Vec<u32>, cam: Vec<f64>, grow: f64, time: f64, glint: f64, wake: Vec<f64>, sky: bool, ripple: Vec<f64>, veil: f64,
+    parts: Vec<WantPart>, counts: Vec<u32>, spot: Vec<f64>, level: str, ink: str, depth: str,
+}
+@derive(std.Json)
+priv struct WantText { text: str, cells: u32, alpha: str }
+@derive(std.Json)
+priv struct WantLabel { col: i32, row: i32, text: str, rgb: u32, light: f64 }
+@derive(std.Json)
+priv struct WantOver {
+    size: Vec<u32>, cam: Vec<f64>, masks: str, texts: Vec<WantText>, marks: Vec<Vec<i64>>, labels: Vec<WantLabel>, rain: Vec<Vec<i32>>, before: str, after: str,
+}
+@derive(std.Json)
+priv struct Golden { levels: Vec<Vec<f64>>, packs: Vec<Vec<f64>>, rgb: Vec<f64>, meshes: Vec<WantMesh>, frames: Vec<WantFrame>, overlay: WantOver }
+
+priv fn golden() -> Golden needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Golden>(std.sys.Fs.read_text("pkg/scene/vectors/raster.json")?)?
+}
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
+
+// ---- lists out of their bytes ----
+
+priv fn bytes(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.base64_decode_vec(std.bytes.of_str(s), .Standard)? }
+priv fn u16s(s: str) -> Vec<u16> fails { std.Malformed } {
+    let b = bytes(s)?
+    let out: Vec<u16> = []
+    for i in 0..b.len() / 2 { out.push(b[i * 2].to_u16() | (b[i * 2 + 1].to_u16() << 8)) }
+    out
+}
+priv fn u32s(s: str) -> Vec<u32> fails { std.Malformed } {
+    let b = bytes(s)?
+    let out: Vec<u32> = []
+    for i in 0..b.len() / 4 { out.push(b[i * 4].to_u32() | (b[i * 4 + 1].to_u32() << 8) | (b[i * 4 + 2].to_u32() << 16) | (b[i * 4 + 3].to_u32() << 24)) }
+    out
+}
+/// Numbers kept to 1/2048 in 16 bits each.
+priv fn shorts(s: str) -> Vec<f32> fails { std.Malformed } {
+    let out: Vec<f32> = []
+    for v in u16s(s)? { out.push((if v >= 32768 { v.to_f32() - 65536.0 } else { v.to_f32() }) / 2048.0) }
+    out
+}
+
+priv fn mesh_of(w: WantMesh) -> scene.Mesh fails { std.Malformed } {
+    let index: Vec<u32> = []
+    for v in u16s(w.index)? { index.push(v.to_u32()) }
+    let dots: Vec<u32> = []
+    for v in u16s(w.dots)? { dots.push(v.to_u32()) }
+    scene.Mesh {
+        verts: w.verts, tris: w.tris, pos: shorts(w.pos)?, from: shorts(w.from)?, via: shorts(w.via)?, nrm: shorts(w.nrm)?, birth: shorts(w.birth)?, span: shorts(w.span)?,
+        ao: shorts(w.ao)?, sway: shorts(w.sway)?, tone: shorts(w.tone)?, gust: bytes(w.gust)?, kind: bytes(w.kind)?, index, ramp: u16s(w.ramp)?, dots, dot_ramp: u16s(w.dot_ramp)?,
+        ball: ball_of(w.ball), fresh: bytes(w.fresh)?,
+    }
+}
+priv fn ball_of(b: [f64]) -> scene.Ball { scene.Ball { x: b[0], y: b[1], z: b[2], r: b[3] } }
+priv fn cam_of(c: [f64]) -> scene.Camera {
+    scene.Camera {
+        yaw: c[0], pitch: c[1], dist: c[2], target: base.v3(c[3], c[4], c[5]), focal: c[6], half_w: c[7], half_h: c[8], home: c[9], haze_from: c[10], haze_depth: c[11],
+        far_from: c[12], far_depth: c[13], near: c[14],
+    }
+}
+priv fn palette_of(rgb: [f64]) -> scene.Palette { scene.Palette { rgb: rgb.to_vec(), of: Map.new() } }
+priv fn how_of(p: WantPart) -> scene.Showing {
+    let pose: Option<scene.Pose12> = .None
+    if p.pose.len() == 12 {
+        let m: [f32; 12] = [0.0; 12]
+        for i in 0..12 { m[i] = p.pose[i].to_f32() }
+        pose = .Some(scene.Pose12 { m })
+    }
+    scene.Showing {
+        grow: if p.grow < 0.0 { .None } else { .Some(p.grow) }, glint: p.glint, dim: p.dim, pose, ball: if p.ball.len() == 4 { .Some(ball_of(p.ball)) } else { .None }, halo: p.halo,
+    }
+}
+priv fn wake_of(w: [f64]) -> Option<scene.Wake> { if w.len() < 5 { .None } else { .Some(scene.Wake { x: w[0], y: w[1], z: w[2], r: w[3], crest: w[4] }) } }
+
+/// A frame of the vectors drawn here, without its glow.
+priv fn drawn(f: WantFrame, pal: scene.Palette, meshes: [scene.Mesh]) -> scene.raster.Raster {
+    let r = Raster.new()
+    lay_out(mut r, f.cells[0] * f.cells[2], f.cells[1] * f.cells[3], f.cells[2], f.cells[3])
+    r.begin(cam_of(f.cam), f.grow, f.time, f.glint, wake_of(f.wake))
+    for p in f.parts { r.draw(pal, meshes[p.mesh], how_of(p)) }
+    let sky: Option<scene.Backdrop> = .None
+    if f.sky {
+        let level: Vec<u8> = []
+        let rgb: Vec<u32> = []
+        for i in 0..f.cells[0] * f.cells[1] {
+            level.push((i * 7 % 13).to_u8())
+            rgb.push(0x302010 + i)
+        }
+        sky = .Some(scene.Backdrop { level, rgb })
+    }
+    let ripple: Option<scene.Ripple> = if f.ripple.len() < 4 { .None } else { .Some(scene.Ripple { x: f.ripple[0], y: f.ripple[1], z: f.ripple[2], age: f.ripple[3] }) }
+    compose(mut r, sky, ripple, [], [], if f.veil < 0.0 { .None } else { .Some(scene.Veil { sky: f.veil, marks: [] }) })
+    r
+}
+
+test "raster: levels and colours are the garden's" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        for l in g.levels { assert level_for(l[0], l[1], l[2].to_u32(), l[3].to_u32()) == l[4].to_u32() }
+        for p in g.packs { assert pack(base.v3(p[0], p[1], p[2]), p[3]) == p[4].to_u32() }
+    }
+}
+
+test "raster: every cell of every frame is the garden's" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        let pal = palette_of(g.rgb)
+        let meshes: Vec<scene.Mesh> = []
+        for m in g.meshes { meshes.push(mesh_of(m)?) }
+        let wrong: Vec<str> = []
+        for f in g.frames {
+            let r = drawn(f, pal, meshes)
+            let level = bytes(f.level)?
+            let ink = bytes(f.ink)?
+            let depth = bytes(f.depth)?
+            let depths = u32s(f.depth)?
+            if depth.len() != r.cells.len() * 4 { wrong.push("${f.name}: size") }
+            let off: u32 = 0
+            for i in 0..r.level.len() {
+                let mine = if r.level[i] == 12 { 0u32 } else { r.level[i].to_u32() + 1 }
+                let want = level[i].to_u32()
+                let rgb = ink[i * 3].to_u32() | (ink[i * 3 + 1].to_u32() << 8) | (ink[i * 3 + 2].to_u32() << 16)
+                let z = f32.from_bits(depths[i]).to_f64()
+                let at = r.depth_at((i % r.cols.to_u64()).to_i32(), (i / r.cols.to_u64()).to_i32())
+                if mine != want || (want > 0 && r.ink[i] != rgb) || !near(z, at, 1e-5) {
+                    off += 1
+                    if off < 4 { wrong.push("${f.name} cell ${i}: level ${mine} for ${want}, colour ${r.ink[i]} for ${rgb}, depth ${at} for ${z}") }
+                }
+            }
+            if off > 0 { wrong.push("${f.name}: ${off} cells of ${r.level.len()}") }
+            let counts = [r.filled, r.drawn, r.shown, r.tris, r.verts]
+            for i in 0..5 { if counts[i] != f.counts[i] { wrong.push("${f.name} count ${i}: ${counts[i]} for ${f.counts[i]}") } }
+            if f.spot.len() == 3 {
+                let (x, y, z) = r.cell_of(0.5, 1.0, -0.25) ?? (0.0, 0.0, 0.0)
+                if !(near(x, f.spot[0], 1e-9) && near(y, f.spot[1], 1e-9) && near(z, f.spot[2], 1e-9)) { wrong.push("${f.name}: cell_of") }
+            }
+        }
+        if wrong.len() > 0 { let _ = dbg(wrong.clone()) }
+        assert wrong.len() == 0
+    }
+}
+
+/// The overlay's grid, with the vectors' made-up glyphs and texts.
+priv fn over_grid(o: WantOver) -> scene.raster.Raster fails { std.Malformed } {
+    let r = Raster.new()
+    lay_out(mut r, o.size[0], o.size[1], o.size[2], o.size[3])
+    let masks = bytes(o.masks)?
+    let cell = o.size[2].to_u64() * o.size[3].to_u64()
+    for level in 0..12u64 { set_mask(mut r, level, masks[level * cell..(level + 1) * cell]) }
+    for i in 0..o.texts.len() {
+        r.written.push(Written { cells: o.texts[i].cells, alpha: bytes(o.texts[i].alpha)?, gaps: [] })
+        r.known.insert(o.texts[i].text.clone(), i.to_u32())
+    }
+    r
+}
+
+/// Notes the pixels that are not the ones wanted. A clear pixel has no colour to compare.
+priv fn same_pixels(mut wrong: Vec<str>, name: str, mine: [u32], want: [u32]) {
+    let off: u32 = 0
+    for i in 0..want.len() {
+        if mine[i] == want[i] || (mine[i] >> 24 == 0 && want[i] >> 24 == 0) { continue }
+        off += 1
+        if off < 4 { wrong.push("${name} pixel ${i}: ${mine[i]} for ${want[i]}") }
+    }
+    if off > 0 { wrong.push("${name}: ${off} pixels") }
+}
+
+test "raster: glyphs, drops, marks and labels are the garden's, pixel by pixel" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        let o = g.overlay
+        let pal = palette_of(g.rgb)
+        let r = over_grid(o)?
+        r.begin(cam_of(o.cam), 1.0, 1.0, 0.0, .None)
+        r.draw(pal, mesh_of(g.meshes[3])?, scene.PLAIN)
+        r.draw(pal, mesh_of(g.meshes[2])?, scene.PLAIN)
+        let wrong: Vec<str> = []
+        compose(mut r, .None, .None, [], [], .None)
+        same_pixels(mut wrong, "bare", r.pixels, u32s(o.before)?)
+        let labels: Vec<scene.Label> = []
+        for l in o.labels { labels.push(scene.Label { col: l.col, row: l.row, text: l.text.clone(), rgb: l.rgb, light: l.light }) }
+        let rain: Vec<scene.Drop> = []
+        for i in 0..o.rain.len() { rain.push(scene.Drop { id: i.to_u32(), col: o.rain[i][0], row: o.rain[i][1] }) }
+        let marks: Vec<scene.Mark> = []
+        for m in o.marks { marks.push(scene.Mark { col: m[0].to_i32(), row: m[1].to_i32(), glyph: m[2].to_u8(), rgb: m[3].to_u32() }) }
+        compose(mut r, .None, .None, labels, rain, .Some(scene.Veil { sky: 1.0, marks }))
+        same_pixels(mut wrong, "laid over", r.pixels, u32s(o.after)?)
+        if wrong.len() > 0 { let _ = dbg(wrong.clone()) }
+        assert wrong.len() == 0
+        assert r.runs.len() == 0
+    }
+}
+
+/// The garden's own font.
+priv fn type_of_garden() -> scene.font.Font needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    scene.font.Font.parse(std.sys.Fs.read("app/fonts/JetBrainsMono-Regular.ttf")?)?
+}
+/// What the overlay's frame lays over the garden.
+priv fn names(texts: [str]) -> Vec<scene.Label> {
+    let out: Vec<scene.Label> = []
+    for i in 0..texts.len() { out.push(scene.Label { col: 3, row: i.to_i32() * 2 + 1, text: texts[i].clone(), rgb: 0x50a0ff, light: 1.0 }) }
+    out
+}
+
+test "raster: the garden's font gives the house ramp, and labels the cells they need" {
+    provide { std.sys.Host } {
+        let font = type_of_garden()?
+        for size in [[7u32, 10u32], [9, 13], [14, 20]] {
+            let r = Raster.new()
+            r.resize(size[0] * 60, size[1] * 20, size[0], size[1], font)
+            assert r.cols == 60
+            assert r.rows == 20
+            assert r.row_px() == size[1]
+            assert r.glyphs == "`'~/\\vCSQ%MW"
+            assert r.cells_of("[gjy]") == 5
+            assert r.cells_of("Toán ẤĐ") == 7
+            assert r.cells_of("经济") == 4
+            assert r.cells_of("") == 1
+        }
+    }
+}
+
+test "raster: letters the font lacks are left to the window, on a plate of their width" {
+    provide { std.sys.Host } {
+        let r = Raster.new()
+        r.resize(420, 100, 7, 10, type_of_garden()?)
+        r.begin(cam_of(golden()?.overlay.cam), 1.0, 0.0, 0.0, .None)
+        let out = Vec.filled(420 * 100 * 4, 7u8)
+        r.paint(mut out, .None, .None, names(["[A经济B]", "[ECON]"]), [], .None)
+        // The two wide letters, one run each, in their own cells.
+        assert r.runs.len() == 2
+        assert r.runs[0].text == "经"
+        assert r.runs[1].text == "济"
+        assert r.runs[0].col == 5
+        assert r.runs[1].col == 7
+        for run in r.runs {
+            assert run.row == 1
+            assert run.cells == 2
+            assert run.rgb == 0x50a0ff
+            assert run.light == 1.0
+            assert run.px > 5.0 && run.px <= 10.0
+        }
+        // The plate behind them is black and whole, and the letters beside them are drawn.
+        let lit: u32 = 0
+        for y in 10u64..20 {
+            for x in 5 * 7u64..9 * 7 { assert r.pixels[y * 420 + x] == 0xff000000 }
+            for x in 4 * 7u64..5 * 7 { if (r.pixels[y * 420 + x] & 0xffffff) != 0 { lit += 1 } }
+        }
+        assert lit > 10
+        // A run in a joining script is one piece, and takes a width guessed from its letters until its picture is there.
+        assert r.cells_of("हिन्दी") == 3
+        r.paint(mut out, .None, .None, names(["[हिन्दी]"]), [], .None)
+        assert r.runs.len() == 1
+        assert r.runs[0].text == "हिन्दी"
+        assert r.runs[0].cells == 3
+        // The next frame without them leaves none.
+        r.paint(mut out, .None, .None, names(["[ECON]"]), [], .None)
+        assert r.runs.len() == 0
+    }
+}
+
+/// A run as the system might draw it, `wide` ems across and as tall as an em, with ink in all of its left half.
+priv fn half(wide: f64) -> scene.ink.Ink {
+    let w = (wide * 20.0).to_u64()
+    let mask: Vec<u8> = Vec.filled(w * 20, 0u8)
+    for y in 0u64..20 { for x in 0u64..w / 2 { mask[y * w + x] = 255 } }
+    scene.ink.Ink.of(mask, w.to_u32(), 20, 20, 0, 17, wide * 20.0)
+}
+
+test "raster: letters the font lacks are drawn from the system's pictures of them, in the cells they really need" {
+    provide { std.sys.Host } {
+        let r = Raster.new()
+        r.resize(420, 100, 7, 10, type_of_garden()?)
+        r.begin(cam_of(golden()?.overlay.cam), 1.0, 0.0, 0.0, .None)
+        // Only what the font has no letters for is asked for, each run once.
+        assert r.lacks("Toán ẤĐ Ёж") == []
+        assert r.lacks("[A经济 हिन्दी कक्षा]") == ["经", "济", "हिन्दी कक्षा"]
+        r.drawn("经", move .Some(half(1.0)))
+        r.drawn("济", move .None)
+        r.drawn("हिन्दी", move .Some(half(4.0)))
+        assert r.lacks("[A经济 हिन्दी]") == []
+        // A wide letter has two cells. The run of four ems is fitted to the cell's height, then given the cells that leaves it.
+        assert r.cells_of("[经]") == 4
+        assert r.cells_of("[हिन्दी]") == 7
+        let out = Vec.filled(420 * 100 * 4, 7u8)
+        r.paint(mut out, .None, .None, names(["[经济]", "[हिन्दी]"]), [], .None)
+        // Only the letter no font has is left for the window.
+        assert r.runs.len() == 1
+        assert r.runs[0].text == "济"
+        // The picture's inked half stands in the left of its two cells, and its bare half is clear.
+        let at = (r.runs[0].col.to_u64() - 2) * 7
+        let left: u32 = 0
+        let right: u32 = 0
+        for y in 10u64..20 {
+            for x in at..at + 7 { if (r.pixels[y * 420 + x] & 0xffffff) != 0 { left += 1 } }
+            for x in at + 8..at + 14 { if (r.pixels[y * 420 + x] & 0xffffff) != 0 { right += 1 } }
+        }
+        assert left > 30
+        assert right == 0
+        // At another size what was told still holds.
+        r.resize(840, 200, 14, 20, type_of_garden()?)
+        assert r.lacks("[A经济 हिन्दी]") == []
+        assert r.cells_of("[हिन्दी]") == 7
+    }
+}
+
+/// The share of a bell curve past `t` of its widths.
+priv fn past(t: f64) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..4000u32 {
+        let x = t + (i.to_f64() + 0.5) * 0.002
+        sum += (-x * x / 2.0).exp() * 0.002
+    }
+    sum / 2.5066282746310002
+}
+
+test "raster: the glow is the blurred, tinted quarter copy, and black stays black" {
+    let r = Raster.new()
+    lay_out(mut r, 420, 200, 7, 10)
+    let out = Vec.filled(420 * 200 * 4, 7u8)
+    soften(mut r.soft, r.pixels, 420, 0.35, scene.theme.SKY_GLOW_DAY)
+    lay_under(mut r.soft, mut out, r.pixels, 420, 200)
+    for i in 0..420u64 * 200 { assert out[i * 4] == 0 && out[i * 4 + 1] == 0 && out[i * 4 + 2] == 0 && out[i * 4 + 3] == 255 }
+    // The left half lit in one colour: past its edge the light falls off as a blur of 9 pixels does.
+    let lit: [f64; 3] = [200.0, 120.0, 40.0]
+    for y in 0..200u64 { for x in 0..200u64 { r.pixels[y * 420 + x] = 0xff000000 | (40 << 16) | (120 << 8) | 200 } }
+    for share in [0.35f64, 1.0] {
+        soften(mut r.soft, r.pixels, 420, share, scene.theme.SKY_GLOW_DAY)
+        lay_under(mut r.soft, mut out, r.pixels, 420, 200)
+        let tint: [f64; 3] = [255.0, 170.0, 80.0]
+        let soft: [f64; 3] = [0.0, 0.0, 0.0]
+        for c in 0..3 { soft[c] = lit[c] * 0.88 + tint[c] * 0.12 }
+        // What saturate(1.5) makes of it.
+        let strong: [f64; 3] = [
+            soft[0] * 1.3935 - soft[1] * 0.3575 - soft[2] * 0.036, soft[1] * 1.1425 - soft[0] * 0.1065 - soft[2] * 0.036,
+            soft[2] * 1.464 - soft[0] * 0.1065 - soft[1] * 0.3575,
+        ]
+        for d in [0u64, 4, 9, 18, 40] {
+            let at = (100 * 420 + 200 + d) * 4
+            for c in 0u64..3 {
+                let want = strong[c].max(0.0).min(255.0) * share * 0.7 * past((d.to_f64() + 0.5) / 9.0)
+                assert near(out[at + c].to_f64(), want, 1.6)
+            }
+            assert out[at + 3] == 255
+        }
+        // What is lit keeps its own colour.
+        let inside = (100 * 420 + 100) * 4
+        assert out[inside] == 200 && out[inside + 1] == 120 && out[inside + 2] == 40
+    }
+}
+
+test "raster: a window of any size takes its glow, and the light goes with what gave it" {
+    for size in [7u32, 15] {
+        for more in 0..9u32 {
+            let (width, height) = (60 + more, 40 + more * 2)
+            let r = Raster.new()
+            lay_out(mut r, width, height, size, size + 3)
+            let all = (width * height).to_u64()
+            let out = Vec.filled(all * 4, 7u8)
+            for dark in [false, true] {
+                for i in 0..all { r.pixels[i] = if dark { 0 } else { 0x80ffffff } }
+                soften(mut r.soft, r.pixels, width.to_u64(), 1.0, scene.theme.SKY_GLOW_NIGHT)
+                lay_under(mut r.soft, mut out, r.pixels, width.to_u64(), height.to_u64())
+                for i in 0..all {
+                    assert out[i * 4 + 3] == 255
+                    assert dark == (out[i * 4] == 0)
+                }
+            }
+        }
+    }
+    // A window too small for a cell, or with no height at all, is just black.
+    let r = Raster.new()
+    lay_out(mut r, 3, 2, 7, 10)
+    let out = Vec.filled(24, 7u8)
+    r.paint(mut out, .None, .None, [], [], .None)
+    lay_out(mut r, 0, 0, 7, 10)
+    let none: Vec<u8> = []
+    r.paint(mut none, .None, .None, [], [], .None)
+}
+
+test "raster: a window too small for a picture, and a camera inside the garden, draw without fault" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        let pal = palette_of(g.rgb)
+        let meshes: Vec<scene.Mesh> = []
+        for m in g.meshes { meshes.push(mesh_of(m)?) }
+        for size in [[0u32, 0u32], [3, 60], [60, 3], [7, 10], [8, 11], [20, 31], [71, 53]] {
+            let r = Raster.new()
+            lay_out(mut r, size[0], size[1], 7, 10)
+            let out = Vec.filled((size[0] * size[1]).to_u64() * 4, 7u8)
+            for f in g.frames {
+                for dist in [0.01f64, 0.5, 2.0, 9.0] {
+                    let cam = cam_of(f.cam)
+                    cam.dist = dist
+                    r.begin(cam, 1.0, 1.0, 0.0, wake_of(f.wake))
+                    for p in f.parts { r.draw(pal, meshes[p.mesh], how_of(p)) }
+                    r.paint(mut out, .None, .Some(scene.Ripple { x: 0.0, y: 0.0, z: 0.0, age: 0.5 }), names(["'"]), [], .None)
+                }
+            }
+            for i in 0..out.len() / 4 { assert out[i * 4 + 3] == 255 }
+        }
+    }
+}
+
+test "raster: a frame asks for no memory once its texts are known" {
+    provide { std.sys.Host } {
+        let g = golden()?
+        let pal = palette_of(g.rgb)
+        let meshes: Vec<scene.Mesh> = []
+        for m in g.meshes { meshes.push(mesh_of(m)?) }
+        let f = g.frames[g.frames.len() - 1]
+        let r = Raster.new()
+        r.resize(840, 480, 7, 10, type_of_garden()?)
+        let out = Vec.filled(840 * 480 * 4, 0u8)
+        let level = Vec.filled(r.level.len(), 3u8)
+        let rgb = Vec.filled(r.level.len(), 0x302010u32)
+        let sky: Option<scene.Backdrop> = .Some(scene.Backdrop { level, rgb })
+        let labels = names(["[ECON]", "[经济]", "[Toán ẤĐ]"])
+        let rain = [scene.Drop { id: 1, col: 4, row: 9 }, scene.Drop { id: 2, col: 60, row: 20 }]
+        let veil: Option<scene.Veil> = .Some(scene.Veil { sky: 0.5, marks: [scene.Mark { col: 10, row: 10, glyph: 92, rgb: 0xffffff }] })
+        let ripple: Option<scene.Ripple> = .Some(scene.Ripple { x: 0.0, y: 0.0, z: 0.0, age: 0.4 })
+        let wake: Option<scene.Wake> = .Some(scene.Wake { x: 0.0, y: 0.0, z: 0.0, r: 2.0, crest: 1.0 })
+        let before: u64 = 0
+        for turn in 0..3u32 {
+            if turn == 2 { before = std.perf.heap_allocs() }
+            r.begin(cam_of(f.cam), 0.9, turn.to_f64(), 0.5, wake)
+            for p in f.parts { r.draw(pal, meshes[p.mesh], how_of(p)) }
+            r.paint(mut out, sky, ripple, labels, rain, veil)
+        }
+        let asked = std.perf.heap_allocs() - before
+        if asked > 0 { let _ = dbg(asked) }
+        assert r.shown > 0
+        assert r.runs.len() == 2
+        assert asked == 0
+    }
+}

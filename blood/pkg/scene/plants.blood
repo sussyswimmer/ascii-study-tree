@@ -1,0 +1,467 @@
+/// The base plants: where slot i stands around the trunk's foot, the catalogue's looks, each plant's mesh at two details, and the bed that keeps the meshes of the plants in view.
+///
+/// On the island slot i is the i-th accepted point of a golden-angle spiral of equal area a point, which starts TRUNK_CLEAR out from the trunk, so no plant ever covers the trunk, its root
+/// flare or its widest girth. A point that would stand in the lane between the first camera and the trunk is skipped, so a young tree shows from the home view.
+/// Past the island's ISLAND_CAPACITY plants, every BED_SEATS slots in turn fill one bed on the land: its middle, then two rings. The beds lie on a wider spiral past the island's rim, with open
+/// turf between them, so a big collection shows as beds and not as an even scatter. A place depends on its slot alone, so adding a plant never moves another.
+/// A bed can stand among the scenery: plots are seeded without knowing where plants will go.
+namespace scene.plants
+
+// ---- placement ----
+
+/// No plant's centre comes nearer the trunk's middle than this: the widest trunk (0.9) with its root lobes, and room for a plant.
+pub const TRUNK_CLEAR: f64 = 1.9
+/// No two plants' centres are nearer than this. A plant reaches at most PLANT_REACH from its centre, so neighbours never overlap.
+pub const PLANT_SPACING: f64 = 0.8
+pub const PLANT_REACH: f64 = 0.4
+/// Island plants stand within this distance of the middle, clear of the rim: the island's radius is 5.3, and its rim dips to 0.935 of that.
+pub const ISLAND_EDGE: f64 = 4.45
+/// The beds skip the rim and the first ring that tucks under it: no bed reaches nearer the middle than this.
+const LAND_FROM: f64 = 6.2
+/// Seats in a bed are on a six-sided lattice this far apart.
+const BED_RING: f64 = 0.9
+/// Plants in one bed: a few weeks of sessions.
+pub const BED_SEATS: u64 = 19
+/// A bed's seats on the lattice, in the order they fill: its middle, the ring of 6 around it, then the 12 of the next ring, each ring going round.
+const SEATS: [(f64, f64); 19] = [
+    (0.0, 0.0),
+    (0.0, 1.0), (1.0, 0.0), (1.0, -1.0), (0.0, -1.0), (-1.0, 0.0), (-1.0, 1.0),
+    (-1.0, 2.0), (0.0, 2.0), (1.0, 1.0), (2.0, 0.0), (2.0, -1.0), (2.0, -2.0), (1.0, -2.0), (0.0, -2.0), (-1.0, -1.0), (-2.0, 0.0), (-2.0, 1.0), (-2.0, 2.0),
+]
+/// How far a bed reaches from its middle, its plants' reach included.
+const BED_REACH: f64 = 2.0 * BED_RING + PLANT_REACH
+/// Area of the beds' spiral a bed, and the most a bed is nudged: room for the bed and a stretch of open turf around it.
+const BED_AREA: f64 = 34.0
+const BED_NUDGE: f64 = 0.25
+/// A plant's own nudge inside its bed. With two nudges, seats stay PLANT_SPACING apart.
+const SEAT_NUDGE: f64 = 0.04
+/// The lane kept clear between the first camera (on +z) and the trunk: this wide each side of the line, out to this far.
+pub const LANE: f64 = 0.95
+pub const LANE_DEPTH: f64 = 3.8
+/// Area of the island's spiral a point, and the most a slot is nudged.
+const AREA: f64 = 0.96
+const NUDGE: f64 = 0.07
+/// The golden angle, and half the square root of 3.
+const GOLDEN: f64 = 2.399963229728653
+const HALF_ROOT3: f64 = 0.8660254037844386
+
+/// The highest slot placed. Slots count the plants a garden has ever had, so a real one stays far below this. A larger or negative slot is bad data, and the bed leaves that plant out.
+pub const MAX_SLOT: i64 = 100000
+/// How many plants the island holds before they go into beds on the land.
+pub const ISLAND_CAPACITY: u64 = 48
+/// The points of the island's spiral that are places, in slot order: those inside ISLAND_EDGE and outside the lane.
+const ISLAND_POINTS: [u8; 48] = [
+    1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52,
+]
+
+/// Where a slot stands on the ground, and whether that is on the island.
+@derive(Copy, Eq, Show)
+pub struct Place { x: f64, z: f64, island: bool }
+
+/// Whether a slot can be placed.
+pub fn good_slot(slot: i64) -> bool { slot >= 0 && slot <= MAX_SLOT }
+
+/// Point k of the island's spiral.
+priv fn spiral(k: u32) -> (f64, f64) {
+    let r = (TRUNK_CLEAR * TRUNK_CLEAR + k.to_f64() * AREA / std.f64.PI).sqrt()
+    let a = k.to_f64() * GOLDEN
+    (r * a.sin(), r * a.cos())
+}
+
+/// Seat i of a bed, from its middle, a unit between neighbours.
+priv fn seat_at(i: u64) -> (f64, f64) {
+    let (q, r) = SEATS[i]
+    (q + r / 2.0, r * HALF_ROOT3)
+}
+
+/// A number in [0, 1) for one use of one slot or bed.
+priv fn pick_of(salt: u32, i: u32) -> f64 { base.unit32(base.hash32(salt, i)) }
+
+/// The middle of bed n on the land: a golden-angle spiral of BED_AREA a bed, nudged a little, clear of the island's rim.
+priv fn bed_at(n: u32) -> (f64, f64) {
+    let r0 = LAND_FROM + BED_REACH
+    let r = (r0 * r0 + n.to_f64() * BED_AREA / std.f64.PI).sqrt() + BED_NUDGE * pick_of(0xbe0du32, n)
+    let a = n.to_f64() * GOLDEN + 0.3 * (pick_of(0xbe0eu32, n) - 0.5) / r.max(1.0)
+    (r * a.sin(), r * a.cos())
+}
+
+/// Where a slot stands. It depends on the slot alone. A slot outside 0 to MAX_SLOT is held to that range.
+pub fn place_for(slot: i64) -> scene.plants.Place {
+    let i = (if slot < 0 { 0 } else if slot > MAX_SLOT { MAX_SLOT } else { slot }).to_u64()
+    let h = base.hash32(0x91a7u32, i.to_u32())
+    let a = (h & 0xffffu32).to_f64() / 65536.0 * std.f64.PI * 2.0
+    let far = (h >> 16u32).to_f64() / 65536.0
+    if i < ISLAND_CAPACITY {
+        let (x, z) = spiral(ISLAND_POINTS[i].to_u32())
+        let n = NUDGE * far
+        return .{ x: x + n * a.sin(), z: z + n * a.cos(), island: true }
+    }
+    let j = i - ISLAND_CAPACITY
+    let bed = (j / BED_SEATS).to_u32()
+    let (bx, bz) = bed_at(bed)
+    // The lattice is turned by the bed's own hash, so beds do not all line up.
+    let turn = pick_of(0xbe0fu32, bed) * std.f64.PI * 2.0
+    let (c, s) = (turn.cos(), turn.sin())
+    let (sx, sz) = seat_at(j % BED_SEATS)
+    let n = SEAT_NUDGE * far
+    .{ x: bx + BED_RING * (sx * c + sz * s) + n * a.sin(), z: bz + BED_RING * (sz * c - sx * s) + n * a.cos(), island: false }
+}
+
+/// The ground under a place: the island's top on the island, the garden's rolling land past it.
+pub fn ground_for(land: scene.world.Land, x: f64, z: f64) -> f64 {
+    let r = x.hypot(z)
+    if r <= scene.ISLAND { scene.mesh.ground_at(r) } else { land.ground_at(x, z) - 0.04 }
+}
+
+/// A plant's own seed, from its id: its lean, turn, size and petal counts.
+pub fn plant_seed(id: str) -> u32 { base.hash32(base.key_of(id), 0x9147u32) }
+
+// ---- the catalogue and the meshes ----
+
+/// A species as the garden draws it, in the catalogue's order.
+pub struct Species {
+    id: str
+    name: str
+    rarity: scene.plant_forms.Rarity
+    look: scene.plant_forms.Look
+}
+
+// The species file as it is written. What the rules of planting need of it is read elsewhere.
+@derive(std.Json)
+priv struct RawSpecies { id: str, name: str, rarity: str, look: scene.plant_forms.Look }
+
+@derive(std.Json)
+priv struct RawCatalog { species: Vec<RawSpecies> }
+
+priv fn read_catalog(text: str) -> Vec<scene.plants.Species> fails { std.json.Bad } {
+    let raw = std.json.decode<RawCatalog>(text)?
+    let out: Vec<scene.plants.Species> = []
+    for s in move raw.species {
+        let rarity: scene.plant_forms.Rarity = match s.rarity {
+            "common" => .Common
+            "uncommon" => .Uncommon
+            "rare" => .Rare
+            "epic" => .Epic
+            _ => .Legendary
+        }
+        assert rarity != .Legendary || s.rarity == "legendary"
+        out.push(.{ id: s.id, name: s.name, rarity, look: s.look })
+    }
+    out
+}
+
+/// The species and their looks, read from the catalogue's file. Read it once and keep it.
+pub fn catalog() -> Vec<scene.plants.Species> {
+    try { read_catalog(assets.SPECIES)? } catch {
+        std.json.Bad { .. } => {
+            assert false
+            []
+        }
+    }
+}
+
+/// A species' place in the catalogue, or the first when the id is unknown (a garden from a later version): it still shows as a plant.
+pub fn species_at(list: [scene.plants.Species], id: str) -> u64 {
+    for i in 0..list.len() {
+        if list[i].id == id { return i }
+    }
+    0
+}
+
+/// A plant to draw: its id, its species' id and its slot.
+@derive(Eq, Show)
+pub struct Plant { id: str, species: str, slot: i64 }
+
+/// The whole plant, or a stem and one shape in its colours for the middle distance.
+@derive(Copy, Eq, Show)
+pub enum Detail { Whole, Far }
+
+/// Share of the island's mesh density base plants are built with: they are small beside a wild flower.
+const PLANT_FINE: f64 = 0.5
+/// Baked light of the middle-distance shapes against the whole plant's: on the island, and on the land past it, so a large collection seen from afar is
+/// a scatter of quiet colour under the near plants and not a field of bright blots.
+const FAR_LIGHT: f64 = 0.8
+const FAR_LIGHT_LAND: f64 = 0.62
+/// The number a whole legendary is cut out of the grass by (scene.Showing.halo), past the animals' own: the cells around it are left black, so from the
+/// first camera it stands on a patch of dark and is found at a glance. All of them share it, so two side by side are outlined as one.
+pub const LEGEND_HALO: u8 = 20
+
+/// Grow value at which a plant starts to rise, for growing it in on its own.
+pub fn plant_start(id: str) -> f64 { 0.5 + 0.1 * pick_of(plant_seed(id), 4) }
+
+/// Where a plant stands and how it is turned, from its id and slot.
+priv fn ctx_for(plant: Plant, rarity: scene.plant_forms.Rarity, land: scene.world.Land) -> scene.plant_forms.Ctx {
+    let seed = plant_seed(plant.id)
+    let at = place_for(plant.slot)
+    let r = at.x.hypot(at.z)
+    let outward = if r > 1e-6 { base.v3(at.x / r, 0.0, at.z / r) } else { base.v3(0.0, 0.0, 1.0) }
+    .{
+        rarity,
+        foot: base.v3(at.x, ground_for(land, at.x, at.z), at.z),
+        away: outward.turn(base.UP, (pick_of(seed, 1) - 0.5) * 1.2),
+        face: outward.mul(0.5).add(base.v3(0.0, 0.0, 0.85)).norm().turn(base.UP, (pick_of(seed, 2) - 0.5) * 0.8).norm(),
+        side: base.v3(if pick_of(seed, 7) < 0.5 { -1.0 } else { 1.0 }, 0.0, 0.0).turn(base.UP, (pick_of(seed, 8) - 0.5) * 0.5),
+        start: plant_start(plant.id),
+        s: 0.94 + 0.12 * pick_of(seed, 5),
+        spin: pick_of(seed, 6) * std.f64.TAU,
+    }
+}
+
+/// A base plant's mesh: its species' form at its slot's place, drawn from its own seed. The same plant, land and detail always give the same mesh.
+pub fn build_plant(mut pal: scene.Palette, list: [scene.plants.Species], land: scene.world.Land, plant: scene.plants.Plant, detail: scene.plants.Detail) -> scene.Mesh {
+    let i = species_at(list, plant.species)
+    let c = ctx_for(plant, list[i].rarity, land)
+    let seed = plant_seed(plant.id)
+    match detail {
+        .Whole => scene.mesh.build_with(mut pal, base.hash32(seed, 0x51ab), PLANT_FINE, list[i].look.bright) { b =>
+            scene.plant_forms.form(mut b, list[i].look, c)
+            scene.plant_forms.rarity_mark(mut b, list[i].look, c)
+        }
+        .Far => {
+            let light = if place_for(plant.slot).island { FAR_LIGHT } else { FAR_LIGHT_LAND }
+            scene.mesh.build_with(mut pal, base.hash32(seed, 0x51ac), PLANT_FINE, list[i].look.bright * light) { b => scene.plant_forms.far(mut b, list[i].look, c) }
+        }
+    }
+}
+
+/// Demo plants, for looking at the garden without studying: slot i takes species i of the catalogue, round and round, so 24 show every species once.
+pub fn demo_plants(list: [scene.plants.Species], n: u64) -> Vec<scene.plants.Plant> {
+    let out: Vec<scene.plants.Plant> = []
+    for i in 0..n { out.push(.{ id: "demo-plant-${i}", species: list[i % list.len()].id.clone(), slot: i.to_i64() }) }
+    out
+}
+
+// ---- the bed: the plants in view, at a level of detail, in a bounded cache ----
+
+/// Plants this close to the camera's target are drawn whole; further ones as their middle-distance shape. World units.
+pub const PLANT_NEAR: f64 = 6.0
+/// Most vertices kept in built plant meshes. Older ones are dropped first; what the current frame shows is never dropped.
+pub const PLANT_CAP_VERTS: u64 = 300000
+/// Time in ms a frame may spend building plants, and the little more a middle-distance shape may take so a new plant always shows.
+pub const BUILD_MS: f64 = 3.0
+const FAR_MS: f64 = 1.5
+/// A new plant grows in over this long, and glints for this long from its arrival, starting this much brighter.
+pub const GROW_IN_MS: f64 = 1500.0
+const GLINT_MS: f64 = 2200.0
+const GLINT_LIGHT: f64 = 0.9
+/// A ball around a plant's foot that holds all of it, sparks and sway included.
+const BALL_R: f64 = 1.3
+
+/// A plant where it stands, with its meshes: the whole one and the far one.
+priv struct Placed {
+    plant: Plant
+    /// Its id, species and slot in one, which say whether it is the same plant as before.
+    name: str
+    foot: base.V3
+    start: f64
+    legendary: bool
+    whole: Option<scene.Mesh>
+    far: Option<scene.Mesh>
+    /// The turns they were last shown in.
+    used: (u64, u64)
+    /// When it arrived, by the caller's clock in ms, while it grows in and glints.
+    arrived: Option<f64>
+}
+
+/// A plant to draw this frame: its mesh's name for `PlantBed.mesh`, and how it is shown.
+pub struct Shown { key: u64, showing: scene.Showing }
+
+/// The garden's base plants, with the meshes of those in view at a level of detail, in a bounded cache.
+pub struct PlantBed {
+    land: scene.world.Land
+    species: Vec<scene.plants.Species>
+    placed: Vec<Placed>
+    /// Counts up at every showing, so the older of two meshes is known.
+    turn: u64
+    /// Vertices held in built meshes.
+    verts: u64
+    /// Plants shown in the last frame, whole and far.
+    shown: (u64, u64)
+    /// True when the last frame had no time to build some plant at the detail it wanted.
+    waiting: bool
+    /// Whether the garden's plants have been given once: those of the first list are there on opening, and grow in with the garden.
+    primed: bool
+    /// A mesh of nothing.
+    blank: scene.Mesh
+}
+
+/// An empty bed in the garden of this seed.
+pub fn PlantBed.new(seed: u32) -> scene.plants.PlantBed {
+    let blank = scene.Mesh { pos: [], from: [], via: [], nrm: [], birth: [], span: [], ao: [], sway: [], gust: [], tone: [], kind: [], index: [], ramp: [], dots: [], dot_ramp: [], ball: .{ x: 0.0, y: 0.0, z: 0.0, r: 0.0 }, fresh: [] }
+    .{ land: scene.world.Land.of(seed), species: catalog(), placed: [], turn: 0, verts: 0, shown: (0, 0), waiting: false, primed: false, blank: move blank }
+}
+
+/// How many plants stand in it.
+pub fn PlantBed.count(bed: scene.plants.PlantBed) -> u64 { bed.placed.len() }
+
+/// While a plant is growing in or glinting, frames are needed even when paused.
+pub fn PlantBed.busy(bed: scene.plants.PlantBed) -> bool {
+    for p in bed.placed {
+        if p.arrived is .Some(_) { return true }
+    }
+    false
+}
+
+/// The garden's plants now. A plant already shown keeps its mesh; a plant that is gone drops its meshes; a new one is built when first in view.
+/// With `now` (motion allowed), plants not there before grow in over GROW_IN_MS and glint; without it they simply appear. Returns how many are new.
+pub fn PlantBed.set(mut bed: scene.plants.PlantBed, list: [scene.plants.Plant], now: Option<f64> = .None) -> u64 {
+    let old = std.mem.take(mut bed.placed)
+    let before: Map<str, u64> = Map.new()
+    for i in 0..old.len() { let _ = before.put(old[i].name.clone(), i) }
+    let next: Vec<Placed> = Vec.with_capacity(list.len())
+    let added: u64 = 0
+    let verts: u64 = 0
+    for plant in list {
+        // A plant with a slot that cannot be placed is bad data: it is left out, not drawn somewhere wrong.
+        if !good_slot(plant.slot) { continue }
+        let name = "${plant.id}|${plant.species}|${plant.slot}"
+        let whole: Option<scene.Mesh> = .None
+        let far: Option<scene.Mesh> = .None
+        let used: (u64, u64) = (0, 0)
+        let arrived: Option<f64> = .None
+        if before.lookup_str(name) is .Some(i) {
+            whole = std.mem.take(mut old[i].whole)
+            far = std.mem.take(mut old[i].far)
+            used = old[i].used
+            arrived = old[i].arrived
+            if whole is .Some(m) { verts += m.verts.to_u64() }
+            if far is .Some(m) { verts += m.verts.to_u64() }
+        } else {
+            added += 1
+            if bed.primed { arrived = now }
+        }
+        let at = place_for(plant.slot)
+        let legendary = bed.species[species_at(bed.species, plant.species)].rarity == .Legendary
+        next.push(.{ plant: plant.clone(), name, foot: base.v3(at.x, ground_for(bed.land, at.x, at.z), at.z), start: plant_start(plant.id), legendary, whole: move whole, far: move far, used, arrived })
+    }
+    bed.placed = move next
+    bed.verts = verts
+    bed.primed = true
+    added
+}
+
+/// Ends every grow-in at once: motion was paused.
+pub fn PlantBed.settle(mut bed: scene.plants.PlantBed) {
+    for p in mut bed.placed { p.arrived = .None }
+}
+
+/// A built mesh by its name, or an empty one when it is not held. The names `pick` gives are good until the next pick or set.
+pub fn PlantBed.mesh(bed: scene.plants.PlantBed, key: u64) -> view scene.Mesh {
+    if key % 2 == 0 {
+        if bed.placed[key / 2].whole is .Some(m) { return m }
+    } else {
+        if bed.placed[key / 2].far is .Some(m) { return m }
+    }
+    bed.blank
+}
+
+/// The plants the camera can see, in the order to draw them: whole near the target and as middle-distance shapes further off. Builds what is missing while
+/// the frame's time lasts, in slot order; past it a plant shows at the other detail if built, else as its cheap far shape, else next frame.
+/// `now` is the time in ms by the clock that `set` was given, for growing new plants in.
+pub fn PlantBed.pick(mut bed: scene.plants.PlantBed, mut pal: scene.Palette, cam: scene.Camera, view_: scene.View, now: f64, budget: f64 = BUILD_MS) -> Vec<scene.plants.Shown> {
+    bed.pick_by(mut pal, cam, view_, now, budget) { => std.perf.now_ns().to_f64() / 1000000.0 }
+}
+
+/// The same with its time measured by a clock of the caller's, in ms. A clock that stands still never runs out of time.
+pub fn PlantBed.pick_by(mut bed: scene.plants.PlantBed, mut pal: scene.Palette, cam: scene.Camera, view_: scene.View, now: f64, budget: f64, clock: () -> f64) -> Vec<scene.plants.Shown> {
+    let out: Vec<scene.plants.Shown> = []
+    bed.waiting = false
+    bed.shown = (0, 0)
+    if bed.placed.len() == 0 { return out }
+    let deadline = clock() + budget
+    let first = bed.turn
+    let built: u64 = 0
+    for i in 0..bed.placed.len() {
+        let foot = bed.placed[i].foot
+        if !scene.camera.sees(cam, view_, foot.x, foot.y + 0.5, foot.z, BALL_R) { continue }
+        let want: scene.plants.Detail = if (foot.x - cam.target.x).hypot(foot.z - cam.target.z) < PLANT_NEAR { .Whole } else { .Far }
+        let detail = want
+        let ready = bed.held(i, want)
+        if !ready && (built == 0 || clock() < deadline) {
+            bed.build(mut pal, i, want)
+            built += 1
+            ready = true
+        }
+        if !ready {
+            bed.waiting = true
+            detail = if want == .Whole { .Far } else { .Whole }
+            if !bed.held(i, detail) {
+                if detail == .Whole || clock() >= deadline + FAR_MS { continue }
+                bed.build(mut pal, i, .Far)
+            }
+        }
+        out.push(bed.show(i, detail, now))
+    }
+    bed.trim(first)
+    out
+}
+
+priv fn PlantBed.held(bed: PlantBed, i: u64, detail: Detail) -> bool {
+    match detail {
+        .Whole => bed.placed[i].whole is .Some(_)
+        .Far => bed.placed[i].far is .Some(_)
+    }
+}
+
+priv fn PlantBed.build(mut bed: PlantBed, mut pal: scene.Palette, i: u64, detail: Detail) {
+    let mesh = build_plant(mut pal, bed.species, bed.land, bed.placed[i].plant, detail)
+    bed.verts += mesh.verts.to_u64()
+    match detail {
+        .Whole => { bed.placed[i].whole = .Some(move mesh) }
+        .Far => { bed.placed[i].far = .Some(move mesh) }
+    }
+}
+
+/// Counts a plant as shown and newest. Gives a growing plant its own grow value and glint for this frame, and ends its arrival once it has grown and glinted.
+priv fn PlantBed.show(mut bed: PlantBed, i: u64, detail: Detail, now: f64) -> Shown {
+    bed.turn += 1
+    let turn = bed.turn
+    let (whole, far) = bed.shown
+    let (whole_used, far_used) = bed.placed[i].used
+    let key = i * 2
+    let showing = scene.PLAIN
+    match detail {
+        .Whole => {
+            bed.placed[i].used = (turn, far_used)
+            if bed.placed[i].legendary { showing.halo = LEGEND_HALO }
+            bed.shown = (whole + 1, far)
+        }
+        .Far => {
+            bed.placed[i].used = (whole_used, turn)
+            key += 1
+            bed.shown = (whole, far + 1)
+        }
+    }
+    if bed.placed[i].arrived is .Some(at) {
+        let age = (now - at).max(0.0)
+        if age >= GLINT_MS {
+            bed.placed[i].arrived = .None
+        } else {
+            // From the moment the plant's stem starts to rise to the last petal open, eased out.
+            let left = 1.0 - (age / GROW_IN_MS).min(1.0)
+            let start = bed.placed[i].start
+            showing.grow = .Some(start + (1.0 - start) * (1.0 - left * left))
+            let glow = 1.0 - age / GLINT_MS
+            showing.glint = GLINT_LIGHT * glow * glow
+        }
+    }
+    .{ key, showing }
+}
+
+/// Drops the meshes shown longest ago until the cap holds. Those shown since turn `first` are this frame's own, so they stay.
+priv fn PlantBed.trim(mut bed: PlantBed, first: u64) {
+    if bed.verts <= PLANT_CAP_VERTS { return }
+    let ages: Vec<(u64, u64)> = []
+    for i in 0..bed.placed.len() {
+        let (whole, far) = bed.placed[i].used
+        if whole <= first && bed.placed[i].whole is .Some(_) { ages.push((whole, i * 2)) }
+        if far <= first && bed.placed[i].far is .Some(_) { ages.push((far, i * 2 + 1)) }
+    }
+    ages.sort()
+    for age in ages {
+        if bed.verts <= PLANT_CAP_VERTS { break }
+        let (_, key) = age
+        let gone = if key % 2 == 0 { std.mem.take(mut bed.placed[key / 2].whole) } else { std.mem.take(mut bed.placed[key / 2].far) }
+        if gone is .Some(m) { bed.verts -= m.verts.to_u64() }
+    }
+}

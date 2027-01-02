@@ -1,0 +1,192 @@
+/// The garden and its clock: what the clock credits, the handing over between clock and samples, a garden that will not open, and another in its place.
+namespace app.keeper
+
+/// Friday 2027-01-15, 08:00 UTC.
+const T0: i64 = 1800000000000
+
+priv fn at(ms: i64) -> Now { Now { ms: T0 + ms, mono_ms: 5000 + ms } }
+
+priv fn in_folder(temp: std.test.TempDir) -> Keeper needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.names.Refused } {
+    open(temp.path(), base.zone.Zone.utc(), at(0))?
+}
+
+priv fn a_subject(mut k: Keeper) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let made = store.subjects.create_subject(mut k.home.garden, "Economics", .None, .None, T0)?
+    let _ = store.take_events(mut k.home.garden)
+    made.id.clone()
+}
+
+priv fn told(mut k: Keeper) -> str {
+    let out: Vec<str> = []
+    for e in store.take_events(mut k.home.garden) {
+        out.push(match e {
+            .Tick(t) => "tick ${t.focused_s} +${t.points_delta}"
+            .Goal(_) => "goal"
+            .Planted(_) => "planted"
+            .Sample(_) => "sample"
+            .Lockin(l) => if l.show { "overlay" } else { "overlay gone" }
+            .Inbox(i) => "inbox ${i.count}"
+            .Changed => "changed"
+            .Edited => "edited"
+            .Desktop => "desktop"
+        })
+    }
+    std.text.join(out, ", ")
+}
+
+priv fn study() -> rules.classify.Class { rules.classify.Class.of(.Study) }
+
+test "keeper: the clock counts measured time and carries what is left over" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("keeper")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let k = in_folder(temp)?
+        defer k.close()
+        let id = a_subject(mut k)?
+        let _ = k.start(id, at(0))?
+        std.test.assert_eq("the clock runs", k.clocked(), true)
+        k.tick(at(61_500))?
+        k.tick(at(120_500))?
+        std.test.assert_eq("half a second is not lost", told(mut k), "changed, tick 61 +0, tick 120 +0")
+        // An hour asleep counts two minutes.
+        k.tick(at(3_720_500))?
+        std.test.assert_eq("asleep", told(mut k), "tick 240 +0")
+        for i in 1..10 { k.tick(at(3_720_500 + i.to_i64() * 60_000))? }
+        let g = k.garden(at(3_720_500 + 540_000))?
+        std.test.assert_eq("points", g.total_points, 13)
+    }
+}
+
+test "keeper: the smaller clock counts, and one set back counts nothing" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("keeper")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let k = in_folder(temp)?
+        defer k.close()
+        let id = a_subject(mut k)?
+        let _ = k.start(id, Now { ms: T0, mono_ms: 0 })?
+        // The wall clock is set an hour ahead.
+        k.tick(Now { ms: T0 + 3_600_000, mono_ms: 5_000 })?
+        k.tick(Now { ms: T0 + 3_660_000, mono_ms: 65_000 })?
+        // And back again.
+        k.tick(Now { ms: T0 + 70_000, mono_ms: 70_000 })?
+        k.tick(Now { ms: T0 + 75_000, mono_ms: 75_000 })?
+        let done = k.stop(Now { ms: T0 + 135_000, mono_ms: 135_000 })?
+        std.test.assert_eq("told", told(mut k), "changed, tick 5 +0, tick 65 +0, tick 65 +0, tick 70 +0, tick 130 +0, changed")
+        std.test.assert_eq("too short to count", done.counted, false)
+        std.test.assert_eq("the clock stands", k.clocked(), false)
+    }
+}
+
+test "keeper: a session that closed underneath stops the clock" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("keeper")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let k = in_folder(temp)?
+        defer k.close()
+        let id = a_subject(mut k)?
+        let _ = k.start(id, at(0))?
+        let _ = store.sessions.close_open_sessions(mut k.home.garden, T0 + 1000)?
+        let _ = store.take_events(mut k.home.garden)
+        let why = (try k.stop(at(60_000))).err()
+        std.test.assert_eq("refused once", if why is .Some(e) { e.message.clone() } else { "" }, store.NO_SESSION)
+        std.test.assert_eq("and no clock is left", k.clocked(), false)
+        k.tick(at(120_000))?
+        std.test.assert_eq("nothing to tell", told(mut k), "")
+    }
+}
+
+test "keeper: the garden shows the time up to now" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("keeper")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let k = in_folder(temp)?
+        defer k.close()
+        let id = a_subject(mut k)?
+        let _ = k.start(id, at(0))?
+        let g = k.garden(at(90_500))?
+        std.test.assert_eq("focused", if g.open_session is .Some(o) { o.focused_s } else { -1 }, 90)
+        std.test.assert_eq("the stretch", g.stretch_s, 90)
+    }
+}
+
+test "keeper: the clock and the samples hand a session over with nothing counted twice" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("keeper")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let k = in_folder(temp)?
+        defer k.close()
+        let id = a_subject(mut k)?
+        let _ = k.start(id, at(0))?
+        // The tracker comes after 40 s on the clock.
+        k.available(true, at(40_000))?
+        std.test.assert_eq("samples drive it", k.clocked(), false)
+        for i in 0..7 { k.sample(study(), at(40_000 + i.to_i64() * 5_000))? }
+        // It is turned off after 30 s of samples, and the clock goes on for 20 s.
+        k.set("tracker.on", "0", at(70_000))?
+        std.test.assert_eq("the clock drives it", k.clocked(), true)
+        let g = k.garden(at(90_000))?
+        std.test.assert_eq("40 and 30 and 20", if g.open_session is .Some(o) { o.focused_s } else { -1 }, 90)
+        let done = k.stop(at(90_000))?
+        std.test.assert_eq("at Stop", done.session.focused_s, 90)
+    }
+}
+
+test "keeper: a detected session has no clock, and Start ends it" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("keeper")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let k = in_folder(temp)?
+        defer k.close()
+        let id = a_subject(mut k)?
+        k.available(true, at(0))?
+        for i in 0..121 { k.sample(study(), at(i.to_i64() * 5_000))? }
+        std.test.assert_eq("no clock", k.clocked(), false)
+        let _ = store.take_events(mut k.home.garden)
+        let _ = k.start(id, at(601_000))?
+        std.test.assert_eq("it waits in the inbox", told(mut k), "inbox 1, changed")
+    }
+}
+
+test "keeper: a garden that will not open stays shut until it is recovered" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("keeper")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        std.sys.Fs.write(temp.join(store.backup.DB_FILE)?, std.bytes.of_str("This is no garden at all. ".repeat(200)))?
+        let k = in_folder(temp)?
+        defer k.close()
+        std.test.assert_eq("shut", k.is_open(), false)
+        std.test.assert_eq("damaged", if k.recovery() is .Some(r) { r.kind == .Damaged } else { false }, true)
+        let said: Vec<str> = []
+        if (try k.garden(at(1))).err() is .Some(e) { said.push(e.message.clone()) }
+        if (try k.start("x", at(1))).err() is .Some(e) { said.push(e.message.clone()) }
+        if (try k.stop(at(1))).err() is .Some(e) { said.push(e.message.clone()) }
+        if (try k.tick(at(1))).err() is .Some(e) { said.push(e.message.clone()) }
+        if (try k.set("motion.paused", "1", at(1))).err() is .Some(e) { said.push(e.message.clone()) }
+        std.test.assert_eq("five times", said.len(), 5)
+        for s in said { std.test.assert_eq("the one answer", s, store.backup.SHUT) }
+        k.recover(.New, at(2))?
+        std.test.assert_eq("open", k.is_open(), true)
+        std.test.assert_eq("and told", told(mut k), "changed")
+        let g = k.garden(at(3))?
+        std.test.assert_eq("a new one", g.total_points, 0)
+    }
+}
+
+test "keeper: an export put in the garden's place" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("keeper")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let k = in_folder(temp)?
+        defer k.close()
+        let id = a_subject(mut k)?
+        let text = std.text.from_utf8_lossy(store.stats.export(mut k.home.garden, T0)?)
+        let _ = k.start(id, at(0))?
+        std.test.assert_eq("refused with a session open", (try k.import(text, at(10))).err() is .Some(_), true)
+        let _ = k.stop(at(20))?
+        let _ = store.subjects.create_subject(mut k.home.garden, "Biology", .None, .None, T0 + 30)?
+        k.import(text, at(40))?
+        let g = k.garden(at(50))?
+        std.test.assert_eq("as it was exported", g.subjects.len(), 1)
+    }
+}

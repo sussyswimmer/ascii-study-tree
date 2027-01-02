@@ -1,0 +1,140 @@
+namespace scene.terrain
+
+@derive(std.Json)
+priv struct WantPick { cam: Vec<f64>, points: f64, budget: f64, step: f64, keys: Vec<u64>, count: u64, sum: u64, shown: Vec<u32>, verts: u64, pieces: u64, tiles: u64, waiting: bool, cost: Vec<f64> }
+@derive(std.Json)
+priv struct WantRun { name: str, seed: u32, frames: Vec<WantPick> }
+@derive(std.Json)
+priv struct WantLand { top: f64, floor: f64, runs: Vec<WantRun> }
+
+priv fn camera_of(c: Vec<f64>) -> scene.Camera {
+    .{
+        yaw: c[0], pitch: c[1], dist: c[2], target: .{ x: c[3], y: c[4], z: c[5] }, focal: c[6], half_w: c[7], half_h: c[8], home: c[9],
+        haze_from: c[10], haze_depth: c[11], far_from: c[12], far_depth: c[13], near: c[14],
+    }
+}
+
+/// A camera at home over a place, in a window of 900 x 700.
+priv fn over_place(isle: scene.Mesh, x: f64, z: f64) -> scene.Camera {
+    let rig = scene.camera.Rig.new(.{ top: isle.top, floor: isle.floor })
+    rig.limit = .Round(1000000.0)
+    let _ = rig.fit(900.0, 700.0, 78.0)
+    rig.travel(x, z, false)
+    rig.cam
+}
+
+test "terrain: every camera is given the garden's pieces, in order, whatever the clock does" {
+    let want = provide { std.sys.Host } { std.json.decode<WantLand>(std.sys.Fs.read_text("pkg/scene/vectors/terrain.json")?)? }
+    let pal = scene.mesh.palette()
+    let (isle, over) = scene.land.build_island(mut pal)
+    assert (isle.top - want.top).abs() < 1e-5
+    assert (isle.floor - want.floor).abs() < 1e-5
+    let wrong: Vec<str> = []
+    let most_verts: u64 = 0
+    let most_tiles: u64 = 0
+    for run in want.runs {
+        let t = Terrain.new(run.seed, run.frames[0].points)
+        for n in 0..run.frames.len() {
+            let f = run.frames[n]
+            t.grow(f.points)
+            let cam = camera_of(f.cam)
+            // The clock moves by itself each time it is read, as the original's did.
+            let time = std.cell.Cell.new(0.0f64)
+            let keys = t.pick_by(mut pal, over, cam, scene.camera.view_of(cam), f.budget) { => {
+                let was = time.get()
+                time.set(was + f.step)
+                was
+            } }
+            let sum: u64 = 0
+            for i in 0..keys.len() { sum += keys[i] * (i % 89 + 1) }
+            let same = keys.len() == f.count && sum == f.sum && keys[0..std.num.min(60, keys.len())] == f.keys[..]
+                && t.verts == f.verts && t.pieces() == f.pieces && t.tiles_held() == f.tiles && t.waiting == f.waiting
+            for k in 0u64..3 {
+                if t.shown[k] != f.shown[k] { same = false }
+                // What the builds are expected to cost, learned from the clock.
+                if (t.cost[k] - f.cost[k]).abs() > 1e-5 { same = false }
+            }
+            if !same { wrong.push("${run.name} ${n}: ${keys.len()} of ${f.count}, verts ${t.verts} ${f.verts}, pieces ${t.pieces()} ${f.pieces}, tiles ${t.tiles_held()} ${f.tiles}, ${t.waiting} ${f.waiting}") }
+            most_verts = std.num.max(most_verts, t.verts)
+            most_tiles = std.num.max(most_tiles, t.tiles_held())
+        }
+    }
+    std.test.assert_eq("frames unlike the original", wrong, [])
+    assert most_verts <= CAP_VERTS
+    std.test.assert_eq("tiles at their cap", most_tiles, CAP_TILES)
+}
+
+test "terrain: growth keeps every built mesh, and looks tiles up again only when a plot is added" {
+    let pal = scene.mesh.palette()
+    let (isle, over) = scene.land.build_island(mut pal)
+    let cam = over_place(isle, 0.0, 0.0)
+    let eye = scene.camera.view_of(cam)
+    let t = Terrain.new(7, 3.0)
+    // The island alone is no business of the terrain.
+    assert t.plots() == 1
+    assert t.pick_by(mut pal, over, cam, eye, 1000000000.0, { => 0.0 }).is_empty()
+    assert t.tiles_held() == 0
+
+    t.grow(600.0)
+    let before = t.pick_by(mut pal, over, cam, eye, 1000000000.0, { => 0.0 })
+    let (built, tiles, verts) = (t.pieces(), t.tiles_held(), t.verts)
+    assert before.len() > 50 && built == before.len()
+    t.grow(601.0)
+    assert t.tiles_held() == tiles
+    t.grow(604.0)
+    assert t.tiles_held() == 0 && t.pieces() == built && t.verts == verts
+    let after = t.pick_by(mut pal, over, cam, eye, 1000000000.0, { => 0.0 })
+    // What was there is still there, in the same order.
+    let at: u64 = 0
+    for key in after { if at < before.len() && before[at] == key { at += 1 } }
+    assert at == before.len()
+
+    // A name leads to its own plot's mesh.
+    let land = scene.world.Land.of(7)
+    for key in after {
+        let p = land.plot((key / 3).to_u32())
+        let fresh = scene.land.build_plot(mut pal, land, p, scene.scenery.DETAILS[key % 3], base.hash32(7, p.index), over)
+        assert t.mesh(key).verts == fresh.verts
+        assert t.mesh(key).pos == fresh.pos
+        assert t.mesh(key).tone == fresh.tone
+    }
+}
+
+test "terrain: a short budget shows cheaper ground first, and the finished land after a few frames" {
+    let pal = scene.mesh.palette()
+    let (isle, over) = scene.land.build_island(mut pal)
+    let cam = over_place(isle, 0.0, 0.0)
+    let eye = scene.camera.view_of(cam)
+    let whole = Terrain.new(7, 600.0)
+    let want = whole.pick_by(mut pal, over, cam, eye, 1000000000.0, { => 0.0 })
+    assert !whole.waiting
+
+    // Every look at the clock takes a tenth of a millisecond.
+    let time = std.cell.Cell.new(0.0f64)
+    let t = Terrain.new(7, 600.0)
+    let frames: u32 = 0
+    let stood_in = false
+    loop {
+        let keys = t.pick_by(mut pal, over, cam, eye, BUILD_MS) { => {
+            time.set(time.get() + 0.1)
+            time.get()
+        } }
+        frames += 1
+        for key in keys { if !want.contains(key) { stood_in = true } }
+        if !t.waiting {
+            assert keys == want
+            break
+        }
+        assert frames < 60
+    }
+    assert stood_in
+    assert frames > 3
+
+    // No time at all still draws what is held.
+    let none = t.pick_by(mut pal, over, cam, eye, 0.0, { => 0.0 })
+    assert none == want
+
+    // By the machine's own clock, with all the time in the world, the land is the same.
+    let real = Terrain.new(7, 600.0)
+    assert real.pick(mut pal, over, cam, eye, 1000000000.0) == want
+}

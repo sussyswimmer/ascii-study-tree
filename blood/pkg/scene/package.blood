@@ -1,0 +1,2 @@
+/// The garden as geometry and glyphs: the land, the tree, plants, animals, the camera, the rasteriser and the charts. Fills pixel buffers; opens no window.
+Package { name: "scene", version: "0.1.0", deps: [Dep { name: "base" }, Dep { name: "assets" }] }

@@ -1,0 +1,270 @@
+/// Days, hours, plants and visitors: what every credit, every planting and every opening of the garden works out and writes. The functions whose names end in `_tx`
+/// write, and are called inside a transaction of the caller's.
+namespace store.days
+
+/// The sessions whose time counts, for a query that calls the sessions table `x`: planted ones, and the open manual one once it has the 10 minutes that make it
+/// count. A detected one counts once the user plants it.
+pub const COUNTED_SESSION: str = "x.deleted_at IS NULL AND (x.status = 'planted' OR (x.status = 'open' AND x.source = 'manual' AND x.focused_s >= 600))"
+
+// ---- the daily rows ----
+
+const DAY_COLUMNS: str = "date, focused_s, goal_s, streak_day, freeze_used"
+
+priv fn day_at(rows: store.Rows, i: u64) -> rules.streak.Day fails { rules.names.Refused } {
+    rules.streak.Day { date: rows.text(i, 0)?, focused_s: rows.int(i, 1)?, goal_s: rows.int(i, 2)?, streak_day: rows.flag(i, 3)?, freeze_used: rows.flag(i, 4)? }
+}
+
+/// A day's row, if it has one.
+pub fn day_row(mut s: store.Store, date: str) -> Option<rules.streak.Day> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT ${DAY_COLUMNS} FROM daily WHERE date = ?1", [store.text(date)])?
+    if rows.is_empty() { .None } else { .Some(day_at(rows, 0)?) }
+}
+
+/// Every day's row, by date. One whose date is no date is left out.
+pub fn all_days(mut s: store.Store) -> Vec<rules.streak.Day> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT ${DAY_COLUMNS} FROM daily ORDER BY date", [])?
+    let out: Vec<rules.streak.Day> = []
+    for i in 0..rows.len() {
+        let day = day_at(rows, i)?
+        if base.zone.is_date(day.date) { out.push(day) }
+    }
+    out
+}
+
+/// The goals in minutes, Monday first, as set or as they start.
+pub fn goals_of(mut s: store.Store) -> Vec<i64> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT key, value FROM settings WHERE key LIKE 'goal._'", [])?
+    let set: Map<str, str> = Map.new()
+    for i in 0..rows.len() { set.insert(rows.text(i, 0)?, rows.text(i, 1)?) }
+    rules.streak.goals_from(set)
+}
+
+/// The goal a day has: its row's, or the one set for its weekday.
+pub fn goal_s_on(mut s: store.Store, date: str) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    if day_row(mut s, date)? is .Some(row) { return row.goal_s }
+    rules.streak.goal_seconds_on(date, goals_of(mut s)?)
+}
+
+/// The streak as of `today`, with every freeze it uses written. First each past day with no row gets one with the goal it has now, and so keeps it.
+pub fn apply_freezes_tx(mut s: store.Store, today: str, now: i64) -> rules.Streak needs { std.sys.Fs } fails { rules.names.Refused } {
+    let days = all_days(mut s)?
+    let goals = goals_of(mut s)?
+    for date in rules.streak.unrowed(days, today) {
+        let goal_s = rules.streak.goal_seconds_on(date, goals)
+        s.run(
+            "INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at) VALUES (?1, 0, ?2, 0, 0, ?3) ON CONFLICT(date) DO NOTHING",
+            [store.text(date), store.int(goal_s), store.int(now)],
+        )?
+        days.push(rules.streak.Day { date: date.clone(), focused_s: 0, goal_s, streak_day: false, freeze_used: false })
+    }
+    let walk = rules.streak.walk(days, goals, today)
+    for date in walk.freezes {
+        s.run(
+            "INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at) VALUES (?1, 0, ?2, 0, 1, ?3)
+             ON CONFLICT(date) DO UPDATE SET freeze_used = 1, updated_at = excluded.updated_at",
+            [store.text(date), store.int(rules.streak.goal_seconds_on(date, goals)), store.int(now)],
+        )?
+    }
+    walk.streak
+}
+
+/// Adds counted seconds to a day's row, made with `goal_s` when it is new. Gives the goal when this makes the day a streak day and no goal was told of for the
+/// date before. With `report` false, for a past day planted from the inbox, it gives and remembers nothing.
+pub fn add_to_day_tx(mut s: store.Store, date: str, goal_s: i64, add_s: i64, now: i64, report: bool) -> Option<rules.Goal> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let had = day_row(mut s, date)?
+    let added = rules.streak.add_to_day(had.clone(), date, add_s, goal_s)
+    let row = added.row.clone()
+    s.run(
+        "INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(date) DO UPDATE SET focused_s = excluded.focused_s, streak_day = excluded.streak_day, freeze_used = excluded.freeze_used,
+           updated_at = excluded.updated_at",
+        [store.text(date), store.int(row.focused_s), store.int(row.goal_s), store.flag(row.streak_day), store.flag(row.freeze_used), store.int(now)],
+    )?
+    if !added.reached || !report { return .None }
+    let payload = "{\"date\":\"${date}\"}"
+    if s.present("SELECT 1 FROM events WHERE type = 'goal' AND payload = ?1", [store.text(payload)])? { return .None }
+    let id = s.new_id(now)
+    s.run("INSERT INTO events (id, at, type, payload) VALUES (?1, ?2, 'goal', ?3)", [store.text(id), store.int(now), store.text(payload)])?
+    .Some(rules.Goal { date: date.clone(), focused_s: row.focused_s, goal_s: row.goal_s })
+}
+
+/// All the seconds that count: the hours of the milestones, the animals and the decorations.
+pub fn total_s(mut s: store.Store) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } { s.number("SELECT COALESCE(SUM(focused_s), 0) FROM daily", [])? }
+
+/// The best streak as of `today`, as the garden tells it, with nothing written.
+pub fn best_streak(mut s: store.Store, today: str) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    let days = all_days(mut s)?
+    rules.streak.walk(days, goals_of(mut s)?, today).streak.best
+}
+
+/// Today's counted seconds, its goal, and whether it is a streak day.
+pub fn today(mut s: store.Store, now: i64) -> rules.Today needs { std.sys.Fs } fails { rules.names.Refused } {
+    let date = s.zone.day(now)
+    if day_row(mut s, date)? is .Some(row) { return rules.Today { date, focused_s: row.focused_s, goal_s: row.goal_s, streak_day: row.streak_day } }
+    rules.Today { date: date.clone(), focused_s: 0, goal_s: rules.streak.goal_seconds_on(date, goals_of(mut s)?), streak_day: false }
+}
+
+// ---- what hours bring ----
+
+/// Unlocks, at `at`, each animal and decoration whose hours the garden has and that has no row yet. Called in the transaction of the credit that reaches them.
+pub fn unlock_by_hours_tx(mut s: store.Store, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let total = total_s(mut s)?
+    for id in rules.plants.animals_reached(rules.plants.animal_catalog(), total) { let _ = unlock_tx(mut s, .Animal, id, at)? }
+    for id in rules.plants.decor_reached(rules.plants.decor_catalog(), total) { let _ = unlock_tx(mut s, .Decor, id, at)? }
+}
+
+/// Writes an unlock the first time, and says whether it was.
+pub fn unlock_tx(mut s: store.Store, kind: rules.UnlockKind, ref_id: str, at: i64) -> bool needs { std.sys.Fs } fails { rules.names.Refused } {
+    if s.present("SELECT 1 FROM unlocks WHERE kind = ?1 AND ref = ?2", [store.text(kind.word()), store.text(ref_id)])? { return false }
+    let id = s.new_id(at)
+    s.run(
+        "INSERT INTO unlocks (id, kind, ref, at, device_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+        [store.text(id), store.text(kind.word()), store.text(ref_id), store.int(at), store.text(s.device_id)],
+    )?
+    true
+}
+
+// ---- lucky visitors ----
+
+/// The runs a stretch is made of, in time order: those of the counted sessions the user started, and of the discarded ones, which add nothing to it and are no
+/// pause either. Sessions that ended too long before `at` to matter then are left out, and the open one unless `open`.
+pub fn stretch_runs(mut s: store.Store, at: i64, open: bool) -> Vec<rules.visitors.StretchRun> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let from = at - rules.visitors.look_back_ms(rules.visitors.visitor_catalog())
+    let rows = s.rows(
+        "SELECT started_at, ended_at, ended_by, (SELECT d.status <> 'discarded' FROM sessions d WHERE d.id = runs.session_id) FROM runs
+         WHERE session_id IN (SELECT x.id FROM sessions x
+           WHERE (${COUNTED_SESSION} OR (x.deleted_at IS NULL AND x.status = 'discarded'))
+             AND x.source = 'manual' AND COALESCE(x.ended_at, ?1) > ?2 AND (?3 OR x.status <> 'open'))
+         ORDER BY started_at, id",
+        [store.int(at), store.int(from), store.flag(open)],
+    )?
+    let out: Vec<rules.visitors.StretchRun> = []
+    for i in 0..rows.len() {
+        let end: rules.visitors.End = .Break
+        if rows.opt_text(i, 2)? is .Some(by) { end = rules.visitors.End.of(by) }
+        out.push(rules.visitors.StretchRun { started_at: rows.int(i, 0)?, ended_at: rows.int(i, 1)?, end, adds: rows.flag(i, 3)? })
+    }
+    out
+}
+
+/// The lucky visitor here at `at`, worked out from the runs and plants as they are saved.
+pub fn visit(mut s: store.Store, at: i64) -> Option<rules.Visit> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let c = rules.visitors.visitor_catalog()
+    let walked = rules.visitors.walk(c, stretch_runs(mut s, at, true)?)
+    if walked.arrivals.len() == 0 { return .None }
+    let first = walked.arrivals[0].at
+    for a in walked.arrivals { first = std.num.min(first, a.at) }
+    let rows = s.rows("SELECT rarity, planted_at FROM plants WHERE planted_at >= ?1", [store.int(first)])?
+    let plants: Vec<rules.visitors.PlantedAt> = []
+    for i in 0..rows.len() {
+        if rules.parse_rarity(rows.text(i, 0)?) is .Some(rarity) { plants.push(rules.visitors.PlantedAt { rarity, planted_at: rows.int(i, 1)? }) }
+    }
+    rules.visitors.visit_at(c, walked.arrivals, plants, at)
+}
+
+/// The focused seconds of the stretch going on at `now`: the closed sessions' runs as saved, then the open manual session's as its memory has them.
+pub fn stretch_s(mut s: store.Store, now: i64) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    let runs = stretch_runs(mut s, now, false)?
+    let at = now
+    let open = store.live.open_session_row(mut s)?
+    if open is .Some(row) {
+        if s.memory.live is .Some(live) {
+            if live.id == row.id && live.engine.source == .Manual {
+                for r in live.engine.runs {
+                    let end: rules.visitors.End = match r.ended_by { .None => .Going, .Some(by) => rules.visitors.End.of(by.word()) }
+                    runs.push(rules.visitors.StretchRun { started_at: r.started_at, ended_at: r.ended_at(), end })
+                }
+                // Until the clock's first tick a session has no run yet, and the pause before it ended where it began.
+                if !live.sampled && live.engine.runs.len() == 0 { at = std.num.min(live.engine.started_at, now) }
+            }
+        }
+    }
+    let c = rules.visitors.visitor_catalog()
+    rules.visitors.stretch_ms(c, rules.visitors.walk(c, runs), at) / 1000
+}
+
+// ---- planting ----
+
+/// A planted session, as planting reads it.
+pub struct Sown {
+    id: str
+    /// Its longest unbroken run in seconds.
+    longest_run_s: i64
+    /// When it ended, which is when its plant was planted.
+    ended_at: i64
+}
+
+/// Plants a planted session's one plant: the first legendary owed when `owing` gives the local date the best streak is worked out to, else its roll with the epic
+/// cap. Its slot is the number of plants the garden has ever had. A lucky visitor here when the session ended lends its luck. The backfill owes no legendary and
+/// has no luck: its `owing` is none. None, with nothing written, when the session has a plant.
+pub fn plant_tx(mut s: store.Store, sown: store.days.Sown, owing: Option<str>, now: i64) -> Option<rules.Planted> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let plants = plants_ever(mut s)?
+    plant_among_tx(mut s, sown, owing, now, mut plants)?
+}
+
+// Every plant the garden has ever had, as the roll weighs them.
+priv fn plants_ever(mut s: store.Store) -> Vec<rules.plants.PlantLike> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT species, rarity, planted_at, deleted_at FROM plants", [])?
+    let plants: Vec<rules.plants.PlantLike> = []
+    for i in 0..rows.len() {
+        // A rarity no one knows weighs on nothing but the slot and the species found.
+        let rarity = rules.parse_rarity(rows.text(i, 1)?) ?? .Common
+        plants.push(rules.plants.PlantLike { species: rows.text(i, 0)?, rarity, planted_at: rows.int(i, 2)?, deleted_at: rows.opt_int(i, 3)? })
+    }
+    plants
+}
+
+// `plant_tx` among `plants`, all the garden has ever had. The new one joins them, so a long backfill reads them once.
+priv fn plant_among_tx(mut s: store.Store, sown: store.days.Sown, owing: Option<str>, now: i64, mut plants: Vec<rules.plants.PlantLike>) -> Option<rules.Planted> needs { std.sys.Fs } fails { rules.names.Refused } {
+    if s.present("SELECT 1 FROM plants WHERE session_id = ?1", [store.text(sown.id)])? { return .None }
+    let input = rules.plants.PlantInput {
+        session_id: sown.id.clone(), longest_run_s: sown.longest_run_s, planted_at: sown.ended_at, plants: std.mem.take(mut plants), legendaries: false, best_streak: 0, total_s: 0,
+    }
+    if owing is .Some(today) {
+        input.legendaries = true
+        input.best_streak = best_streak(mut s, today)?
+        input.total_s = total_s(mut s)?
+        if visit(mut s, sown.ended_at)? is .Some(v) { input.luck = v.luck.to_u32() }
+    }
+    let pick = rules.plants.choose_plant(rules.plants.species_catalog(), input, s.zone)
+    plants = std.mem.take(mut input.plants)
+    let id = s.new_id(now)
+    s.run(
+        "INSERT INTO plants (id, session_id, species, rarity, slot, planted_at, updated_at, deleted_at, device_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8)",
+        [
+            store.text(id), store.text(sown.id), store.text(pick.species), store.text(pick.rarity.word()), store.int(pick.slot), store.int(sown.ended_at),
+            store.int(now), store.text(s.device_id),
+        ],
+    )?
+    plants.push(rules.plants.PlantLike { species: pick.species.clone(), rarity: pick.rarity, planted_at: sown.ended_at, deleted_at: .None })
+    let is_new = unlock_tx(mut s, .Species, pick.species, sown.ended_at)?
+    .Some(rules.Planted {
+        id,
+        session_id: sown.id.clone(),
+        species: pick.species.clone(),
+        rarity: pick.rarity,
+        slot: pick.slot,
+        planted_at: sown.ended_at,
+        is_new,
+        luck: if pick.rarity == .Legendary { 1 } else { input.luck.to_i64() },
+    })
+}
+
+/// What opening a garden does before anything else, and safe to do again: plants each planted session that has no plant, in the order they ended, with its roll
+/// and the epic cap and no legendary, then unlocks at `now` what the hours already reach. Gives how many it planted.
+pub fn catch_up_tx(mut s: store.Store, now: i64) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows(
+        "SELECT id, longest_run_s, COALESCE(ended_at, started_at + focused_s * 1000) AS ended FROM sessions
+         WHERE status = 'planted' AND id NOT IN (SELECT session_id FROM plants WHERE session_id IS NOT NULL) ORDER BY ended, id",
+        [],
+    )?
+    let plants: Vec<rules.plants.PlantLike> = if rows.len() == 0 { [] } else { plants_ever(mut s)? }
+    for i in 0..rows.len() {
+        let _ = plant_among_tx(mut s, Sown { id: rows.text(i, 0)?, longest_run_s: rows.int(i, 1)?, ended_at: rows.int(i, 2)? }, .None, now, mut plants)?
+    }
+    unlock_by_hours_tx(mut s, now)?
+    rows.len().to_i64()
+}
+
+/// `catch_up_tx` in a transaction of its own.
+pub fn catch_up(mut s: store.Store, now: i64) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } { s.write(|mut w: store.Store| catch_up_tx(mut w, now)?)? }

@@ -1,0 +1,194 @@
+/// How a screen gets things done. A screen never touches the store, the tracker or the system. It puts an Ask on `State.out` with its own
+/// name on it; the loop carries each one out after the turn (work.blood), reads the garden again, and gives the Answer to that screen's
+/// `answer`. What happens of its own accord (a minute studied, a hotkey, another window's doing) comes to every screen as News.
+namespace app
+
+/// Who asked, so the answer goes back there and nowhere else. `Shell` is the app itself: nobody waits for the answer.
+@derive(Copy, Eq, Show)
+pub enum For { Shell, Sidebar, Notes, Composer, Inbox, Stats, Collection, Rules, Settings, Subject, Onboarding, Visits, Widget, Overlay }
+
+/// Everything that can be asked for. Each says what a good Answer carries; Done where it says nothing. A bad one is a short plain sentence
+/// that can be shown as it is.
+@derive(Eq, Show)
+pub enum Ask {
+    // ---- the loop's own, from its timers and what it waits on ----
+    /// Every 5 s: which app is in front and how long the keyboard has been still.
+    Look
+    /// Every 60 s while a session runs: credit it and save.
+    Tick
+    /// The system has something: a hotkey, the tray, a note that was clicked, a second launch.
+    System
+    /// The browser's side of the link lock has something, or its clock has run on.
+    Browser
+    /// Reads the garden again, with nothing changed.
+    Read
+
+    // ---- sections and subjects ----
+    /// Section
+    CreateSection { name: str }
+    RenameSection { id: str, name: str }
+    DeleteSection { id: str }
+    /// Subject. Without a colour it takes the pigment that the fewest live subjects use.
+    CreateSubject { name: str, section_id: Option<str>, color: Option<str> }
+    /// Subject
+    UpdateSubject { id: str, patch: rules.SubjectPatch }
+    ArchiveSubject { id: str, archived: bool }
+    DeleteSubject { id: str }
+    /// Subject: the one that is left.
+    MergeSubjects { from_id: str, into_id: str }
+    /// The ids in their new order. For subjects, all of one section's (none for those in no section): one that was elsewhere moves there.
+    Reorder { kind: rules.Kind, ids: Vec<str>, section_id: Option<str> }
+
+    // ---- sessions ----
+    /// Session. `link` is the address the session is locked to, as typed; it is never kept and never shown again.
+    Start { subject_id: str, link: Option<str>, whole: bool }
+    /// Stopped
+    Stop
+    /// What the tray, the hotkey and the widget do: Stop, or Start with what the composer would start, or the garden with the composer ready.
+    Toggle
+
+    // ---- settings and the trash ----
+    Set { key: str, value: str }
+    /// Trash
+    Trash
+    Restore { kind: rules.Kind, id: str }
+
+    // ---- rules and detection ----
+    /// Rules, in their order.
+    Rules
+    /// Rule
+    CreateRule { input: rules.RuleInput }
+    /// Rule
+    UpdateRule { id: str, patch: rules.RulePatch }
+    DeleteRule { id: str }
+    ReorderRules { ids: Vec<str> }
+    /// Apps. It may take a few seconds: the answer comes when they are there, and the window does not wait.
+    Apps
+    /// Inbox: the sessions that wait, oldest first.
+    Inbox
+    /// Resolved
+    Resolve { id: str, action: rules.InboxAction, subject_id: Option<str>, split_at: Option<i64> }
+    /// Back to work, or Allow 5 min.
+    Lockin { response: rules.BlockResponse }
+
+    // ---- the link lock ----
+    /// Link. Unlocking is the hotkey's alone.
+    LinkDo { action: rules.LinkAction }
+    /// Writes the extension's folder, tells the browsers of it and shows it.
+    SetUpLink
+
+    // ---- stats and files ----
+    /// Stats
+    Stats
+    /// Path: where the file went.
+    SaveCsv { name: str, text: str }
+    /// Path
+    ExportJson
+    /// Picks a file with the system's own dialog. File, or Done when none was picked.
+    PickImport
+    /// Import: what is in the file, before anything changes.
+    CheckImport { text: str }
+    ImportJson { text: str }
+
+    // ---- the desktop ----
+    /// Desktop, for each of these.
+    Desktop
+    SetHotkey { action: rules.HotkeyAction, keys: str }
+    SetAutostart { on: bool }
+    SetWidget { on: bool }
+    /// Lets go of Tilth's own hotkeys while one is recorded, and takes them again.
+    RecordHotkey { on: bool }
+    /// Brings the garden's window up, with the composer ready to type in when `compose`.
+    OpenGarden { compose: bool }
+    Quit
+    /// Asks macOS for the window titles' permission.
+    AskTitles
+    Restart
+
+    // ---- visits ----
+    /// WhatsNew: what changed since the garden was last in sight, or none.
+    WhatsNew
+    MarkSeen
+    Recover { action: rules.Recover }
+}
+
+/// What a good answer carries.
+@derive(Eq, Show)
+pub enum Got {
+    Done
+    Section(rules.Section)
+    Subject(rules.Subject)
+    Session(rules.Session)
+    Stopped(rules.Stopped)
+    Trash(rules.Trash)
+    Rules(Vec<rules.Rule>)
+    Rule(rules.Rule)
+    Apps(Vec<rules.App>)
+    Inbox(Vec<rules.InboxSession>)
+    Resolved(rules.Resolved)
+    Link(rules.LinkState)
+    Stats(rules.StatsData)
+    Path(str)
+    /// A file that was picked: its name and its words.
+    File { name: str, text: str }
+    Import(rules.ImportSummary)
+    Desktop(rules.Desktop)
+    WhatsNew(Option<rules.WhatsNew>)
+}
+
+@derive(Eq, Show)
+pub enum Answer {
+    Good(Got)
+    /// Why it was refused, in a short plain sentence.
+    Bad(str)
+}
+
+/// What happened that nobody on this page asked for. `State` already holds what came of it when a screen hears it.
+@derive(Eq, Show)
+pub enum News {
+    /// The garden was read again: `s.read` is the new one. It comes after every ask that may have changed something, too.
+    Read
+    /// The garden in `s.read` is another one: an import or a recovery put it in the old one's place.
+    Another
+    Tick(rules.Tick)
+    Goal(rules.Goal)
+    /// A plant was planted, by Stop here or anywhere else.
+    Planted(rules.Planted)
+    Sample(rules.SampleEvent)
+    /// The lock-in overlay comes or goes: `s.lockin`.
+    Lockin
+    /// The link lock changed: `s.link`.
+    Link
+    /// The desktop changed: `s.desktop`.
+    Desktop
+    /// A session started or stopped, from any window, the tray or a hotkey.
+    Changed
+    /// The garden's window came up or went away: `s.shown`.
+    Shown
+    /// The system began to ask for less motion, or stopped: `s.calm`.
+    Calm
+    /// The composer is asked for: end the opening and put the keyboard there.
+    Compose
+    /// Settings are asked for, from the app's own menu.
+    Settings
+    /// The garden's opening moved on: `s.opening`.
+    Opening
+    /// The garden came into sight with news from while it was away.
+    WhatsNew(rules.WhatsNew)
+    /// The view came to rest somewhere new.
+    View
+}
+
+/// An Ask with the name of who asked. `tag` is the screen's own word for it ("rename", a row's id), handed back with the answer.
+@derive(Eq, Show)
+pub struct Asked {
+    pub who: For
+    pub tag: str
+    pub ask: Ask
+}
+
+/// Asks for something. The answer comes to the `answer` of whoever `who` names, with the same tag.
+pub fn State.ask(mut s: State, who: For, tag: str, move ask: Ask) { s.out.push(Asked { who, tag: tag.clone(), ask: move ask }) }
+
+/// What has been asked since the last time, in order. The loop's alone.
+pub fn State.take_asks(mut s: State) -> Vec<Asked> { std.mem.take(mut s.out) }

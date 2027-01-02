@@ -1,0 +1,148 @@
+/// The "Window titles" row of the Rules card's Detection part: On, or Off with what stops working and the way to turn it on.
+/// macOS lets Tilth read window titles only with a permission, and this is where it is asked for after onboarding.
+namespace app.rulebook_titles
+
+pub const LABEL: str = "Window titles"
+pub const ON: str = "On"
+
+/// What the row keeps.
+@derive(Eq, Show)
+pub struct State {
+    /// Whether System Settings has been asked for since Tilth started. It is kept through the card's closing, and onboarding's own step may set it.
+    pub asked: bool = false
+    /// One of the two buttons is at work: neither does anything meanwhile.
+    pub busy: bool = false
+    /// What the store said to the last of them.
+    pub error: str = ""
+    /// Just pointed at from where blocking says it needs this: lit, until the keyboard leaves the row or the titles can be read.
+    pub pointed: bool = false
+    /// The row is to be brought into sight and given the keyboard at the next look.
+    pub go: bool = false
+    /// Whether the keyboard was in the row at the last look.
+    pub within: bool = false
+    /// Whether the row's first button stood in the card's sight at the last look: only then can it take the keyboard.
+    pub sighted: bool = false
+}
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// Open System Settings.
+    Ask
+    /// Restart Tilth.
+    Restart
+}
+
+/// What the row asks of the store for a message, or nothing while it is busy.
+pub fn State.on(mut t: State, m: Msg) -> Option<app.Ask> {
+    if t.busy { return .None }
+    t.busy = true
+    t.error = ""
+    match m {
+        .Ask => .Some(app.Ask.AskTitles)
+        .Restart => .Some(app.Ask.Restart)
+    }
+}
+
+/// What came of asking macOS.
+pub fn State.asked_done(mut t: State, bad: Option<str>) {
+    t.busy = false
+    match bad {
+        .Some(why) => { t.error = why.clone() }
+        .None => { t.asked = true }
+    }
+}
+
+/// What came of a restart that could not be made. One that is made never comes back.
+pub fn State.restart_done(mut t: State, bad: Option<str>) {
+    t.busy = false
+    if bad is .Some(why) { t.error = why.clone() }
+}
+
+/// The line under the row once System Settings was asked for.
+pub fn hint(t: State, titles: rules.Titles, list: Option<rules.TitlesList>, open: Option<rules.Source>) -> str {
+    if !t.asked { return "" }
+    if titles == .On { return rules.mac.TITLES_GIVEN.clone() }
+    let ends = rules.mac.restart_note(open)
+    let asked = rules.mac.titles_row_asked(titles, list)
+    if ends == "" { asked } else { "$asked $ends" }
+}
+
+/// The room between the row's words and the buttons under them: the room between the two lines, then the room the buttons keep over them.
+pub const CTL_GAP: f32 = 8.0
+
+/// The row. Its first button is "ask" / "action", and its second "restart" / "action".
+pub fn draw(mut v: ui.View<Msg>, key: str, t: State, titles: rules.Titles, list: Option<rules.TitlesList>, open: Option<rules.Source>) {
+    let given = titles == .On
+    let lit = t.pointed && !given
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(if lit { 8.0 } else { 0.0 }, 8.0)
+        radius: app.theme.R_CTL
+        border_w: if lit { 1.0 } else { 0.0 }
+        border: .Some(if lit { app.theme.ink() } else { ui.Color.clear() })
+        bg: .Some(if lit { app.theme.hover() } else { ui.Color.clear() })
+    })
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, min_h: 44.0, justify: .Center }) { mut v =>
+        let says = hint(t, titles, list, open)
+        if given {
+            v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+                words(mut v, titles, list)
+                app.kit.set_value(mut v, "value", ON)
+            }
+        } else {
+            words(mut v, titles, list)
+            // The buttons stand on a line of their own.
+            let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: CTL_GAP, right: 0.0, bottom: 2.0 } })
+            v.row("ctl", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                app.kit.button(mut v, "ask", rules.mac.TITLES_OPEN, app.kit.Btn { small: true, waits: t.busy }, Msg.Ask)
+                if t.asked { app.kit.button(mut v, "restart", rules.mac.TITLES_RESTART, app.kit.Btn { small: true, waits: t.busy }, Msg.Restart) }
+            }
+        }
+        if says != "" {
+            v.spacer("air", .Fill, .Fixed(2.0))
+            app.rulebook_parts.said(mut v, "hint", says, app.theme.ink())
+        }
+        if t.error != "" && !given {
+            v.spacer("gap", .Fill, .Fixed(10.0))
+            app.kit.problem(mut v, "error", t.error)
+        }
+    }
+    if lit { v.margin_x(-8.0, -8.0) }
+}
+
+priv fn words(mut v: ui.View<Msg>, titles: rules.Titles, list: Option<rules.TitlesList>) {
+    v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        app.kit.text(mut v, "label", LABEL, app.kit.set_label())
+        app.kit.text(mut v, "note", rules.mac.titles_note(titles, list), app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.4, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, app.theme.ink3()))
+    }
+}
+
+/// How far the card's body is to be scrolled so that the row stands in its middle.
+pub fn centre(row: ui.Rect, body: ui.Rect, scroll: f32) -> f32 {
+    let to = scroll + (row.y + row.h / 2.0) - (body.y + body.h / 2.0)
+    if to > 0.0 { to } else { 0.0 }
+}
+
+/// After a turn of the window, with the row at `row` in the body `body` of its card: a row just pointed at comes into the middle of the card,
+/// and stops being lit once the keyboard, having been in it, has left it. True when something changed.
+pub fn State.look<Msg>(mut t: State, mut w: ui.Scene<Msg>, row: ui.Id, body: ui.Id, given: bool, t_ns: u64) -> bool {
+    let changed = false
+    if t.go {
+        if w.rect_of(row) is .Some(r) && w.rect_of(body) is .Some(b) {
+            t.go = false
+            let now = w.scroll_of(body)
+            let to = centre(r, b, now)
+            if to != now && w.set_host_scroll(body, to, .Settled, t_ns) { changed = true }
+        }
+    }
+    t.sighted = match (w.rect_of(row.child("ctl").child("ask").child("action")), w.rect_of(body)) {
+        (.Some(r), .Some(b)) => r.y >= b.y && r.y + r.h <= b.y + b.h
+        _ => false
+    }
+    let within = app.kit.inside(w, w.focused(), row)
+    if t.pointed && (given || (t.within && !within)) {
+        t.pointed = false
+        changed = true
+    }
+    t.within = within
+    changed
+}

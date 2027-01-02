@@ -1,0 +1,136 @@
+namespace app.settings_trash
+
+test "settings brings back what was removed" {
+    let (d, b) = app.settings.open()
+    d.go(mut b, 7)
+    let at = app.settings.block_id(7)
+    let latin = app.settings_trash.restore_id(at, "sub-9")
+    assert app.settings.said(d, latin) == "Restore subject Latin, button"
+    assert app.settings.reads(d, at.child("rows").child("sub-9").child("row").child("name").child("name"), "Latin")
+    // Refused: the row stays and the words stand under the list.
+    b.hold = true
+    d.press(mut b, latin)
+    let asked = d.refuse(mut b, "The garden is not open.")
+    assert asked[0].ask == app.Ask.Restore { kind: .Subjects, id: "sub-9" }
+    assert app.settings.there(d, latin)
+    assert d.w.focused() == latin
+    assert app.settings.reads(d, at.child("error").child("body").child("words"), "The garden is not open.")
+    b.hold = false
+    d.press(mut b, latin)
+    assert !app.settings.there(d, latin)
+    assert app.settings.reads(d, at.child("none"), "Nothing here.")
+    // No row is left to take its place: the keyboard is on the heading, where Enter does nothing.
+    assert d.w.focused() == at.child("heading")
+    assert !d.w.focus_visible()
+    d.key(mut b, .Enter)
+    assert b.s.settings.live
+    assert !app.settings.there(d, at.child("error"))
+    let back = false
+    for sub in b.w.garden.subjects { if sub.id == "sub-9" { back = true } }
+    assert back
+    // It was the last one: the keyboard rests on the heading, where Enter does nothing, until it moves on.
+    assert d.w.focused() == heading_id()
+    d.key(mut b, .Enter)
+    assert b.s.settings.tour_asked == 0 && b.s.panel is .Settings
+    d.key(mut b, .Tab)
+    assert !d.w.focused().is_none() && d.w.focused() != heading_id()
+    d.focus(mut b, heading_id())
+    assert d.w.focused() != heading_id()
+}
+
+test "settings keeps the keyboard on the row whose thing could not be brought back, with others under it" {
+    let (d, b) = app.settings.open()
+    b.w.trash.sections.push(rules.Deleted { row: rules.Section { id: "sec-9", name: "Exams", sort: 9 }, deleted_at: b.s.wall_ms - 1000 })
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut b.s, .News(.Read), mut cmds)
+    app.settings.carry(mut b, mut cmds)
+    d.show(mut b)
+    d.go(mut b, 7)
+    let first = restore_id(app.settings.block_id(7), "sec-9")
+    b.hold = true
+    d.press(mut b, first)
+    let _ = d.refuse(mut b, "The garden is not open.")
+    assert d.w.focused() == first
+}
+
+test "settings lists sections, subjects and rules that were removed, newest first" {
+    let (d, b) = app.settings.open()
+    let now = b.s.wall_ms
+    b.w.trash.sections.push(rules.Deleted { row: rules.Section { id: "sec-9", name: "Kỳ thi tốt nghiệp trung học phổ thông", sort: 9 }, deleted_at: now - 1000 })
+    let gone = b.w.rulebook[b.w.rulebook.len() - 2].clone()
+    b.w.trash.rules.push(rules.Deleted { row: gone.clone(), deleted_at: now - 500 })
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut b.s, .News(.Read), mut cmds)
+    app.settings.carry(mut b, mut cmds)
+    d.show(mut b)
+    d.go(mut b, 7)
+    let all = app.settings_trash.items(b.s.settings.trash.trash.clone() ?? b.w.trash.clone())
+    assert all.len() == 3
+    assert all[0].id == gone.id && all[1].id == "sec-9" && all[2].id == "sub-9"
+    let at = app.settings.block_id(7)
+    assert app.settings.said(d, app.settings_trash.restore_id(at, gone.id)) == "Restore Economics rule: macro, micro, IS-LM, button"
+    assert app.settings.said(d, app.settings_trash.restore_id(at, "sec-9")) == "Restore section Kỳ thi tốt nghiệp trung học phổ thông, button"
+    // A long name is cut on its line, still named in full, and keeps its button in the card.
+    assert app.settings.said(d, at.child("rows").child("sec-9").child("row").child("name").child("name")) == "Kỳ thi tốt nghiệp trung học phổ thông, text"
+    let .Some(card) = d.w.rect_of(app.settings.card_id()) else { assert false; return }
+    let .Some(btn) = d.w.rect_of(app.settings_trash.restore_id(at, "sec-9")) else { assert false; return }
+    assert btn.x + btn.w <= card.x + card.w - 16.0
+    // Each row is 42 points tall, its rule among them.
+    for x in all {
+        let .Some(one) = d.w.rect_of(at.child("rows").child(x.id)) else { assert false; return }
+        assert (one.h - 42.0).abs() < 0.01
+    }
+    // The keyboard goes to the row that takes a restored one's place.
+    d.press(mut b, app.settings_trash.restore_id(at, gone.id))
+    assert d.w.focused() == app.settings_trash.restore_id(at, "sec-9")
+    assert !app.settings.there(d, app.settings_trash.restore_id(at, gone.id))
+    d.press(mut b, app.settings_trash.restore_id(at, "sub-9"))
+    assert d.w.focused() == app.settings_trash.restore_id(at, "sec-9")
+    d.press(mut b, app.settings_trash.restore_id(at, "sec-9"))
+    assert app.settings.reads(d, at.child("none"), "Nothing here.")
+    assert d.w.focused() == at.child("heading")
+}
+
+/// Does what the card asked for as the loop does: the answers come between two frames, and the window is looked at before the next one is
+/// drawn, which is when the keyboard comes to what was not there before. Every wait comes in its turn.
+priv fn as_the_loop(mut d: app.settings.Desk, mut b: app.settings.Both) {
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.settings.carry(mut b, mut cmds)
+    let _ = app.settings.watch(mut b.s, mut d.w, d.t)
+    for _ in 0..8 {
+        let later: Vec<app.Msg> = []
+        let effects: Vec<ui.Effect<app.Msg>> = []
+        while cmds.pop() is .Some(e) { effects.push(move e) }
+        effects.reverse()
+        for e in move effects {
+            match move e {
+                .Focus { key } => d.w.input_with(mut b, .Focus { id: key }, app.settings.both_draw, app.settings.both_drive)
+                .Send { msg } => later.push(move msg)
+                .After { msg, .. } => later.push(move msg)
+                _ => ()
+            }
+        }
+        d.show(mut b)
+        for m in move later { app.on(mut b.s, move m, mut cmds) }
+    }
+}
+
+test "settings gives the heading the keyboard when the last removed thing goes between two frames, and Shift+Tab goes back from there" {
+    for pinned in [false, true] {
+        let (d, b) = app.settings.open()
+        b.s.sidebar.pinned = pinned
+        d.show(mut b)
+        d.go(mut b, 7)
+        let at = app.settings.block_id(7)
+        b.hold = true
+        while b.s.settings.trash.trash is .Some(left) && items(left).len() > 0 {
+            let first = items(left)[0].id.clone()
+            d.press(mut b, restore_id(at, first))
+            as_the_loop(mut d, mut b)
+        }
+        assert app.settings.reads(d, at.child("none"), "Nothing here.")
+        assert d.w.focused() == heading_id()
+        d.chord(mut b, .Tab, ui.Mods { shift: true })
+        assert app.settings.said(d, d.w.focused()) == "Show, button"
+    }
+}

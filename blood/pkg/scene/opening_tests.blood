@@ -1,0 +1,482 @@
+namespace scene.opening
+
+@derive(std.Json)
+priv struct VSize { height: f64, full: f64 }
+@derive(std.Json)
+priv struct VFrame { size: u64, t: f64, skip: f64, replay: bool, frame: Vec<f64> }
+@derive(std.Json)
+priv struct VSeed { fall: f64, light: f64, at: Vec<f64>, cells: Vec<f64> }
+@derive(std.Json)
+priv struct VCurves {
+    times: Vec<f64>, wake: Vec<f64>, distances: Vec<f64>, reaches: Vec<f64>, heights: Vec<f64>, seconds: Vec<f64>,
+    hours: Vec<f64>, greetings: Vec<str>, ends: Vec<f64>,
+}
+@derive(std.Json)
+priv struct Vectors { sizes: Vec<VSize>, frames: Vec<VFrame>, seeds: Vec<VSeed>, curves: VCurves }
+
+const STEP_30: f64 = 1.0 / 30.0
+/// The island's rim, in world units from the trunk.
+const RIM: f64 = 5.3
+
+priv fn near(a: f64, b: f64, within: f64) -> bool { (a - b).abs() < within }
+priv fn gap(x: f64) -> f64 { x.abs() }
+priv fn low(a: f64, b: f64) -> f64 { a.min(b) }
+priv fn high(a: f64, b: f64) -> f64 { a.max(b) }
+
+/// Gardens of every age: a sprout, a young tree, a middling one and a full-grown one, and trees whose last bud opens
+/// early or late in the grow scale.
+priv fn size_of(i: u64) -> OpeningIn {
+    let heights: Vec<f64> = [0.45, 0.45, 1.6, 4.4, 7.3, 10.0, 10.0, 14.0, 0.0]
+    let fulls: Vec<f64> = [0.12, 1.0, 0.42, 0.61, 0.78, 0.86, 1.0, 0.9, 0.0]
+    OpeningIn { height: heights[i], full: fulls[i] }
+}
+const SIZES: u64 = 9
+
+priv fn play(t: f64, size: OpeningIn) -> OpeningFrame { opening_at(t, size, OpeningOpts {}) }
+priv fn again(t: f64, size: OpeningIn, replay: bool) -> OpeningFrame { opening_at(t, size, OpeningOpts { replay }) }
+priv fn skipped(t: f64, size: OpeningIn, at: f64, replay: bool) -> OpeningFrame { opening_at(t, size, OpeningOpts { skip_at: .Some(at), replay }) }
+
+/// A frame as the row of numbers the vectors hold, -1 where the light has no end.
+priv fn row_of(f: OpeningFrame) -> Vec<f64> {
+    let seeded: f64 = if f.seed is .Some(_) { 1.0 } else { 0.0 }
+    let fall: f64 = 0.0
+    let light: f64 = 0.0
+    if f.seed is .Some(s) {
+        fall = s.fall
+        light = s.light
+    }
+    let done: f64 = if f.done { 1.0 } else { 0.0 }
+    let shell: f64 = if f.shell { 1.0 } else { 0.0 }
+    let wake = if f.wake.is_finite() { f.wake } else { -1.0 }
+    [done, f.grow, f.tree, wake, f.crest, f.sky, seeded, fall, light, f.zoom, f.yaw, f.pitch, f.title, f.labels, shell, f.rail, f.top, f.composer]
+}
+
+/// The numbers of a frame that are drawn, in the order of `name_of`.
+priv fn numbers(f: OpeningFrame) -> Vec<f64> { [f.grow, f.tree, f.sky, f.zoom, f.yaw, f.pitch, f.title, f.labels, f.rail, f.top, f.composer] }
+priv fn name_of(i: u64) -> str {
+    let names: Vec<str> = ["grow", "tree", "sky", "zoom", "yaw", "pitch", "title", "labels", "rail", "top", "composer"]
+    names[i].clone()
+}
+const NUMBERS: u64 = 11
+
+test "frames, seed cells and curves match the original" {
+    provide { std.sys.Host } {
+        let v = std.json.decode<Vectors>(std.sys.Fs.read_text("pkg/scene/vectors/opening.json")?)?
+        assert v.frames.len() > 200 && v.seeds.len() > 30
+        for i in 0..v.frames.len() {
+            let size = OpeningIn { height: v.sizes[v.frames[i].size].height, full: v.sizes[v.frames[i].size].full }
+            let skip = v.frames[i].skip
+            let skip_at: Option<f64> = .None
+            if skip != -99.0 { skip_at = .Some(skip) }
+            let got = row_of(opening_at(v.frames[i].t, size, OpeningOpts { skip_at, replay: v.frames[i].replay }))
+            for k in 0..got.len() { assert "frame $i field $k ${near(got[k], v.frames[i].frame[k], 0.000000001)}" == "frame $i field $k true" }
+        }
+        for i in 0..v.seeds.len() {
+            let at = v.seeds[i].at.clone()
+            let seed = Seed { fall: v.seeds[i].fall, light: v.seeds[i].light }
+            let cells = seed_cells(.Some(seed), at[0], at[1], at[2].to_i32(), at[3].to_i32())
+            let want = v.seeds[i].cells.clone()
+            assert "seed $i ${cells.len()}" == "seed $i ${want.len() / 4}"
+            for k in 0..cells.len() {
+                assert cells[k].col.to_f64() == want[k * 4] && cells[k].row.to_f64() == want[k * 4 + 1]
+                assert cells[k].glyph.to_f64() == want[k * 4 + 2]
+                assert near(cells[k].light, want[k * 4 + 3], 0.000000001)
+            }
+        }
+        let c = v.curves
+        for i in 0..c.times.len() {
+            let got = wake_at(c.times[i])
+            if c.wake[i] < 0.0 { assert !got.is_finite() } else { assert near(got, c.wake[i], 0.000000001) }
+        }
+        for i in 0..c.distances.len() { assert near(wake_reaches(c.distances[i]), c.reaches[i], 0.000000001) }
+        for i in 0..c.heights.len() { assert near(tree_seconds(c.heights[i]), c.seconds[i], 0.000000001) }
+        for i in 0..c.hours.len() { assert greeting_at(c.hours[i]) == c.greetings[i] }
+        assert near(END, c.ends[0], 0.000000001) && near(REPLAY_END, c.ends[1], 0.000000001) && near(wake_end(), c.ends[2], 0.000000001)
+    }
+}
+
+test "it starts dark" {
+    let starts: Vec<f64> = [0.0, -3.0, std.f64.NAN, std.f64.NEG_INFINITY, SEED_FROM / 2.0]
+    for i in 0..SIZES {
+        let size = size_of(i)
+        for t in starts {
+            let f = play(t, size)
+            assert f.wake == 0.0
+            assert f.seed is .None
+            assert f.sky == 0.0 && f.title == 0.0 && f.labels == 0.0
+            assert !f.shell && f.rail + f.top + f.composer == 0.0
+            assert f.tree == 0.0 && f.grow == LAND_GROW_0 && !f.done
+            assert f.zoom == CAM_ZOOM_0 && f.yaw == CAM_YAW_0 && f.pitch == CAM_PITCH_0
+        }
+        // Dark holds until the landing.
+        let t: f64 = 0.0
+        while t <= LAND {
+            assert play(t, size).wake == 0.0
+            t = t + STEP_30 / 4.0
+        }
+    }
+    assert CAM_ZOOM_0 > 0.3 && CAM_ZOOM_0 < 1.0
+    assert CAM_PITCH_0 < 0.0
+}
+
+test "the story comes in its order" {
+    let size = size_of(3)
+    assert SEED_FROM < LAND && LAND < 1.2
+    // The seed: in sight from SEED_FROM, falling ever lower, at the foot at the landing, then a glow that dies.
+    let fall: f64 = -1.0
+    let t = SEED_FROM
+    while t < LAND {
+        let seed = play(t, size).seed
+        assert seed is .Some(_)
+        if seed is .Some(s) {
+            assert s.fall >= fall && s.fall <= 1.0
+            assert s.fall - high(0.0, fall) <= 0.05
+            fall = s.fall
+        }
+        t = t + STEP_30 / 2.0
+    }
+    let landing = play(LAND, size).seed
+    assert landing is .Some(_)
+    if landing is .Some(s) { assert s.fall == 1.0 && s.light == 1.0 }
+    assert play(LAND + SEED_GLOW, size).seed is .None
+    // The light: across the island in about half a second, everything within 2 s.
+    assert wake_reaches(RIM) - LAND > 0.35 && wake_reaches(RIM) - LAND < 0.8
+    assert near(wake_at(wake_reaches(RIM)), RIM, 0.000000001)
+    assert wake_end() - LAND < 3.0 && wake_end() < CAM_TO
+    assert wake_at(wake_end() + 0.000000001) == std.f64.INFINITY
+    // The tree rises from the landing; near things are lit before far ones.
+    assert TREE_FROM >= LAND && TREE_FROM - LAND < 0.2
+    assert wake_reaches(2.0) < wake_reaches(5.0) && wake_reaches(5.0) < wake_reaches(40.0)
+    // The camera draws back while the tree grows, and rests before the shell comes.
+    assert CAM_FROM <= LAND && CAM_TO <= SHELL_AT
+    assert GROWN <= SHELL_AT
+    // The words: once the island is lit and the tree is up, gone as the shell comes.
+    assert TITLE_IN > wake_reaches(RIM) + 0.3
+    assert play((TITLE_IN + TITLE_OUT) / 2.0 + 0.2, size).title == 1.0
+    assert TITLE_OUT - TITLE_IN >= 1.0
+    assert play(SHELL_AT, size).title < 0.35
+    assert play(SHELL_AT + 2.0 * SHELL_STEP, size).title == 0.0
+    // The shell: rail, then top line, then composer.
+    let before = play(SHELL_AT - 0.000001, size)
+    assert !before.shell
+    assert before.rail + before.top + before.composer == 0.0
+    let mid = play(SHELL_AT + SHELL_STEP + SHELL_FADE / 2.0, size)
+    assert mid.shell && mid.rail > mid.top && mid.top > mid.composer && mid.composer > 0.0
+}
+
+test "it ends at rest, on time" {
+    assert END > 3.5 && END <= 4.5
+    assert REPLAY_END <= END
+    // A replay is over when the last of these is: the land grown, the camera back, the sky out, the names in, the
+    // light run out.
+    let last = high(high(GROWN, CAM_TO), high(SKY_TO, LABELS_FROM + LABELS_FOR))
+    assert REPLAY_END == high(last, LAND + WAKE_TAU * (WAKE_ALL / WAKE_A).log1p())
+    let r = rest()
+    assert r.done && r.grow == 1.0 && r.tree == 1.0 && r.wake == std.f64.INFINITY && r.crest == 0.0 && r.sky == 1.0
+    assert r.seed is .None && r.zoom == 1.0 && r.yaw == 0.0 && r.pitch == 0.0 && r.title == 0.0 && r.labels == 1.0
+    assert r.shell && r.rail == 1.0 && r.top == 1.0 && r.composer == 1.0
+    let late: Vec<f64> = [END, END + 0.001, 5.0, 60.0, std.f64.INFINITY]
+    for i in 0..SIZES {
+        let size = size_of(i)
+        for t in late { assert play(t, size) == rest() }
+        assert again(REPLAY_END, size, true) == rest()
+        // The last frame before the end differs from rest by nothing the eye could see.
+        let just = play(END - 0.000001, size)
+        assert !just.done
+        let a = numbers(just)
+        let b = numbers(rest())
+        for k in 0..NUMBERS { assert near(a[k], b[k], 0.0001) }
+        assert just.wake == std.f64.INFINITY && just.seed is .None && just.shell
+        // Growth is finished well before.
+        let grown = play(GROWN, size)
+        assert grown.grow == 1.0
+        assert near(grown.tree, 1.0, 0.000000001)
+        assert play(TREE_FROM + tree_seconds(size.height), size).tree >= low(1.0, high(0.05, size.full)) - 0.000000001
+        let rested = play(CAM_TO, size)
+        assert rested.zoom == 1.0 && rested.yaw == 0.0 && rested.pitch == 0.0
+    }
+    assert tree_seconds(0.45) < tree_seconds(10.0) && TREE_FROM + tree_seconds(14.0) <= GROWN
+}
+
+priv fn rig_of(top: f64) -> scene.camera.Rig {
+    let rig = scene.camera.Rig.new(scene.camera.Bounds { top, floor: -3.0 })
+    let _ = rig.fit(1100.0, 720.0, 80.0)
+    rig
+}
+
+priv fn looks(c: scene.Camera) -> str { "${c.yaw} ${c.pitch} ${c.dist} ${c.target} ${c.focal} ${c.half_w} ${c.half_h} ${c.home} ${c.far_from} ${c.far_depth} ${c.haze_from} ${c.haze_depth} ${c.near}" }
+
+test "the camera it asks for is the garden's own at rest" {
+    let tops: Vec<f64> = [0.9, 4.0, 12.0, 15.0]
+    for top in tops {
+        let rig = rig_of(top)
+        let was = looks(rig.cam)
+        let r = rest()
+        assert looks(rig.seen(r.zoom, r.yaw, r.pitch)) == was
+        let first = play(0.0, size_of(0))
+        let cam = rig.seen(first.zoom, first.yaw, first.pitch)
+        assert looks(rig.cam) == was
+        assert near(cam.dist, rig.cam.dist * CAM_ZOOM_0, 0.000000001) && cam.yaw < rig.cam.yaw && cam.pitch < rig.cam.pitch
+        // It looks at the same place on the ground, at the height a zoom to that distance looks at.
+        let zoomed = rig_of(top)
+        zoomed.zoom_to(cam.dist)
+        assert cam.target.x == rig.cam.target.x && cam.target.z == rig.cam.target.z
+        assert near(cam.target.y, zoomed.cam.target.y, 0.000000001)
+        // Drawing back is steady.
+        let dist = cam.dist
+        let gaze = cam.target.y
+        let t: f64 = 0.0
+        while t <= END {
+            let f = play(t, size_of(0))
+            let c = rig.seen(f.zoom, f.yaw, f.pitch)
+            assert c.dist >= dist - 0.000000001 && c.dist - dist < rig.cam.dist * 0.016
+            assert gap(c.target.y - gaze) < 0.12
+            dist = c.dist
+            gaze = c.target.y
+            t = t + STEP_30
+        }
+        // No camera shows land further off than the wake's last radius.
+        assert rig.cam.home * 1.4 + rig.cam.far_from + rig.cam.far_depth + 60.0 < WAKE_ALL
+    }
+}
+
+test "nothing jumps between two frames" {
+    // The most each number may change in a thirtieth of a second while the opening plays untouched.
+    let steps: Vec<f64> = [0.03, 0.06, 0.04, 0.015, 0.01, 0.003, 0.12, 0.11, 0.13, 0.13, 0.13]
+    let dts: Vec<f64> = [STEP_30, STEP_30, STEP_30 / 2.0, STEP_30]
+    let phases: Vec<f64> = [0.0, 0.017, 0.004, 0.029]
+    for s in 0..SIZES {
+        let size = size_of(s)
+        for pass in 0..2 {
+            let replay = pass == 1
+            for p in 0..4 {
+                let dt = dts[p]
+                let prev = again(0.0, size, replay)
+                let t = phases[p] + dt
+                while t <= END + 2.0 * dt {
+                    let f = again(t, size, replay)
+                    let now = numbers(f)
+                    let before = numbers(prev)
+                    for k in 0..NUMBERS {
+                        let step = gap(now[k] - before[k])
+                        let limit = (steps[k] * dt) / STEP_30 + 0.000000001
+                        if step > limit { std.test.fail_msg("${name_of(k)} moves $step in one frame at $t s (limit $limit, tree ${size.height})") }
+                        // Yaw and pitch are angles; the rest are shares.
+                        if k != 4 && k != 5 { assert now[k] >= -0.000000001 && now[k] <= 1.000000001 }
+                    }
+                    // grow, tree, sky, zoom, labels, rail, top and composer never go back.
+                    let forward: Vec<u64> = [0, 1, 2, 3, 7, 8, 9, 10]
+                    for k in forward { assert now[k] >= before[k] - 0.000000000001 }
+                    assert f.yaw >= prev.yaw && f.pitch >= prev.pitch && f.yaw <= 0.0 && f.pitch <= 0.0
+                    // The light spreads without a leap: its radius, measured as the time it stands for, moves on by one
+                    // frame's time.
+                    assert f.wake >= prev.wake
+                    if f.wake < std.f64.INFINITY && prev.wake > 0.0 { assert near(wake_reaches(f.wake) - wake_reaches(prev.wake), dt, 0.000001) }
+                    // Its bright front is there from the landing and only fades.
+                    if prev.wake > 0.0 { assert f.crest <= prev.crest && f.crest >= 0.0 } else { assert prev.crest == 0.0 }
+                    // The seed: no leap in its fall, and it comes and goes softly.
+                    let light_was: f64 = 0.0
+                    let light: f64 = 0.0
+                    if prev.seed is .Some(a) { light_was = a.light }
+                    if f.seed is .Some(b) {
+                        light = b.light
+                        if prev.seed is .Some(a) { assert b.fall >= a.fall && b.fall - a.fall <= (0.09 * dt) / STEP_30 }
+                    }
+                    assert gap(light - light_was) <= (0.36 * dt) / STEP_30 + 0.000000001
+                    assert !(prev.shell && !f.shell)
+                    prev = f
+                    t = t + dt
+                }
+                assert prev == rest()
+            }
+        }
+    }
+    // Where the wake stops being a number, its front has faded.
+    assert play(wake_end(), size_of(5)).crest == 0.0
+    // A replay leaves the shell and the words alone throughout, and grows and moves as the opening does.
+    let t: f64 = 0.0
+    while t <= END {
+        let f = again(t, size_of(4), true)
+        let g = play(t, size_of(4))
+        assert f.shell && f.rail == 1.0 && f.top == 1.0 && f.composer == 1.0 && f.title == 0.0
+        if !f.done {
+            assert f.grow == g.grow && f.tree == g.tree && f.wake == g.wake && f.zoom == g.zoom && f.yaw == g.yaw && f.pitch == g.pitch && f.sky == g.sky
+            assert f.seed == g.seed
+        }
+        t = t + STEP_30
+    }
+}
+
+test "a skip settles from any moment without a leap" {
+    assert SKIP <= 0.2
+    // A settle that eases in and out covers at most this share of its way in one sixth of its time.
+    let share: f64 = 0.25
+    let moments: u64 = 0
+    for s in 0..SIZES {
+        let size = size_of(s)
+        for pass in 0..2 {
+            let replay = pass == 1
+            let skip_at: f64 = 0.0
+            while skip_at <= END + 0.1 {
+                moments = moments + 1
+                let at = skipped(skip_at, size, skip_at, replay)
+                let plain = again(skip_at, size, replay)
+                assert at == plain
+                assert skipped(skip_at + SKIP, size, skip_at, replay) == rest()
+                assert skipped(skip_at + SKIP + 3.0, size, skip_at, replay) == rest()
+                // The first instant after it: nothing has leapt, and the shell is there to use.
+                let just = skipped(skip_at + 0.0000001, size, skip_at, replay)
+                assert just.shell
+                let a = numbers(just)
+                let from = numbers(plain)
+                for k in 0..NUMBERS { assert near(a[k], from[k], 0.0001) }
+                if plain.wake > 0.0 && plain.wake < std.f64.INFINITY { assert gap(just.wake - plain.wake) < 0.001 * (1.0 + plain.wake) }
+                // On the way each number goes straight to rest, never past it and never back, and by no more than its
+                // share a frame.
+                let prev = plain
+                for step in 1..7 {
+                    let f = if step == 6 { rest() } else { skipped(skip_at + (step.to_f64() * SKIP) / 6.0, size, skip_at, replay) }
+                    let now = numbers(f)
+                    let before = numbers(prev)
+                    let to = numbers(rest())
+                    for k in 0..NUMBERS {
+                        let way = gap(to[k] - from[k])
+                        if gap(now[k] - before[k]) > way * share + 0.0001 { std.test.fail_msg("${name_of(k)} leaps in a settle (skip at $skip_at s, step $step)") }
+                        assert (now[k] - before[k]) * (to[k] - from[k]) >= -0.000000000001
+                        assert low(from[k], to[k]) - 0.000000001 <= now[k] && now[k] <= high(from[k], to[k]) + 0.000000001
+                    }
+                    assert f.wake >= prev.wake
+                    assert f.crest <= prev.crest + 0.000000000001 || prev.wake == 0.0
+                    let light_was: f64 = 0.0
+                    let light: f64 = 0.0
+                    if prev.seed is .Some(p) { light_was = p.light }
+                    if f.seed is .Some(q) {
+                        light = q.light
+                        if prev.seed is .Some(p) { assert q.fall == p.fall }
+                    }
+                    assert light <= light_was + 0.000000000001
+                    assert f.shell
+                    prev = f
+                }
+                skip_at = skip_at + 0.037
+            }
+        }
+    }
+    assert moments > 2000
+    // The camera's settle from its furthest, eased at both ends.
+    let far = skipped(SKIP / 2.0, size_of(5), 0.0, false)
+    assert near(far.zoom, (CAM_ZOOM_0 + 1.0) / 2.0, 0.000000001) && near(far.yaw, CAM_YAW_0 / 2.0, 0.000000001)
+    assert (1.0 - CAM_ZOOM_0) * share < 0.13 && gap(CAM_YAW_0) * share < 0.08
+    // A skip after the end, or one with a broken time, changes nothing.
+    assert skipped(END + 1.0, size_of(2), END + 0.5, false) == rest()
+    assert skipped(1.0, size_of(2), std.f64.NAN, false).shell
+}
+
+priv fn hour_words(h: f64) -> str { if h >= 5.0 && h < 12.0 { "Good morning" } else if h >= 12.0 && h < 18.0 { "Good afternoon" } else { "Good evening" } }
+
+test "the greeting follows the hour" {
+    let h: f64 = 0.0
+    while h < 24.0 {
+        assert greeting_at(h) == hour_words(h)
+        h = h + 0.25
+    }
+    let hours: Vec<f64> = [4.99, 5.0, 11.99, 12.0, 17.99, 18.0, 24.0, 31.0, -2.0, std.f64.NAN]
+    let words: Vec<str> = ["Good evening", "Good morning", "Good morning", "Good afternoon", "Good afternoon", "Good evening", "Good evening", "Good morning", "Good evening", "Good afternoon"]
+    for i in 0..hours.len() { assert greeting_at(hours[i]) == words[i] }
+}
+
+test "the seed is a drop with a tail, then a sprout, always on the grid" {
+    let cols: i32 = 183
+    let rows: i32 = 60
+    let foot_col: f64 = 91.4
+    let foot_row: f64 = 47.8
+    assert seed_cells(.None, foot_col, foot_row, cols, rows).len() == 0
+    assert seed_cells(.Some(Seed { fall: 0.5, light: 0.0 }), foot_col, foot_row, cols, rows).len() == 0
+    assert seed_cells(.Some(Seed { fall: 0.5, light: 1.0 }), std.f64.NAN, foot_row, cols, rows).len() == 0
+    let row: i32 = -2
+    let t = SEED_FROM
+    while t < LAND + SEED_GLOW {
+        let cells = seed_cells(play(t, size_of(2)).seed, foot_col, foot_row, cols, rows)
+        for i in 0..cells.len() {
+            let c = cells[i]
+            assert c.col >= 0 && c.col < cols && c.row >= 0 && c.row < rows
+            assert c.light > 0.0 && c.light <= 1.0 && c.glyph > 32 && c.glyph < 127
+            assert c.col - 91 <= 1 && 91 - c.col <= 1
+            // No cell is drawn twice.
+            for j in 0..i { assert !(cells[j].col == c.col && cells[j].row == c.row) }
+        }
+        let now = t
+        t = t + STEP_30 / 2.0
+        if cells.len() == 0 { continue }
+        let core = cells[0]
+        assert core.row >= row
+        assert core.row - (if row > 0 { row } else { 0 }) <= 3
+        row = core.row
+        assert core.row <= 48 && core.col == 91
+        for c in cells { assert c.light <= core.light + 0.000000001 }
+        if now < LAND {
+            // A drop three cells wide, and the tail in its own column above.
+            let left: u64 = 0
+            let right: u64 = 0
+            let tail: i32 = 0
+            for i in 1..cells.len() {
+                let c = cells[i]
+                if c.row == core.row {
+                    assert c.light < core.light
+                    assert c.col == core.col - 1 || c.col == core.col + 1
+                    if c.col < core.col { left = left + 1 } else { right = right + 1 }
+                } else {
+                    assert c.col == core.col && c.row < core.row
+                    tail = tail + 1
+                }
+            }
+            assert left == 1 && right == 1
+            assert tail >= (if core.row < 2 { core.row } else { 2 })
+        } else {
+            assert core.row == 48
+            for i in 1..cells.len() { assert cells[i].row == core.row || cells[i].row == core.row - 1 }
+        }
+    }
+    assert seed_cells(.Some(Seed { fall: 1.0, light: 1.0 }), foot_col, foot_row, cols, rows)[0].row == 48
+    assert seed_cells(.Some(Seed { fall: 0.0, light: 1.0 }), foot_col, foot_row, cols, rows).len() == 0
+    // A foot outside the grid: what is on the grid is drawn and nothing else.
+    for c in seed_cells(.Some(Seed { fall: 1.0, light: 1.0 }), 400.0, 90.0, cols, rows) { assert c.col < cols && c.row < rows }
+    for c in seed_cells(.Some(Seed { fall: 0.6, light: 1.0 }), -5.0, 30.0, cols, rows) { assert c.col >= 0 }
+    // Landed at its brightest, the light is the mark: three strokes of a sprout over the seed.
+    let landed = seed_cells(.Some(Seed { fall: 1.0, light: 1.0 }), foot_col, foot_row, cols, rows)
+    let mark: Vec<u8> = Vec.new()
+    for col in 90i32..93 {
+        for c in landed {
+            if c.row == 47 && c.col == col { mark.push(c.glyph) }
+        }
+    }
+    assert mark.len() == 3 && mark[0] == '\\' && mark[1] == '|' && mark[2] == '/'
+}
+
+test "the same moment gives the same frame" {
+    for s in 0..SIZES {
+        let size = size_of(s)
+        let t: f64 = 0.0
+        while t <= END + 0.2 {
+            assert play(t, size) == play(t, size)
+            assert again(t, size, true) == again(t, size, true)
+            assert skipped(t, size, 1.3, false) == skipped(t, size, 1.3, false)
+            assert skipped(t, size, 3.6, false) == skipped(t, size, 3.6, false)
+            t = t + 0.011
+        }
+    }
+}
+
+test "a frame costs next to nothing to work out" {
+    let begin = std.perf.now_ns()
+    let n: u64 = 0
+    for i in 0u64..20000 {
+        let t = (i % 130).to_f64() * STEP_30
+        let size = size_of(i % SIZES)
+        let f = if i % 3 == 0 { skipped(t, size, 1.1, false) } else { play(t, size) }
+        n = n + seed_cells(f.seed, 91.0, 47.0, 183, 60).len()
+    }
+    let each = (std.perf.now_ns() - begin).to_f64() / 20000.0 / 1000000.0
+    assert n > 0
+    assert each < 0.05 * base.yardstick.slowness_now()
+}

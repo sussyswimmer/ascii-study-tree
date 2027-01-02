@@ -1,0 +1,681 @@
+/// Onboarding (spec 2.6): a first launch has no subjects of its own. A card over the sprout asks what the user studies, then which apps
+/// count as study and which pull away, whether Tilth opens at login, and on a Mac that gives no window titles, for the permission.
+/// Every row stays editable and nothing reaches the store before Next, which makes them in order. The garden is marked as onboarded, and
+/// owed its tour, as the first step is left: one that is quit after that is not asked the later steps again.
+/// It has the window to itself: while `up`, no other part of the shell is drawn and the garden hears no key. How it is drawn is in
+/// onboarding_draw.blood.
+namespace app.onboarding
+
+/// The most a subject's box holds while it is typed or pasted into, and the most a name's box does.
+pub const ENTRY_MAX: u64 = 400
+pub const NAME_MAX: u64 = 80
+
+/// Which box a list of sections is picked for: the one for new subjects, or a row's.
+@derive(Copy, Eq, Show)
+pub enum Pick { Entry, Row(i64) }
+
+pub struct State {
+    /// Whether onboarding has the window. The rest of the shell reads this and draws nothing while it is true.
+    pub up: bool = false
+    /// Whether System Settings has been opened for the window titles since Tilth started. The Rules card's row reads it too.
+    pub asked: bool = false
+    /// Whether this garden has been looked at: onboarding is decided once for a garden, at its first read.
+    pub decided: bool = false
+    /// Whether onboarding is owed and has not ended.
+    pub wanted: bool = false
+    /// Which garden's onboarding this is. An answer to what an earlier one asked is let go.
+    pub round: u64 = 0
+    /// Whether there are apps to choose from. None until the rules were read; a read that failed leaves the step in, and it says why.
+    pub apps_found: Option<bool> = .None
+    /// The desktop, read once before the first step shows. A read that failed leaves launch at login out.
+    pub desktop_read: bool = false
+    pub desktop: Option<rules.Desktop> = .None
+    /// Whether the window titles step is among the steps: decided as onboarding opens, so the count never changes under the user.
+    pub titles_step: bool = false
+    pub step: rules.settings_ui.OnboardStep = .Subjects
+    pub draft: rules.shell_onboard.Draft
+    pub entry: str = ""
+    /// The draft section new subjects go into.
+    pub into: Option<i64> = .None
+    pub section_name: str = ""
+    /// The templates already added, by id.
+    pub applied: Vec<str> = []
+    /// What is wrong with a row, by its key.
+    pub problems: Map<i64, str>
+    /// The row whose name the keyboard goes to once it is in sight, and whether it was when the window was last drawn: a control that is not
+    /// drawn takes no focus.
+    pub row_to: Option<i64> = .None
+    pub row_seen: bool = false
+    /// What the store or the system refused, in its own words.
+    pub error: str = ""
+    /// Whether a button waits for the store. It keeps its place and its focus, and a press on it does nothing.
+    pub busy: bool = false
+    /// Rows already in the store, by draft key, so a Next tried again after an error never makes them twice.
+    pub created: Map<i64, str>
+    pub menu: app.kit.MenuState = app.kit.MenuState {}
+    pub menu_for: Pick = .Entry
+    /// The rules the apps step chooses among. None until they are read.
+    pub apps: Option<Vec<rules.Rule>> = .None
+    /// The boxes that were touched, by rule id.
+    pub checked: Map<str, bool>
+    pub login_on: bool = true
+    /// Whether the setting that says the tour is still to be shown was written.
+    pub owed: bool = false
+    pub ended: bool = false
+    /// Whether window titles could be read when the titles step was last looked at.
+    pub given: bool = false
+}
+
+pub fn State.new() -> State {
+    State { draft: rules.shell_onboard.Draft.empty(), problems: Map.new(), created: Map.new(), checked: Map.new() }
+}
+
+@derive(Eq, Show)
+pub enum Msg {
+    Entry(str)
+    /// Enter in the subject's box, or Add.
+    Add
+    /// A list of sections is asked for, under the box at this place.
+    OpenPick { who: Pick, x: f32, y: f32 }
+    Menu(app.kit.MenuMsg)
+    Template(u64)
+    SectionName(str)
+    AddSection
+    RowName { key: i64, name: str }
+    RemoveRow(i64)
+    GroupName { key: i64, name: str }
+    RemoveGroup(i64)
+    Skip
+    /// Next, or Done on the last step.
+    Forward
+    Check { id: str, on: bool }
+    Login(bool)
+    AskTitles
+    Restart
+    /// The row with something wrong may be in sight by now: it then gets the keyboard, or it is looked for again.
+    RowKeys(u8)
+}
+
+// ---- what the steps are ----
+
+/// Whether the card shows: onboarding has the window and knows which steps this computer has.
+pub fn ready(s: app.State) -> bool { s.onboarding.up && s.onboarding.apps_found is .Some(_) && s.onboarding.desktop_read }
+
+/// The steps this computer has.
+pub fn steps(s: app.State) -> Vec<rules.settings_ui.OnboardStep> {
+    let login = if s.onboarding.desktop is .Some(d) { d.autostart.available } else { false }
+    rules.settings_ui.onboard_steps(s.onboarding.apps_found ?? true, login, s.onboarding.titles_step)
+}
+
+/// Where the current step stands among them, from 1.
+pub fn step_at(s: app.State) -> u64 {
+    let all = steps(s)
+    for i in 0..all.len() { if all[i] == s.onboarding.step { return i + 1 } }
+    1
+}
+
+/// Whether window titles can be read now.
+pub fn titles_given(s: app.State) -> bool { if s.read is .Some(g) { g.tracker.titles == .On } else { false } }
+
+/// How many subjects Next would make: the rows, and one more for whatever is still in the box.
+pub fn count(s: app.State) -> u64 {
+    s.onboarding.draft.subjects.len() + (if rules.shell_onboard.split_rows(s.onboarding.entry).len() > 0 { 1 } else { 0 })
+}
+
+/// The entries of a list of sections: none first, then each section by its name.
+pub fn pick_items(s: app.State, now: Option<i64>) -> Vec<app.kit.MenuItem> {
+    let out: Vec<app.kit.MenuItem> = [app.kit.MenuItem { label: "No section", checked: section_known(s, now) is .None }]
+    for g in s.onboarding.draft.sections { out.push(app.kit.MenuItem { label: section_word(g.name), checked: now == .Some(g.key) }) }
+    out
+}
+
+/// A section's name as a list says it.
+pub fn section_word(name: str) -> str {
+    let clean = rules.classify.trim(name)
+    if clean == "" { "Untitled section" } else { clean }
+}
+
+/// The section a row is in, if the draft still has it.
+pub fn section_known(s: app.State, key: Option<i64>) -> Option<i64> {
+    let .Some(k) = key else { return .None }
+    for g in s.onboarding.draft.sections { if g.key == k { return .Some(k) } }
+    .None
+}
+
+/// The section the list picks for, as it stands.
+pub fn picked_now(s: app.State) -> Option<i64> {
+    match s.onboarding.menu_for {
+        .Entry => s.onboarding.into
+        .Row(key) => {
+            for r in s.onboarding.draft.subjects { if r.key == key { return r.section } }
+            .None
+        }
+    }
+}
+
+/// Whether a rule's box is ticked: as it was touched, or as the rule stands.
+pub fn is_on(s: app.State, r: rules.Rule) -> bool { s.onboarding.checked.lookup(r.id) ?? r.enabled }
+
+// ---- the tags of what it asks for ----
+
+priv fn tag(s: app.State, word: str) -> str { "${s.onboarding.round}:${word}" }
+
+/// The word of a tag of this garden's onboarding, or none for one an earlier garden asked.
+priv fn word_of(s: app.State, tag: str) -> Option<str> { (try tag.strip_prefix("${s.onboarding.round}:")).ok() }
+
+priv fn clipped(text: str, most: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n >= most { break }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+priv fn has_break(text: str) -> bool {
+    for c in text.chars() {
+        let u: u32 = c
+        if u == '\n' || u == '\r' || u == 0x2028 || u == 0x2029 { return true }
+    }
+    false
+}
+
+// ---- what each message does ----
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    if !s.onboarding.wanted { return }
+    match move m {
+        .Entry(text) => {
+            // Several lines pasted at once are several subjects.
+            if has_break(text) { add_names(mut s, rules.shell_onboard.split_rows(text)) } else { s.onboarding.entry = clipped(text, ENTRY_MAX) }
+        }
+        .Add => add_names(mut s, rules.shell_onboard.split_rows(s.onboarding.entry))
+        .OpenPick { who, x, y } => {
+            s.onboarding.menu_for = who
+            let items = pick_items(s, picked_now(s))
+            s.onboarding.menu = app.kit.MenuState.open_at(x, y, items)
+            for i in 0..items.len() { if items[i].checked { s.onboarding.menu.at = i } }
+        }
+        .Menu(mm) => menu(mut s, mm, mut cmds)
+        .Template(i) => {
+            let all = rules.shell_onboard.templates()
+            if i >= all.len() || s.onboarding.applied.contains(all[i].id) { return }
+            let draft = std.mem.replace(mut s.onboarding.draft, rules.shell_onboard.Draft.empty())
+            s.onboarding.draft = rules.shell_onboard.apply_template(move draft, all[i])
+            s.onboarding.applied.push(all[i].id.clone())
+            changed(mut s)
+        }
+        .SectionName(text) => { s.onboarding.section_name = clipped(text, NAME_MAX) }
+        .AddSection => {
+            if rules.classify.trim(s.onboarding.section_name) == "" { return }
+            let draft = std.mem.replace(mut s.onboarding.draft, rules.shell_onboard.Draft.empty())
+            let (made, key) = rules.shell_onboard.add_draft_section(move draft, s.onboarding.section_name)
+            s.onboarding.draft = move made
+            s.onboarding.into = .Some(key)
+            s.onboarding.section_name = ""
+            changed(mut s)
+        }
+        .RowName { key, name } => {
+            for r in mut s.onboarding.draft.subjects { if r.key == key { r.name = clipped(name, NAME_MAX) } }
+            changed(mut s)
+        }
+        .RemoveRow(key) => {
+            let next = neighbour(s, key)
+            let kept: Vec<rules.shell_onboard.DraftSubject> = []
+            for r in s.onboarding.draft.subjects {
+                if r.key != key { kept.push(rules.shell_onboard.DraftSubject { key: r.key, name: r.name.clone(), section: r.section }) }
+            }
+            s.onboarding.draft.subjects = move kept
+            changed(mut s)
+            app.card_focus.hand(mut s, app.onboarding_draw.remove_id(key), next, mut cmds)
+        }
+        .GroupName { key, name } => {
+            for g in mut s.onboarding.draft.sections { if g.key == key { g.name = clipped(name, NAME_MAX) } }
+            changed(mut s)
+        }
+        .RemoveGroup(key) => {
+            let draft = std.mem.replace(mut s.onboarding.draft, rules.shell_onboard.Draft.empty())
+            s.onboarding.draft = rules.shell_onboard.remove_draft_section(move draft, key)
+            if s.onboarding.into == .Some(key) { s.onboarding.into = .None }
+            changed(mut s)
+            cmds.focus(app.onboarding_draw.entry_id())
+        }
+        .Skip => {
+            app.card_focus.note(mut s, app.onboarding_draw.skip_id(), [])
+            skip(mut s, mut cmds)
+        }
+        .Forward => {
+            // The last step's "Not now" goes on as well.
+            app.card_focus.note(mut s, app.onboarding_draw.forward_id(), [app.onboarding_draw.skip_id()])
+            match s.onboarding.step {
+                .Subjects => done_subjects(mut s, mut cmds)
+                .Apps => done_apps(mut s, mut cmds)
+                .Login => done_login(mut s, mut cmds)
+                .Titles => forward(mut s, mut cmds)
+            }
+        }
+        .Check { id, on } => { s.onboarding.checked.insert(id, on) }
+        .Login(on) => { s.onboarding.login_on = on }
+        .AskTitles => {
+            if s.onboarding.busy { return }
+            s.onboarding.busy = true
+            s.onboarding.error = ""
+            s.ask(.Onboarding, tag(s, "titles"), .AskTitles)
+        }
+        .RowKeys(tries) => row_keys(mut s, tries, mut cmds)
+        .Restart => {
+            if s.onboarding.busy { return }
+            s.onboarding.busy = true
+            s.onboarding.error = ""
+            s.ask(.Onboarding, tag(s, "restart"), .Restart)
+        }
+    }
+}
+
+/// A row changed: what was said of the rows before no longer holds.
+priv fn changed(mut s: app.State) {
+    s.onboarding.problems = Map.new()
+    s.onboarding.error = ""
+}
+
+priv fn add_names(mut s: app.State, names: Vec<str>) {
+    if names.len() == 0 { return }
+    let into = section_known(s, s.onboarding.into)
+    let draft = std.mem.replace(mut s.onboarding.draft, rules.shell_onboard.Draft.empty())
+    s.onboarding.draft = rules.shell_onboard.add_draft_subjects(move draft, names, into)
+    s.onboarding.entry = ""
+    s.onboarding.problems = Map.new()
+}
+
+/// Where the keyboard goes when a row is taken away: the row after it, else the one before it, else the box for new subjects.
+priv fn neighbour(s: app.State, key: i64) -> ui.Id {
+    let shown = app.onboarding_draw.row_order(s)
+    for i in 0..shown.len() {
+        if shown[i] == key {
+            if i + 1 < shown.len() { return app.onboarding_draw.remove_id(shown[i + 1]) }
+            if i > 0 { return app.onboarding_draw.remove_id(shown[i - 1]) }
+        }
+    }
+    app.onboarding_draw.entry_id()
+}
+
+priv fn menu(mut s: app.State, mm: app.kit.MenuMsg, mut cmds: ui.Cmds<app.Msg>) {
+    let items = pick_items(s, picked_now(s))
+    let was = s.onboarding.menu.open
+    let chosen = s.onboarding.menu.on(mm, items)
+    if chosen is .Some(i) {
+        let section: Option<i64> = if i == 0 || i > s.onboarding.draft.sections.len() { .None } else { .Some(s.onboarding.draft.sections[i - 1].key) }
+        match s.onboarding.menu_for {
+            .Entry => { s.onboarding.into = section }
+            .Row(key) => {
+                for r in mut s.onboarding.draft.subjects { if r.key == key { r.section = section } }
+                changed(mut s)
+            }
+        }
+    }
+    let back = match mm {
+        .Close { refocus } => refocus
+        _ => true
+    }
+    if was && !s.onboarding.menu.open && back { cmds.focus(app.onboarding_draw.pick_id(s.onboarding.menu_for)) }
+}
+
+// ---- leaving a step ----
+
+/// Writes that the tour is still to be shown, once; again only if the write failed. `then` names what goes on after it, either way.
+priv fn owe(mut s: app.State, then: str) { s.ask(.Onboarding, tag(s, "owe:${then}"), .Set { key: rules.visits.TOUR_DONE, value: "0" }) }
+
+priv fn done_subjects(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.onboarding.busy || count(s) == 0 { return }
+    // Anything still in the box counts too.
+    let pending = rules.shell_onboard.split_rows(s.onboarding.entry)
+    if pending.len() > 0 {
+        let draft = std.mem.replace(mut s.onboarding.draft, rules.shell_onboard.Draft.empty())
+        s.onboarding.draft = rules.shell_onboard.add_draft_subjects(move draft, pending, s.onboarding.into)
+        s.onboarding.entry = ""
+    }
+    s.onboarding.problems = rules.shell_onboard.draft_problems(s.onboarding.draft)
+    if s.onboarding.problems.len() > 0 {
+        s.onboarding.row_to = first_problem(s)
+        s.onboarding.row_seen = false
+        cmds.after(app.rulebook.KEYS_AFTER, app.Msg.Onboarding(Msg.RowKeys(0)))
+        return
+    }
+    s.onboarding.busy = true
+    s.onboarding.error = ""
+    if s.onboarding.owed { make_next(mut s) } else { owe(mut s, "make") }
+}
+
+priv fn row_keys(mut s: app.State, tries: u8, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(key) = s.onboarding.row_to else { return }
+    if !s.onboarding.row_seen && tries < app.rulebook.KEYS_TRIES {
+        cmds.after(app.rulebook.KEYS_AFTER, app.Msg.Onboarding(Msg.RowKeys(tries + 1)))
+        return
+    }
+    s.onboarding.row_to = .None
+    if s.onboarding.up && s.onboarding.step is .Subjects { cmds.focus(app.onboarding_draw.name_id(s, key)) }
+}
+
+/// After each turn of the window, with what was drawn: the row the keyboard goes to comes into sight. True when the list moved.
+pub fn follow(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
+    let .Some(key) = s.onboarding.row_to else { return false }
+    if s.onboarding.row_seen { return false }
+    let body = app.onboarding_draw.list_id().child("body")
+    let now = w.scroll_of(body)
+    let (.Some(r), .Some(b)) = (w.rect_of(app.onboarding_draw.name_id(s, key)), w.rect_of(body)) else {
+        // A row far above what is drawn has no place yet: it is found from the top.
+        return now > 0.0 && w.set_host_scroll(body, 0.0, .Settled, t_ns)
+    }
+    // Whole in the list is enough: once it has the keyboard it is brought clear of the edge as any other control is.
+    s.onboarding.row_seen = r.y >= b.y - 0.5 && r.y + r.h <= b.y + b.h + 0.5
+    !s.onboarding.row_seen && w.set_host_scroll(body, app.kit.reveal_to(r, b, now), .Settled, t_ns)
+}
+
+/// The first row with something wrong, sections before subjects, each in its order.
+priv fn first_problem(s: app.State) -> Option<i64> {
+    for g in s.onboarding.draft.sections { if s.onboarding.problems.contains(g.key) { return .Some(g.key) } }
+    for r in s.onboarding.draft.subjects { if s.onboarding.problems.contains(r.key) { return .Some(r.key) } }
+    .None
+}
+
+/// Makes the next row that is not in the store yet: the sections, then the subjects in the order the tree takes them. When none is left,
+/// the garden is marked as onboarded.
+priv fn make_next(mut s: app.State) {
+    for g in s.onboarding.draft.sections {
+        if !s.onboarding.created.contains(g.key) {
+            s.ask(.Onboarding, tag(s, "section:${g.key}"), .CreateSection { name: g.name.clone() })
+            return
+        }
+    }
+    for i in rules.shell_onboard.draft_order(s.onboarding.draft) {
+        let row = s.onboarding.draft.subjects[i]
+        if s.onboarding.created.contains(row.key) { continue }
+        let section: Option<str> = if row.section is .Some(k) { s.onboarding.created.lookup(k) } else { .None }
+        s.ask(.Onboarding, tag(s, "subject:${row.key}"), .CreateSubject { name: row.name.clone(), section_id: section, color: .None })
+        return
+    }
+    s.ask(.Onboarding, tag(s, "onboarded"), .Set { key: "onboarded", value: "1" })
+}
+
+priv fn skip(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.onboarding.busy { return }
+    match s.onboarding.step {
+        .Subjects => {
+            s.onboarding.busy = true
+            if s.onboarding.owed { mark_skipped(mut s) } else { owe(mut s, "skip") }
+        }
+        _ => forward(mut s, mut cmds)
+    }
+}
+
+priv fn mark_skipped(mut s: app.State) { s.ask(.Onboarding, tag(s, "skipped"), .Set { key: "onboarded", value: "1" }) }
+
+priv fn done_apps(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.onboarding.busy || s.onboarding.apps is .None { return }
+    s.onboarding.busy = true
+    s.onboarding.error = ""
+    change_next(mut s, 0, mut cmds)
+}
+
+/// Turns the next rule on or off whose box differs from how it stood, from the `from`th on. When none is left the step is over.
+priv fn change_next(mut s: app.State, from: u64, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(all) = s.onboarding.apps else { return }
+    let changes = rules.shell_onboard.choice_changes(all, s.onboarding.checked)
+    if from >= changes.len() {
+        forward(mut s, mut cmds)
+        return
+    }
+    s.ask(.Onboarding, tag(s, "rule:${from}"), .UpdateRule { id: changes[from].id.clone(), patch: rules.RulePatch { enabled: .Some(changes[from].enabled) } })
+}
+
+priv fn done_login(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.onboarding.busy { return }
+    let .Some(d) = s.onboarding.desktop else {
+        forward(mut s, mut cmds)
+        return
+    }
+    // Nothing is registered with the system unless the box differs from it.
+    if s.onboarding.login_on == d.autostart.on {
+        forward(mut s, mut cmds)
+        return
+    }
+    s.onboarding.busy = true
+    s.onboarding.error = ""
+    s.ask(.Onboarding, tag(s, "autostart"), .SetAutostart { on: s.onboarding.login_on })
+}
+
+/// On to the next step, or out of onboarding after the last.
+priv fn forward(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    match rules.settings_ui.next_step(steps(s), s.onboarding.step) {
+        .Some(next) => enter(mut s, next, mut cmds)
+        .None => {
+            if s.onboarding.ended { return }
+            s.onboarding.ended = true
+            s.onboarding.busy = true
+            // The tour is still to be shown. Onboarding ends whether or not that could be written.
+            if s.onboarding.owed { finish(mut s, mut cmds) } else { owe(mut s, "end") }
+        }
+    }
+}
+
+priv fn enter(mut s: app.State, step: rules.settings_ui.OnboardStep, mut cmds: ui.Cmds<app.Msg>) {
+    s.onboarding.step = step
+    s.onboarding.busy = false
+    s.onboarding.error = ""
+    s.onboarding.menu = app.kit.MenuState {}
+    match step {
+        .Subjects => cmds.focus(app.onboarding_draw.entry_id())
+        .Apps => {
+            s.onboarding.apps = .None
+            s.onboarding.checked = Map.new()
+            s.ask(.Onboarding, tag(s, "apps"), .Rules)
+        }
+        .Login => {
+            s.onboarding.login_on = true
+            app.card_focus.arrive(mut s, app.onboarding_draw.login_id(), mut cmds)
+        }
+        .Titles => {
+            s.onboarding.given = titles_given(s)
+            app.card_focus.arrive(mut s, app.onboarding_draw.forward_id(), mut cmds)
+        }
+    }
+}
+
+/// Onboarding is over: the shell comes back, with the tour when it is owed, and the keyboard goes to the composer when nothing else took it.
+priv fn finish(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    let round = s.onboarding.round
+    let asked = s.onboarding.asked
+    s.onboarding = State.new()
+    s.onboarding.round = round + 1
+    s.onboarding.asked = asked
+    s.onboarding.decided = true
+    app.notes.tend(mut s, mut cmds)
+    if !app.visits.after_onboarding(mut s, mut cmds) { cmds.send(app.Msg.Composer(.Ready)) }
+}
+
+// ---- answers ----
+
+/// What came of an Ask made with `s.ask(.Onboarding, tag, …)`.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(word) = word_of(s, tag) else { return }
+    if !s.onboarding.wanted { return }
+    let was = ready(s)
+    match word {
+        "first-rules" => {
+            // A read that fails leaves the apps step in: it says why.
+            let some = match move a {
+                .Good(.Rules(all)) => {
+                    let any = false
+                    for r in all { if r.kind != .Map { any = true } }
+                    any
+                }
+                _ => true
+            }
+            s.onboarding.apps_found = .Some(some)
+        }
+        "first-desktop" => {
+            s.onboarding.desktop_read = true
+            if move a is .Good(.Desktop(d)) { s.onboarding.desktop = .Some(d) }
+        }
+        "owe:make" => {
+            s.onboarding.owed = move a is .Good(_)
+            make_next(mut s)
+        }
+        "owe:skip" => {
+            s.onboarding.owed = move a is .Good(_)
+            mark_skipped(mut s)
+        }
+        "owe:end" => {
+            s.onboarding.owed = move a is .Good(_)
+            finish(mut s, mut cmds)
+            return
+        }
+        "onboarded" => {
+            match move a {
+                .Good(_) => forward(mut s, mut cmds)
+                .Bad(why) => refused(mut s, why)
+            }
+        }
+        // A garden that could not be marked is still left alone: the user asked to go on.
+        "skipped" => forward(mut s, mut cmds)
+        "apps" => {
+            match move a {
+                .Good(.Rules(all)) => {
+                    let any = false
+                    for r in all { if r.kind != .Map { any = true } }
+                    // Nothing to choose from: there is no step to show.
+                    if !any {
+                        forward(mut s, mut cmds)
+                        return
+                    }
+                    if app.onboarding_draw.first_check(all) is .Some(id) { app.card_focus.arrive(mut s, app.onboarding_draw.check_id(all, id), mut cmds) }
+                    s.onboarding.apps = .Some(all)
+                }
+                .Good(_) => {}
+                .Bad(why) => { s.onboarding.error = why }
+            }
+        }
+        "autostart" => {
+            match move a {
+                .Good(_) => forward(mut s, mut cmds)
+                .Bad(why) => refused(mut s, why)
+            }
+        }
+        "titles" => {
+            s.onboarding.busy = false
+            match move a {
+                .Good(_) => { s.onboarding.asked = true }
+                .Bad(why) => { s.onboarding.error = why }
+            }
+        }
+        // The page goes away with Tilth, so only a restart that could not be made comes back here.
+        "restart" => {
+            s.onboarding.busy = false
+            if move a is .Bad(why) { s.onboarding.error = why }
+        }
+        _ => made(mut s, word, move a, mut cmds)
+    }
+    opened(mut s, was, mut cmds)
+}
+
+priv fn refused(mut s: app.State, why: str) {
+    s.onboarding.error = why.clone()
+    s.onboarding.busy = false
+}
+
+/// A row was made, or a rule changed: on to the next one.
+priv fn made(mut s: app.State, word: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    if (try word.strip_prefix("section:")).ok() is .Some(key) {
+        match move a {
+            .Good(.Section(g)) => {
+                if (try std.num.parse_i64(key)).ok() is .Some(k) { s.onboarding.created.insert(k, g.id.clone()) }
+                make_next(mut s)
+            }
+            .Good(_) => make_next(mut s)
+            .Bad(why) => refused(mut s, why)
+        }
+        return
+    }
+    if (try word.strip_prefix("subject:")).ok() is .Some(key) {
+        match move a {
+            .Good(.Subject(x)) => {
+                if (try std.num.parse_i64(key)).ok() is .Some(k) { s.onboarding.created.insert(k, x.id.clone()) }
+                make_next(mut s)
+            }
+            .Good(_) => make_next(mut s)
+            .Bad(why) => refused(mut s, why)
+        }
+        return
+    }
+    if (try word.strip_prefix("rule:")).ok() is .Some(at) {
+        match move a {
+            // The rules are as they were read, so the next change is the one after this.
+            .Good(_) => change_next(mut s, ((try std.num.parse_i64(at)).ok() ?? 0).to_u64() + 1, mut cmds)
+            .Bad(why) => refused(mut s, why)
+        }
+    }
+}
+
+/// The card has just come up: its steps are settled, and the keyboard goes to the box for a subject.
+priv fn opened(mut s: app.State, was: bool, mut cmds: ui.Cmds<app.Msg>) {
+    if was || !ready(s) { return }
+    let mac = if s.onboarding.desktop is .Some(d) { d.mac } else { false }
+    let titles = if s.read is .Some(g) { g.tracker.titles } else { rules.Titles.On }
+    s.onboarding.titles_step = rules.mac.titles_step_wanted(mac, titles)
+    cmds.focus(app.onboarding_draw.entry_id())
+}
+
+// ---- news ----
+
+/// Whether a garden is one nobody has been in: no section, no subject, and never marked as onboarded.
+pub fn owed_to(g: rules.Garden) -> bool { g.sections.len() == 0 && g.subjects.len() == 0 && (g.settings.lookup("onboarded") ?? "") != "1" }
+
+/// Something happened of its own accord.
+pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
+    let was = ready(s)
+    match n {
+        .Another => {
+            // Another garden stands here: it is looked at afresh, and whatever this one's onboarding held goes.
+            let round = s.onboarding.round
+            let asked = s.onboarding.asked
+            s.onboarding = State.new()
+            s.onboarding.round = round + 1
+            s.onboarding.asked = asked
+        }
+        .Read => {
+            if !s.onboarding.decided {
+                if s.read is .Some(g) {
+                    s.onboarding.decided = true
+                    s.onboarding.wanted = owed_to(g)
+                    if s.onboarding.wanted {
+                        // Onboarding is alone in the window: a card that was open goes.
+                        s.panel = app.Panel.None
+                        s.ask(.Onboarding, tag(s, "first-rules"), .Rules)
+                        s.ask(.Onboarding, tag(s, "first-desktop"), .Desktop)
+                    }
+                }
+            }
+            look(mut s, mut cmds)
+        }
+        .Changed => look(mut s, mut cmds)
+        _ => {}
+    }
+    // It is put up when the shell arrives, not before.
+    s.onboarding.up = s.onboarding.wanted && s.recovery is .None && !(s.opening is .Wait)
+    opened(mut s, was, mut cmds)
+}
+
+/// On the titles step, the permission coming takes the buttons that asked for it away: the keyboard goes to the one way on.
+priv fn look(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if !s.onboarding.wanted || !(s.onboarding.step is .Titles) { return }
+    let given = titles_given(s)
+    if given != s.onboarding.given {
+        s.onboarding.given = given
+        app.card_focus.pass(mut s, app.onboarding_draw.forward_id(), mut cmds)
+    }
+}
+
+/// What lies over everything: onboarding's card, alone in the window.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) { app.onboarding_draw.draw(s, mut v) }

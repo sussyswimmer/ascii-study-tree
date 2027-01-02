@@ -1,0 +1,230 @@
+/// What the command line asks of the garden's picture, for checks and photographs: --points=600, --hour=22 and the like. None of them
+/// changes the garden that is kept.
+///
+///   --points=N         N growth points, shared among the placeholder subjects of catalog/demo.json
+///   --subjects=N       how many placeholder subjects (0 to 48)
+///   --live=N           N points a second studied in the first placeholder subject, to watch the tree and the land grow
+///   --leaf=0.1         the leaf density of every branch
+///   --seed=7           which garden
+///   --hour=22          the hour of the day, in place of the clock's
+///   --yaw=40           the view turned, in degrees; --zoom=2 twice as close
+///   --plants=24        demo plants, slot i taking species i mod 24; the land grows to fit them
+///   --animals=all      or --animals=snail,rabbit; --animalsMax=5 the most on screen
+///   --visitor=gold-hare  a lucky visitor, or none
+///   --decor=all        or --decor=bench,pond
+///   --opening=1.5      the opening held still at that second; --opening=0 leaves it out
+///   --grow=0.5         a still of the garden at that growth
+///   --rain             the goal's rain
+///   --cell=7           a glyph's width in points; --glow=0.35 the share of the glow
+///   --fps              what a frame costs, written in the picture's corner
+///   --still            motion paused, whatever the setting says
+namespace app.garden_flags
+
+/// The size of a glyph's cell unless --cell says otherwise, in points.
+pub const CELL_W: f64 = 7.0
+/// The land the decorations need round the island, in growth points.
+pub const DECOR_LAND: f64 = 1800.0
+/// A demo plant needs this many growth points of land.
+priv const PLANT_LAND: f64 = 10.0
+
+@derive(Eq, Show)
+pub struct Wish {
+    pub points: Option<f64> = .None
+    pub subjects: Option<f64> = .None
+    /// --subjects or --points or --live was given: placeholder subjects stand in for the garden's own.
+    pub placeholder: bool = false
+    pub live: f64 = 0.0
+    pub leaf: Option<f64> = .None
+    pub seed: Option<u32> = .None
+    pub hour: Option<f64> = .None
+    pub yaw: f64 = 0.0
+    pub zoom: f64 = 1.0
+    pub plants: Option<u64> = .None
+    pub animals: Option<str> = .None
+    pub animals_max: Option<i64> = .None
+    pub visitor: Option<str> = .None
+    pub decor: Option<str> = .None
+    pub opening: Option<f64> = .None
+    pub grow: Option<f64> = .None
+    pub rain: bool = false
+    pub cell: f64 = CELL_W
+    pub glow: f64 = scene.theme.GLOW
+    pub fps: bool = false
+    pub still: bool = false
+}
+
+/// A whole number of a flag, no less than 0.
+priv fn count(n: f64) -> u64 { n.floor().max(0.0).min(1000000.0).to_u64() }
+
+/// Takes a flag of the command line if it is one of the garden's. A number that cannot be read leaves things as they were.
+pub fn Wish.read(mut w: Wish, flag: str) -> bool {
+    if flag == "--rain" {
+        w.rain = true
+        return true
+    }
+    if flag == "--still" {
+        w.still = true
+        return true
+    }
+    if flag == "--fps" {
+        w.fps = true
+        return true
+    }
+    let .Some(at) = (try flag.find("=")).ok() else { return false }
+    let name = flag[..at]
+    let text = flag[at + 1..]
+    let n: Option<f64> = match (try std.json.decode<f64>(text)).ok() {
+        .Some(v) => if v.is_finite() { .Some(v) } else { .None }
+        .None => .None
+    }
+    match name {
+        "--points" => {
+            if n is .Some(v) {
+                w.points = .Some(v.max(0.0))
+                w.placeholder = true
+            }
+        }
+        "--subjects" => {
+            w.subjects = n
+            w.placeholder = true
+        }
+        "--live" => {
+            if n is .Some(v) && v > 0.0 {
+                w.live = v
+                w.placeholder = true
+            }
+        }
+        "--leaf" => { if n is .Some(v) { w.leaf = .Some(base.clamp01(v)) } }
+        "--seed" => { if n is .Some(v) && v >= 0.0 && v <= 4294967295.0 { w.seed = .Some(v.floor().to_u32()) } }
+        "--hour" => { w.hour = n }
+        "--yaw" => { w.yaw = n ?? 0.0 }
+        "--zoom" => { if n is .Some(v) && v > 0.0 { w.zoom = v } }
+        "--plants" => { if n is .Some(v) { w.plants = .Some(count(v)) } }
+        "--animals" => { w.animals = .Some(text.clone()) }
+        "--animalsMax" => { if n is .Some(v) { w.animals_max = .Some(std.num.min(count(v), 5).to_i64()) } }
+        "--visitor" => { w.visitor = .Some(text.clone()) }
+        "--decor" => { w.decor = .Some(text.clone()) }
+        "--opening" => { w.opening = n }
+        "--grow" => { w.grow = n }
+        "--cell" => { if n is .Some(v) { w.cell = v.max(2.0).min(12.0) } }
+        "--glow" => { if n is .Some(v) { w.glow = base.clamp01(v) } }
+        _ => return false
+    }
+    true
+}
+
+/// The second the opening is held still at, if it is.
+pub fn Wish.held(w: Wish) -> Option<f64> {
+    let .Some(at) = w.opening else { return .None }
+    if at > 0.0 { .Some(at) } else { .None }
+}
+
+/// Whether the picture is a still of the garden at some moment of its growth or its opening.
+pub fn Wish.stands(w: Wish) -> bool { !(w.grow is .None) || !(w.held() is .None) }
+
+/// The growth points the demo plants and decorations need land for.
+pub fn Wish.land(w: Wish) -> f64 {
+    let plants = (w.plants ?? 0).to_f64() * PLANT_LAND
+    if w.decor is .None { plants } else { plants.max(DECOR_LAND) }
+}
+
+/// A subject as the garden draws it: its bough is known by its key, so a new name never changes its shape.
+@derive(Eq, Show)
+pub struct Branch {
+    pub key: str
+    pub name: str
+    pub color: str
+    pub points: f64
+    /// Focused minutes, for the label's hours.
+    pub minutes: f64
+    /// How dense its leaves are, 0 to 1.
+    pub leaf: f64
+}
+
+@derive(std.Json)
+priv struct DemoSubject { name: str, points: f64, leaf: f64 }
+@derive(std.Json)
+priv struct Demo { subjects: Vec<DemoSubject> }
+
+/// The placeholder subjects. --points shares that many points among them as demo.json does; without it they keep demo.json's own.
+/// Past the listed ones the same come round again with fewer points and a number to tell them apart.
+pub fn Wish.demo(w: Wish) -> Vec<Branch> {
+    let out: Vec<Branch> = []
+    let .Some(demo) = (try std.json.decode<Demo>(assets.DEMO)).ok() else { return out }
+    let listed = demo.subjects.len()
+    if listed == 0 { return out }
+    let wanted = if w.subjects is .Some(n) { std.num.min(count(n), 48) } else { listed }
+    let sum: f64 = 0.0
+    for i in 0..wanted { sum += demo.subjects[i % listed].points / (1 + i / listed).to_f64() }
+    let scale: f64 = if w.points is .Some(p) && sum > 0.0 { p / sum } else { 1.0 }
+    for i in 0..wanted {
+        let from = demo.subjects[i % listed]
+        let round = i / listed
+        let points = from.points / (1 + round).to_f64() * scale
+        out.push(Branch {
+            key: "demo-${i}"
+            name: if round > 0 { "${from.name} ${round + 1}" } else { from.name.clone() }
+            color: scene.theme.subject_color(i)
+            points
+            minutes: points
+            leaf: w.leaf ?? from.leaf
+        })
+    }
+    out
+}
+
+/// The garden's own subjects in the tree's order (spec 2.6): each section's in turn, then those in no section. Hours come from points, and
+/// leaves from the real minutes of the last 7 days.
+pub fn Wish.branches(w: Wish, g: rules.Garden) -> Vec<Branch> {
+    if w.placeholder { return w.demo() }
+    let out: Vec<Branch> = []
+    for i in rules.names.tree_order(g.sections[..], g.subjects[..]) {
+        let s = g.subjects[i]
+        out.push(Branch {
+            key: s.id.clone()
+            name: s.name.clone()
+            color: s.color.clone()
+            points: s.points.to_f64()
+            minutes: s.points.to_f64()
+            leaf: w.leaf ?? density(s)
+        })
+    }
+    out
+}
+
+priv fn density(s: rules.Subject) -> f64 {
+    let week: Vec<f64> = []
+    for m in s.week { week.push(m.to_f64()) }
+    scene.tree.leaf_density(week[..])
+}
+
+/// The animals the garden has, or those --animals names.
+pub fn Wish.unlocked(w: Wish, g: rules.Garden, zoo: scene.animals.Zoo) -> Vec<str> {
+    let out: Vec<str> = []
+    if w.animals is .Some(asked) {
+        if asked == "all" {
+            for c in zoo.all { if !c.visitor { out.push(c.id.clone()) } }
+        } else {
+            for id in asked.split(",") { out.push(id.trim().clone()) }
+        }
+        return out
+    }
+    for u in g.unlocks { if u.kind is .Animal { out.push(u.ref_id.clone()) } }
+    out
+}
+
+/// The decorations the garden has, or those --decor names.
+pub fn Wish.decorations(w: Wish, g: rules.Garden) -> Vec<str> {
+    if w.decor is .Some(asked) { return scene.decor.asked_decor(asked) }
+    let out: Vec<str> = []
+    for u in g.unlocks { if u.kind is .Decor { out.push(u.ref_id.clone()) } }
+    out
+}
+
+/// The garden's base plants, or the demo ones.
+pub fn Wish.planted(w: Wish, g: rules.Garden) -> Vec<scene.plants.Plant> {
+    if w.plants is .Some(n) { return scene.plants.demo_plants(scene.plants.catalog(), n) }
+    let out: Vec<scene.plants.Plant> = []
+    for p in g.plants { out.push(.{ id: p.id.clone(), species: p.species.clone(), slot: p.slot }) }
+    out
+}

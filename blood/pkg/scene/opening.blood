@@ -1,0 +1,346 @@
+/// The opening: what a garden shows in its first seconds in sight. Black; one small seed of light falls and lands
+/// where the tree stands; its light runs out over the island in a ring and the ground wakes from the middle outward;
+/// the tree rises from its foot, trunk, boughs, then leaves, while the camera, which began low and close, draws back
+/// to the opening view; the name and a greeting stand for a moment and go; then the rail, the top line and the
+/// composer arrive, one after the other.
+/// Pure: from the seconds since it began and the tree's size, everything a frame needs. No clock, no randomness.
+namespace scene.opening
+
+/// When the seed of light comes into sight at the top of the window, and when it lands at the tree's foot. Seconds
+/// from the start, as all times here.
+pub const SEED_FROM: f64 = 0.1
+pub const LAND: f64 = 0.8
+/// How long the seed's glow stays at the foot after it has landed.
+pub const SEED_GLOW: f64 = 0.3
+/// The seed falls a little faster as it goes: its way down as this power of its time.
+const FALL_POWER: f64 = 1.7
+
+/// The wake: a sphere of light spreading from the foot of the tree, outside which nothing is drawn yet. Its radius is
+/// WAKE_A * (e^(s / WAKE_TAU) - 1) at s seconds after the landing: about 6 units a second at first, across the island
+/// (5.3) in 0.55 s, and ever faster over the land beyond, so the furthest ground an old garden's camera shows (about
+/// 160 units off) is lit 2.3 s after the landing. Past WAKE_ALL there is no wake any more.
+pub const WAKE_A: f64 = 3.53
+pub const WAKE_TAU: f64 = 0.6
+pub const WAKE_ALL: f64 = 260.0
+/// The wake's bright front fades over this long from the landing.
+const CREST_FOR: f64 = 1.5
+
+/// The land's grow value (the births of the garden's meshes) as the seed lands: the island and its grass stand ready
+/// under the dark. It is 1 by GROWN.
+pub const LAND_GROW_0: f64 = 0.14
+pub const GROWN: f64 = 3.5
+/// The tree starts to rise from its foot just after the landing, and takes TREE_LEAST seconds as a sprout, TREE_MOST
+/// full grown.
+pub const TREE_FROM: f64 = LAND + 0.06
+const TREE_LEAST: f64 = 1.0
+const TREE_MOST: f64 = 2.45
+/// A full-grown trunk, in world units (the tree's greatest height).
+const TREE_TALL: f64 = 10.0
+
+/// The camera begins at this share of the opening distance, turned and tilted by these radians from the opening view,
+/// and is back there by CAM_TO.
+pub const CAM_ZOOM_0: f64 = 0.52
+pub const CAM_YAW_0: f64 = -0.3
+pub const CAM_PITCH_0: f64 = -0.07
+pub const CAM_FROM: f64 = 0.7
+pub const CAM_TO: f64 = 3.45
+
+/// The sky comes out between these times: its stars or the sun's disc, cell by cell.
+const SKY_FROM: f64 = 1.3
+const SKY_TO: f64 = 2.9
+
+/// The name and the greeting fade in from TITLE_IN over TITLE_FADE, and out from TITLE_OUT.
+pub const TITLE_IN: f64 = 2.05
+pub const TITLE_OUT: f64 = 3.2
+const TITLE_FADE: f64 = 0.45
+/// The branches' names come with the shell.
+const LABELS_FROM: f64 = 3.3
+const LABELS_FOR: f64 = 0.5
+
+/// When the rail arrives, how much later the top line and then the composer follow, and how long each takes to fade in.
+pub const SHELL_AT: f64 = 3.5
+pub const SHELL_STEP: f64 = 0.13
+pub const SHELL_FADE: f64 = 0.42
+/// The opening is over: everything has arrived. Never past 5 s.
+pub const END: f64 = SHELL_AT + 2.0 * SHELL_STEP + SHELL_FADE
+
+/// A replay has no shell to wait for: it is over when the land has grown, the light has run out and the branches'
+/// names are back. The names are the last of these.
+pub const REPLAY_END: f64 = LABELS_FROM + LABELS_FOR
+
+/// A skipped opening settles within this long.
+pub const SKIP: f64 = 0.2
+
+/// What the opening needs to know of a garden.
+@derive(Copy, Show)
+pub struct OpeningIn {
+    /// The study tree's height in world units: 0.45 as a sprout, 10 full grown.
+    height: f64
+    /// The grow value by which the whole tree has grown in (the last birth of its meshes with its span), 0 to 1.
+    full: f64
+}
+
+@derive(Copy, Show)
+pub struct OpeningOpts {
+    /// The second at which a key, a click or the wheel ended it: from then everything settles within SKIP.
+    skip_at: Option<f64> = .None
+    /// Growth and camera alone (Replay growth, another garden put in this one's place): the shell stays as it is, and
+    /// no name or greeting shows.
+    replay: bool = false
+}
+
+/// The seed of light: how far it has fallen, 0 at the window's top to 1 at the tree's foot, and how bright it is.
+@derive(Copy, Eq, Show)
+pub struct Seed { fall: f64, light: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct OpeningFrame {
+    /// Nothing is left to play: every value is at rest.
+    done: bool
+    /// The garden's grow value for this frame, 0 to 1: the island, the land and what stands on them.
+    grow: f64
+    /// The study tree's own grow value.
+    tree: f64
+    /// The wake's radius from the tree's foot, in world units: nothing further out is drawn. Infinity when everything
+    /// is lit.
+    wake: f64
+    /// How bright the wake's front is, 0 to 1.
+    crest: f64
+    /// Share of the sky that has come out, 0 to 1.
+    sky: f64
+    /// The seed of light. Nothing when there is none.
+    seed: Option<scene.opening.Seed>
+    /// The camera against the ordinary view: its distance as a share of it, and radians added to its turn and tilt.
+    /// 1, 0 and 0 at the end.
+    zoom: f64
+    yaw: f64
+    pitch: f64
+    /// How much of the name and greeting shows, 0 to 1.
+    title: f64
+    /// How much of the branches' names shows, 0 to 1.
+    labels: f64
+    /// Whether the shell has arrived: from then it can be seen and used, though it may still be fading in.
+    shell: bool
+    /// How much of each part of the shell shows, 0 to 1.
+    rail: f64
+    top: f64
+    composer: f64
+}
+
+priv fn clamp01(x: f64) -> f64 { base.clamp01(x) }
+/// Eases in and out: no speed at either end.
+priv fn smooth(x: f64) -> f64 {
+    let k = clamp01(x)
+    k * k * (3.0 - 2.0 * k)
+}
+/// The same with no acceleration at either end, for the camera: a move that starts and ends unnoticed.
+priv fn smoother(x: f64) -> f64 {
+    let k = clamp01(x)
+    k * k * k * (k * (k * 6.0 - 15.0) + 10.0)
+}
+priv fn mix(a: f64, b: f64, k: f64) -> f64 { base.mix(a, b, k) }
+
+/// How long the tree takes to rise: longer the taller it is.
+pub fn tree_seconds(height: f64) -> f64 { mix(TREE_LEAST, TREE_MOST, clamp01(height / TREE_TALL).sqrt()) }
+
+/// The wake's radius at a time, 0 before the landing.
+pub fn wake_at(t: f64) -> f64 {
+    if !(t > LAND) { return 0.0 }
+    let r = WAKE_A * ((t - LAND) / WAKE_TAU).expm1()
+    if r >= WAKE_ALL { std.f64.INFINITY } else { r }
+}
+/// The second at which the wake reaches a distance.
+pub fn wake_reaches(distance: f64) -> f64 { LAND + WAKE_TAU * (0.0f64.max(distance) / WAKE_A).log1p() }
+/// When the wake is over: everything is lit.
+pub fn wake_end() -> f64 { scene.opening.wake_reaches(WAKE_ALL) }
+
+/// The greeting for an hour of the day, 0 to 24: morning from 5, afternoon from 12, evening from 18 and through the
+/// night.
+pub fn greeting_at(hour: f64) -> str {
+    let h = if hour.is_finite() { ((hour % 24.0) + 24.0) % 24.0 } else { 12.0 }
+    if h >= 5.0 && h < 12.0 { "Good morning" } else if h >= 12.0 && h < 18.0 { "Good afternoon" } else { "Good evening" }
+}
+
+/// The frame at rest: what every opening ends on, and what a garden shows that plays none.
+pub fn rest() -> scene.opening.OpeningFrame {
+    scene.opening.OpeningFrame {
+        done: true,
+        grow: 1.0,
+        tree: 1.0,
+        wake: std.f64.INFINITY,
+        crest: 0.0,
+        sky: 1.0,
+        seed: .None,
+        zoom: 1.0,
+        yaw: 0.0,
+        pitch: 0.0,
+        title: 0.0,
+        labels: 1.0,
+        shell: true,
+        rail: 1.0,
+        top: 1.0,
+        composer: 1.0,
+    }
+}
+
+/// The opening as it plays untouched, at `t` seconds.
+priv fn played(t: f64, size: scene.opening.OpeningIn, replay: bool) -> scene.opening.OpeningFrame {
+    let s = t - LAND
+    let full = 1.0f64.min(0.05f64.max(size.full))
+    // The tree rises to its last birth over its own time, then idles on to 1 by GROWN, where nothing of it is left to
+    // be born.
+    let risen = TREE_FROM + scene.opening.tree_seconds(size.height)
+    let rise = (t - TREE_FROM) / (risen - TREE_FROM)
+    let tree = if rise <= 0.0 {
+        0.0
+    } else if rise < 1.0 {
+        full * (1.0 - (1.0 - rise).pow(1.6))
+    } else {
+        mix(full, 1.0, clamp01((t - risen) / (GROWN - risen)))
+    }
+    let back = smoother((t - CAM_FROM) / (CAM_TO - CAM_FROM))
+    let falling = t >= SEED_FROM && t < LAND + SEED_GLOW
+    let fell = clamp01((t - SEED_FROM) / (LAND - SEED_FROM))
+    let end = if replay { REPLAY_END } else { END }
+    let seed: Option<scene.opening.Seed> = .None
+    if falling {
+        let light = if s < 0.0 { smooth((t - SEED_FROM) / 0.15) } else { 1.0 - smooth(s / SEED_GLOW) }
+        seed = .Some(scene.opening.Seed { fall: fell.pow(FALL_POWER), light })
+    }
+    scene.opening.OpeningFrame {
+        done: t >= end,
+        grow: if s <= 0.0 { LAND_GROW_0 } else { 1.0f64.min(mix(LAND_GROW_0, 1.0, (s / (GROWN - LAND)).pow(0.9))) },
+        tree,
+        wake: scene.opening.wake_at(t),
+        crest: if s <= 0.0 { 0.0 } else { clamp01(1.0 - s / CREST_FOR) },
+        sky: smooth((t - SKY_FROM) / (SKY_TO - SKY_FROM)),
+        seed,
+        zoom: mix(CAM_ZOOM_0, 1.0, back),
+        yaw: mix(CAM_YAW_0, 0.0, back),
+        pitch: mix(CAM_PITCH_0, 0.0, back),
+        title: if replay { 0.0 } else { smooth((t - TITLE_IN) / TITLE_FADE) * (1.0 - smooth((t - TITLE_OUT) / TITLE_FADE)) },
+        labels: smooth((t - LABELS_FROM) / LABELS_FOR),
+        shell: replay || t >= SHELL_AT,
+        rail: if replay { 1.0 } else { smooth((t - SHELL_AT) / SHELL_FADE) },
+        top: if replay { 1.0 } else { smooth((t - SHELL_AT - SHELL_STEP) / SHELL_FADE) },
+        composer: if replay { 1.0 } else { smooth((t - SHELL_AT - 2.0 * SHELL_STEP) / SHELL_FADE) },
+    }
+}
+
+/// The opening at `t` seconds since it began. Before 0 it is as at 0: dark. With `skip_at`, everything settles from
+/// where it was at that second to rest within SKIP: the light runs out to the far land, the tree and the ground
+/// finish growing, the camera eases back, the name goes, and the shell is there to use at once.
+pub fn opening_at(t: f64, size: scene.opening.OpeningIn, opts: scene.opening.OpeningOpts) -> scene.opening.OpeningFrame {
+    let replay = opts.replay
+    // A time that is no number counts as the start.
+    let now = if t > 0.0 { t } else { 0.0 }
+    let skip_at: Option<f64> = .None
+    if opts.skip_at is .Some(at) { skip_at = .Some(if at > 0.0 { at } else { 0.0 }) }
+    let skipped = false
+    if skip_at is .Some(at) { skipped = now > at }
+    if !skipped {
+        let frame = played(now, size, replay)
+        return if frame.done { scene.opening.rest() } else { frame }
+    }
+    let at = skip_at ?? 0.0
+    let from = played(at, size, replay)
+    if from.done || now >= at + SKIP { return scene.opening.rest() }
+    let k = (now - at) / SKIP
+    let ease = smooth(k)
+    // The light keeps running out, only much faster: its time is moved on to the wake's end.
+    let wake = scene.opening.wake_at(mix(at.max(LAND), scene.opening.wake_end(), ease))
+    let seed: Option<scene.opening.Seed> = .None
+    if from.seed is .Some(s) {
+        if s.light * (1.0 - ease) > 0.0 { seed = .Some(scene.opening.Seed { fall: s.fall, light: s.light * (1.0 - ease) }) }
+    }
+    scene.opening.OpeningFrame {
+        done: false,
+        grow: mix(from.grow, 1.0, ease),
+        tree: mix(from.tree, 1.0, ease),
+        wake,
+        crest: from.crest * (1.0 - ease),
+        sky: mix(from.sky, 1.0, ease),
+        seed,
+        zoom: mix(from.zoom, 1.0, ease),
+        yaw: mix(from.yaw, 0.0, ease),
+        pitch: mix(from.pitch, 0.0, ease),
+        title: from.title * (1.0 - ease),
+        labels: mix(from.labels, 1.0, ease),
+        shell: true,
+        rail: mix(from.rail, 1.0, ease),
+        top: mix(from.top, 1.0, ease),
+        composer: mix(from.composer, 1.0, ease),
+    }
+}
+
+/// One cell of the seed of light: its place on the grid, its glyph (the byte of an ASCII character), and its light,
+/// 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct SeedCell { col: i32, row: i32, glyph: u8, light: f64 }
+
+/// The seed's glyphs: the core, then its tail from the nearest cell up.
+const SEED_CORE: u8 = '@'
+const SEED_TAIL: str = "|!:'."
+/// Rows of tail at the seed's fastest.
+const TAIL_ROWS: f64 = 14.0
+
+/// A cell of light beside or over the core: how far right and up, its glyph, and its share of the seed's light.
+@derive(Copy)
+priv struct Side { dc: i32, dr: i32, glyph: u8, light: f64 }
+
+/// While it falls the core has a glowing cell to each side, so the seed is a drop three cells wide and is seen at a
+/// glance on a black window.
+const SEED_HEAD: [Side; 2] = [
+    Side { dc: -1, dr: 0, glyph: '(', light: 0.7 },
+    Side { dc: 1, dr: 0, glyph: ')', light: 0.7 },
+]
+/// Landed, the light opens into the mark: three strokes of a sprout over the seed, as the tree starts to rise there.
+const SEED_SIDES: [Side; 5] = [
+    Side { dc: -1, dr: 0, glyph: '-', light: 0.6 },
+    Side { dc: 1, dr: 0, glyph: '-', light: 0.6 },
+    Side { dc: 0, dr: 1, glyph: '|', light: 0.8 },
+    Side { dc: -1, dr: 1, glyph: '\\', light: 0.55 },
+    Side { dc: 1, dr: 1, glyph: '/', light: 0.55 },
+]
+
+/// Adds a cell, unless it is off the grid or too dark to draw.
+priv fn put(mut out: Vec<scene.opening.SeedCell>, cols: i32, rows: i32, col: i32, row: i32, glyph: u8, light: f64) {
+    if col >= 0 && col < cols && row >= 0 && row < rows && light > 0.02 { out.push(scene.opening.SeedCell { col, row, glyph, light: 1.0f64.min(light) }) }
+}
+
+/// A place far outside any grid stays far outside it.
+priv fn cell_of(x: f64) -> i32 { base.round_up(x).max(-1000000.0).min(1000000.0).to_i32() }
+
+/// The seed of light on the glyph grid: a bright drop three cells wide with a tail above it while it falls, from the
+/// top row to the cell of the tree's foot (`foot_col`, `foot_row`, where the frame's camera draws it). Landed, the
+/// core stays at the foot and dims under a small sprout of light. Cells outside the grid are left out.
+pub fn seed_cells(seed: Option<scene.opening.Seed>, foot_col: f64, foot_row: f64, cols: i32, rows: i32) -> Vec<scene.opening.SeedCell> {
+    let out: Vec<scene.opening.SeedCell> = Vec.new()
+    let .Some(s) = seed else { return out }
+    if !(s.light > 0.0) || !foot_col.is_finite() || !foot_row.is_finite() { return out }
+    let col = cell_of(foot_col)
+    // It comes in from just above the top row.
+    let row = cell_of(mix(-1.0, foot_row, clamp01(s.fall)))
+    put(mut out, cols, rows, col, row, SEED_CORE, s.light)
+    if s.fall >= 1.0 {
+        for side in SEED_SIDES { put(mut out, cols, rows, col + side.dc, row - side.dr, side.glyph, side.light * s.light) }
+        return out
+    }
+    // The head is in sight only with its core: never a side alone above the top row.
+    if row >= 0 {
+        for side in SEED_HEAD { put(mut out, cols, rows, col + side.dc, row, side.glyph, side.light * s.light) }
+    }
+    // The tail is as long as the seed is fast: its speed is the slope of its fall.
+    let speed = FALL_POWER * clamp01(s.fall).pow(1.0 - 1.0 / FALL_POWER)
+    let reach = base.round_up((TAIL_ROWS * speed) / FALL_POWER).to_i32()
+    let tail: i32 = if reach > 2 { reach } else { 2 }
+    let glyphs: [u8] = SEED_TAIL
+    let count = glyphs.len()
+    for k in 1i32..(tail + 1) {
+        let share = ((k - 1).to_f64() / tail.to_f64()) * count.to_f64()
+        let at = share.floor().to_u64()
+        let glyph = glyphs[if at < count { at } else { count - 1 }]
+        put(mut out, cols, rows, col, row - k, glyph, s.light * (1.0 - k.to_f64() / (tail.to_f64() + 1.0)).pow(0.6))
+    }
+    out
+}

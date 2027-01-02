@@ -1,0 +1,40 @@
+namespace desk.folders
+
+test "C calls this Tilth what Blood does, and it is not the other one's name" {
+    provide { std.sys.Host } { assert std.sys.Fs.read_text("pkg/desk/c/desk.h")?.contains("#define TILTH_APP_ID \"$APP_ID\"\n") }
+    assert APP_ID != "com.tilth.app" && APP_NAME != "Tilth"
+}
+
+test "a link to a folder is a folder, and one to nowhere or to a file is not" {
+    // Blood makes no links on Windows.
+    if std.path.host_flavor() is .Windows { return }
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("folders")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let dir = temp.path().clone()
+        std.sys.Fs.create_dir("${dir}/disk")?
+        std.sys.Fs.write("${dir}/file", std.bytes.of_str("x"))?
+        for to in ["disk", "file", "nowhere"] { std.sys.Fs.symlink("${dir}/$to", "${dir}/to-$to")? }
+        assert is_dir("${dir}/disk") && is_dir("${dir}/to-disk")
+        assert !is_dir("${dir}/to-file") && !is_dir("${dir}/to-nowhere") && !is_dir("${dir}/file")
+    }
+}
+
+test "the folder for downloads is read from the user's list" {
+    let text = """
+        # This file is written by xdg-user-dirs-update
+        XDG_DESKTOP_DIR="$$HOME/Desktop"
+         XDG_DOWNLOAD_DIR = "$$HOME/Téléchargements"
+        XDG_MUSIC_DIR="/mnt/music/"
+        """
+    assert user_dir(text, "/home/a", "XDG_DOWNLOAD_DIR") == .Some("/home/a/Téléchargements")
+    assert user_dir(text, "/home/a", "XDG_MUSIC_DIR") == .Some("/mnt/music/")
+    assert user_dir(text, "/home/a", "XDG_VIDEOS_DIR") is .None
+}
+
+test "a list that says nothing useful is passed over" {
+    for line in ["XDG_DOWNLOAD_DIR=", "XDG_DOWNLOAD_DIR=$$HOME/x", "XDG_DOWNLOAD_DIR=\"$$HOME/\"", "XDG_DOWNLOAD_DIR=\"x\"", "XDG_DOWNLOAD_DIR=\"", ""] {
+        assert user_dir(line, "/home/a", "XDG_DOWNLOAD_DIR") is .None
+    }
+    assert user_dir(r#"XDG_DOWNLOAD_DIR="$HOME/a \"b\" \\ c""#, "/home/a", "XDG_DOWNLOAD_DIR") == .Some(r#"/home/a/a "b" \ c"#)
+}

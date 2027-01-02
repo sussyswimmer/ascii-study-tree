@@ -1,0 +1,554 @@
+namespace app.widget
+
+fn widget_draw(s: app.State, mut v: ui.View<app.Msg>) { app.draw(.Widget, s, mut v) }
+
+fn widget_drive(mut s: app.State, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.on(mut s, move m, mut cmds)
+    move cmds
+}
+
+struct Small { w: ui.Scene<app.Msg>, sh: ui.FakeShell }
+
+fn small(s: app.State, w: f32, h: f32) -> Small {
+    let scene = ui.Scene.open<app.Msg>(1024, w, h)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widget_draw)
+    Small { w: move scene, sh }
+}
+
+/// The widget as it opens: 240 x 200.
+fn up(s: app.State) -> Small { small(s, app.WIDGET_W, app.WIDGET_H) }
+
+/// Draws again what the state now holds.
+fn Small.show(mut d: Small, s: app.State) {
+    d.w.invalidate()
+    let _ = d.w.step_with(s, mut d.sh, ui.OutlineText {}, widget_draw)
+}
+
+fn Small.says(d: Small, id: ui.Id) -> str { d.w.a11y.speak(id) }
+
+fn Small.press(mut d: Small, mut s: app.State, id: ui.Id) {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    d.w.input_with(mut s, .Down { x, y }, widget_draw, widget_drive)
+    d.w.input_with(mut s, .Up { x, y }, widget_draw, widget_drive)
+}
+
+fn Small.key(mut d: Small, mut s: app.State, key: ui.KeyIn) { d.w.input_with(mut s, .Key { key }, widget_draw, widget_drive) }
+
+/// Answers what was asked, tells the news and draws again, as the loop does between two frames.
+fn Small.settle(mut d: Small, mut s: app.State, mut world: app.sample.World) {
+    world.settle(mut s)
+    d.show(s)
+}
+
+/// Does what `cmds` asks for at once and lets the time of what waits in it pass.
+fn pass(mut s: app.State, move cmds: ui.Cmds<app.Msg>) {
+    let due: Vec<app.Msg> = []
+    cmds.drain({ move e =>
+        match move e {
+            .Send { msg } => due.push(move msg)
+            .After { delay_ns: _, msg } => due.push(move msg)
+            _ => {}
+        }
+    })
+    let next = ui.Cmds.new<app.Msg>()
+    for m in move due { app.on(mut s, move m, mut next) }
+}
+
+fn page() -> ui.Id { ui.key("page").child("widget").child("page") }
+fn picture_id() -> ui.Id { page().child("picture") }
+fn view_id() -> ui.Id { picture_id().child("view") }
+fn mark_id() -> ui.Id { picture_id().child("mark").child("strokes") }
+fn tool_id(name: str) -> ui.Id { picture_id().child("corner").child("tools").child(name).child("action") }
+fn stop_id() -> ui.Id { picture_id().child("corner").child("stop").child("action") }
+fn lock_id() -> ui.Id { picture_id().child("foot").child("lock") }
+fn bar_id() -> ui.Id { page().child("bar") }
+fn bar_said_id() -> ui.Id { page().child("bar").child("said") }
+fn foot_id() -> ui.Id { page().child("foot") }
+fn name_id() -> ui.Id { foot_id().child("words").child("name").child("b") }
+fn plain_id() -> ui.Id { foot_id().child("words").child("name") }
+fn time_row_id() -> ui.Id { foot_id().child("words").child("time") }
+fn time_id() -> ui.Id { time_row_id().child("figure") }
+fn aside_id() -> ui.Id { time_row_id().child("aside") }
+fn note_id(n: u64) -> ui.Id { foot_id().child("words").index(n).child("note").child("words") }
+fn go_id() -> ui.Id { foot_id().child("press").child("go").child("action") }
+fn lock_go_id() -> ui.Id { foot_id().child("lock").child("go").child("action") }
+fn said_id() -> ui.Id { ui.key("page").child("widget").child("spoken").child("said") }
+
+/// The sample with a session of the user's own going, 42 minutes in.
+fn studying() -> (app.State, app.sample.World) {
+    let (s, world) = app.sample.stage(.None)
+    world.at_moment("session", mut s)
+    world.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Read), mut cmds)
+    (s, world)
+}
+
+/// The same, locked to a link.
+fn locked() -> (app.State, app.sample.World) {
+    let (s, world) = studying()
+    world.link.phase = .On
+    world.link.keys = "Ctrl+Alt+Shift+U"
+    world.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Link), mut cmds)
+    (s, world)
+}
+
+fn asks(s: app.State) -> Vec<app.Ask> {
+    let out: Vec<app.Ask> = []
+    for a in s.out { out.push(a.ask.clone()) }
+    out
+}
+
+test "at rest the widget is the picture, the bar, the subject, today against its goal and Start, each in its place" {
+    let (s, _) = app.sample.stage(.None)
+    let d = up(s)
+    let .Some(view) = d.w.rect_of(view_id()) else { assert false; return }
+    assert view.x == 0.0 && view.y == 0.0 && view.w == app.WIDGET_W && view.h == PICTURE_H
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    assert bar.y == PICTURE_H && bar.h == BAR_H && bar.w == app.WIDGET_W
+    let .Some(foot) = d.w.rect_of(foot_id()) else { assert false; return }
+    assert foot.y == PICTURE_H + BAR_H && foot.y + foot.h == app.WIDGET_H
+    // The two small buttons stand in the picture's corner, 5 in from the top and the right.
+    let .Some(open) = d.w.rect_of(tool_id("open")) else { assert false; return }
+    let .Some(close) = d.w.rect_of(tool_id("close")) else { assert false; return }
+    assert open.y == 5.0 && open.w == TOOL && open.h == TOOL
+    assert close.x == open.x + TOOL && close.x + close.w == app.WIDGET_W - 5.0
+    // Start: 30 tall, at least 58 wide, 9 from the right edge, two points above the middle of the label.
+    let .Some(go) = d.w.rect_of(go_id()) else { assert false; return }
+    assert go.h == GO_H && go.w >= GO_MIN_W && go.x + go.w == app.WIDGET_W - 9.0
+    assert go.w == go.w.floor()
+    assert go.y == PICTURE_H + BAR_H + 6.0
+    let .Some(name) = d.w.rect_of(plain_id()) else { assert false; return }
+    let .Some(time) = d.w.rect_of(time_row_id()) else { assert false; return }
+    assert name.x == 12.0 && name.h == 16.0 && time.h == 21.0 && time.y == name.y + name.h
+    assert name.x + name.w <= go.x - 8.0
+}
+
+test "it says what it shows: the picture, the subject, the time in full, and what Start starts" {
+    let (s, _) = app.sample.stage(.None)
+    let f = face(s)
+    assert f.mode is .Rest && f.button is .Start
+    let d = up(s)
+    assert d.says(view_id()) == "${f.picture}, image"
+    assert d.says(name_id()) == "${f.name}, text"
+    assert d.says(time_id()) == "${f.spoken}, text"
+    assert d.says(go_id()) == "${f.press}, button"
+    assert f.press == "Start ${f.name}"
+    assert d.says(tool_id("open")) == "Open garden, button"
+    assert d.says(tool_id("close")) == "Close widget, button"
+    // The bar of today against its goal is decoration: the line under it says the same.
+    assert d.w.a11y.node(bar_id()) is .None
+}
+
+test "Start starts the subject named over it and says so; the button is then Stop, and Stop ends the session" {
+    let (s, world) = app.sample.stage(.None)
+    let f = face(s)
+    let .Some(id) = f.start.clone() else { assert false; return }
+    let d = up(s)
+    d.press(mut s, go_id())
+    assert asks(s) == [app.Ask.Start { subject_id: id, link: .None, whole: false }]
+    assert s.widget.busy
+    d.settle(mut s, mut world)
+    assert !s.widget.busy && s.widget.said == SAID_STARTED
+    assert d.says(said_id()) == "$SAID_STARTED, text"
+    let g = face(s)
+    assert g.mode is .Session && g.button is .Stop
+    assert d.says(go_id()) == "Stop, button"
+    d.press(mut s, go_id())
+    assert asks(s) == [app.Ask.Stop]
+    d.settle(mut s, mut world)
+    assert s.widget.said == SAID_STOPPED && face(s).mode is .Rest
+    assert d.says(said_id()) == "$SAID_STOPPED, text"
+}
+
+test "while an answer is on its way a second press asks for nothing more, and the button keeps the keyboard" {
+    let (s, world) = app.sample.stage(.None)
+    let d = up(s)
+    d.w.input_with(mut s, .Focus { id: go_id() }, widget_draw, widget_drive)
+    d.key(mut s, .Enter)
+    d.show(s)
+    assert s.out.len() == 1 && s.widget.busy
+    assert d.w.focused() == go_id()
+    d.press(mut s, go_id())
+    d.key(mut s, .Enter)
+    d.key(mut s, .Space)
+    assert s.out.len() == 1
+    d.settle(mut s, mut world)
+    assert !s.widget.busy && d.w.focused() == go_id()
+    assert d.says(go_id()) == "Stop, button"
+}
+
+test "the whole widget works from the keyboard: Tab goes through the picture and its buttons, Enter and Space press" {
+    let (s, world) = app.sample.stage(.None)
+    let d = up(s)
+    // The picture is the first stop: the arrow keys move the window from there.
+    d.key(mut s, .Tab)
+    assert d.w.focused() == view_id()
+    d.key(mut s, .Right)
+    d.key(mut s, .Down)
+    d.key(mut s, .Down)
+    d.key(mut s, .Left)
+    d.key(mut s, .Left)
+    d.key(mut s, .Up)
+    assert s.stand.nudge == ui.app.Point { x: -STEP, y: STEP }
+    d.key(mut s, .Tab)
+    assert d.w.focused() == tool_id("open")
+    d.key(mut s, .Tab)
+    assert d.w.focused() == tool_id("close")
+    d.key(mut s, .Tab)
+    assert d.w.focused() == go_id()
+    d.key(mut s, .Enter)
+    assert asks(s).len() == 1 && asks(s)[0] is .Start { .. }
+    d.settle(mut s, mut world)
+    assert face(s).button is .Stop
+    d.key(mut s, .Space)
+    assert asks(s) == [app.Ask.Stop]
+    d.settle(mut s, mut world)
+    assert face(s).button is .Start
+}
+
+test "the two small buttons open the garden and close the widget" {
+    let (s, world) = app.sample.stage(.None)
+    s.widget_on = true
+    world.desktop.widget_on = true
+    let d = up(s)
+    d.press(mut s, tool_id("open"))
+    assert asks(s) == [app.Ask.OpenGarden { compose: false }]
+    d.settle(mut s, mut world)
+    assert s.widget.said == "" && s.widget.problem == "" && !s.widget.busy
+    d.press(mut s, tool_id("close"))
+    assert asks(s) == [app.Ask.SetWidget { on: false }]
+    d.settle(mut s, mut world)
+    assert !s.widget_on
+}
+
+test "a close is the desk's to do: the window stays until it has, and one it refuses says why" {
+    let s = app.State.new()
+    s.widget_on = true
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Answered { who: .Widget, tag: "close", answer: .Bad("The widget could not be closed.") }, mut cmds)
+    assert s.widget_on && s.widget.problem == "The widget could not be closed."
+    let next = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Answered { who: .Widget, tag: "close", answer: .Good(.Done) }, mut next)
+    // Nothing more is asked for: the loop takes the window away when it sees that the desk turned the widget off.
+    assert next.len() == 0 && s.out.len() == 0
+}
+
+test "a problem stands in the name's place for six seconds, is read out, and a later one is not cleared by an earlier one's time" {
+    let (s, _) = app.sample.stage(.None)
+    let d = up(s)
+    d.press(mut s, go_id())
+    let asked = s.take_asks()
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Answered { who: .Widget, tag: asked[0].tag.clone(), answer: .Bad("A session is already open.") }, mut cmds)
+    assert !s.widget.busy && s.widget.problem == "A session is already open." && s.widget.said == ""
+    d.show(s)
+    assert d.w.rect_of(plain_id()) is .None && d.w.rect_of(time_row_id()) is .None
+    let .Some(note) = d.w.rect_of(note_id(1)) else { assert false; return }
+    let .Some(go) = d.w.rect_of(go_id()) else { assert false; return }
+    // After its rule, and never under the button.
+    assert note.x == 12.0 + 2.0 + 8.0 && note.x + note.w <= go.x - 8.0
+    assert d.says(note_id(1)) == "A session is already open., text"
+    let mut_waits: u64 = 0
+    cmds.drain({ move e => if move e is .After { delay_ns, msg: _ } { if delay_ns == 6000000000 { mut_waits += 1 } } })
+    assert mut_waits == 1
+    // A second problem, with no words of its own.
+    let again = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Answered { who: .Widget, tag: "garden", answer: .Bad("") }, mut again)
+    assert s.widget.problem == FAILED && s.widget.noted == 2
+    let late = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .WidgetPage(.NoteGone(1)), mut late)
+    assert s.widget.problem == FAILED
+    app.on(mut s, .WidgetPage(.NoteGone(2)), mut late)
+    assert s.widget.problem == ""
+    d.show(s)
+    assert d.w.rect_of(plain_id()) is .Some(_) && d.w.rect_of(note_id(2)) is .None
+}
+
+test "a press puts an old problem away" {
+    let (s, world) = app.sample.stage(.None)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Answered { who: .Widget, tag: "garden", answer: .Bad("No.") }, mut cmds)
+    let d = up(s)
+    d.press(mut s, go_id())
+    assert s.widget.problem == ""
+    d.settle(mut s, mut world)
+    assert s.widget.said == SAID_STARTED
+}
+
+test "a garden that is shut shows Tilth's mark, says so on two lines, and leaves only the way to open it" {
+    let (s, _) = app.sample.stage(.None)
+    s.read = .None
+    let d = up(s)
+    let f = face(s)
+    assert f.mode is .Shut && f.name == rules.widget.SHUT_TEXT && f.time == ""
+    assert d.w.rect_of(mark_id()) is .Some(_)
+    assert d.w.rect_of(time_row_id()) is .None
+    assert d.says(plain_id()) == "${rules.widget.SHUT_TEXT}, text"
+    assert d.says(go_id()) == "Open garden, button"
+    assert d.says(view_id()) == "Tilth, image"
+    let .Some(go) = d.w.rect_of(go_id()) else { assert false; return }
+    let .Some(name) = d.w.rect_of(plain_id()) else { assert false; return }
+    assert name.x + name.w <= go.x - 8.0 && go.x + go.w == app.WIDGET_W - 9.0
+    d.press(mut s, go_id())
+    assert asks(s) == [app.Ask.OpenGarden { compose: false }]
+    let asked = s.take_asks()
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Answered { who: .Widget, tag: asked[0].tag.clone(), answer: .Good(.Done) }, mut cmds)
+    assert s.widget.said == SAID_OPEN && !s.widget.busy
+}
+
+test "with no subject to name, Start opens the garden on its composer and says to pick one there" {
+    let (s, world) = app.sample.stage(.None)
+    world.at_moment("new", mut s)
+    world.show(mut s)
+    let d = up(s)
+    let f = face(s)
+    assert f.name == rules.widget.EMPTY_TEXT && f.start is .None && f.color is .None
+    assert d.says(go_id()) == "Start, button"
+    // No mark while a garden is read.
+    assert d.w.rect_of(mark_id()) is .None
+    d.press(mut s, go_id())
+    assert asks(s) == [app.Ask.OpenGarden { compose: true }]
+    d.settle(mut s, mut world)
+    assert s.widget.said == SAID_PICK
+}
+
+test "a session's timer runs on between what the store says, and the bar reads its focused, idle and distracted time" {
+    let (s, _) = studying()
+    let d = up(s)
+    let f = face(s)
+    assert f.mode is .Session && f.time == "42:00"
+    assert d.says(bar_id()) == "${f.bar.label}, image"
+    assert f.bar.cells.len() == 3 && f.bar.cells[0] + f.bar.cells[1] + f.bar.cells[2] == rules.widget.BAR_CELLS
+    // The sample's session is tracked and focused: it runs on up to one sample past the last one.
+    s.wall_ms += 4000
+    assert seconds(s) == 42 * 60 + 4
+    s.wall_ms += 3600000
+    assert seconds(s) == 42 * 60 + rules.engine.SAMPLE_CAP_MS / 1000
+    d.show(s)
+    assert d.says(time_id()) == "${face(s).spoken}, text"
+}
+
+test "a session that stands still says Idle or Distracted after a dimmed timer, and does not run on" {
+    let (s, world) = studying()
+    let .Some(open) = world.garden.open_session.clone() else { assert false; return }
+    world.garden.open_session = .Some(rules.Session { state: .Some(.Distract), ..open })
+    world.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Read), mut cmds)
+    s.wall_ms += 30000
+    assert seconds(s) == 42 * 60
+    let f = face(s)
+    assert f.held && f.aside == "Distracted"
+    let d = up(s)
+    assert d.w.rect_of(aside_id()) is .Some(_)
+    assert d.says(time_id()) == "${f.spoken}, text"
+}
+
+test "without the tracker the clock drives a session: up to a minute past the last tick, and on again from each tick" {
+    let (s, world) = studying()
+    world.garden.tracker.on = false
+    world.show(mut s)
+    s.widget.seen = .None
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Read), mut cmds)
+    let at = seconds(s)
+    s.wall_ms += 20000
+    assert seconds(s) == at + 20
+    s.wall_ms += 600000
+    assert seconds(s) == 42 * 60 + rules.shell.RUN_ON_S
+    // A tick moves the count on and the clock starts from there.
+    let .Some(open) = world.garden.open_session.clone() else { assert false; return }
+    world.garden.open_session = .Some(rules.Session { focused_s: 43 * 60, ..open })
+    world.show(mut s)
+    app.on(mut s, .News(.Read), mut cmds)
+    assert seconds(s) == 43 * 60
+    s.wall_ms += 5000
+    assert seconds(s) == 43 * 60 + 5
+}
+
+test "a session the tracker noticed shows its minutes and Start; Unsorted has no subject to start, so Start opens the composer" {
+    let (s, world) = app.sample.stage(.None)
+    world.at_moment("tracked", mut s)
+    world.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Read), mut cmds)
+    let f = face(s)
+    assert f.mode is .Tracking && f.button is .Start && f.start is .Some(_)
+    s.wall_ms += 30000
+    assert seconds(s) == 42 * 60
+    let .Some(open) = world.garden.open_session.clone() else { assert false; return }
+    world.garden.open_session = .Some(rules.Session { subject_id: .None, ..open })
+    world.show(mut s)
+    app.on(mut s, .News(.Read), mut cmds)
+    let g = face(s)
+    assert g.name == rules.widget.UNSORTED_TEXT && g.start is .None
+    let d = up(s)
+    assert d.says(name_id()) == "${rules.widget.UNSORTED_TEXT}, text"
+    assert d.says(go_id()) == "Start, button"
+    d.press(mut s, go_id())
+    assert asks(s) == [app.Ask.OpenGarden { compose: true }]
+}
+
+test "a session locked to a link has Stop focus in the corner in place of the small buttons, and a line that says how the lock stands" {
+    let (s, world) = locked()
+    let d = up(s)
+    assert d.w.rect_of(tool_id("open")) is .None && d.w.rect_of(tool_id("close")) is .None
+    let .Some(stop) = d.w.rect_of(stop_id()) else { assert false; return }
+    assert stop.y == 6.0 && stop.h == STOP_H && stop.x + stop.w == app.WIDGET_W - 6.0
+    assert stop.w == stop.w.floor()
+    assert d.says(stop_id()) == "Stop focus, button"
+    let line = rules.link_ui.link_line(s.link)
+    assert d.says(lock_id().child("words")) == "${line.text}, text"
+    let .Some(lock) = d.w.rect_of(lock_id()) else { assert false; return }
+    assert lock.x == 5.0 && lock.y + lock.h == PICTURE_H - 5.0 && lock.x + lock.w <= app.WIDGET_W - 5.0
+    assert lock.h == 22.0
+    // Held, the lock has no button of its own and Stop gives way to the corner's.
+    assert d.w.rect_of(go_id()) is .None && d.w.rect_of(lock_go_id()) is .None
+    assert s.widget.said == rules.link_ui.link_said(s.link)
+    d.press(mut s, stop_id())
+    assert asks(s) == [app.Ask.Stop] && s.widget.busy
+    d.settle(mut s, mut world)
+    assert s.widget.said == SAID_STOPPED && !s.widget.busy
+    // The lock is over with its session: the small buttons are back.
+    assert d.w.rect_of(stop_id()) is .None && d.w.rect_of(tool_id("close")) is .Some(_)
+}
+
+test "unlocked, the label's button locks again; waiting, it locks the page in front; each is named in full" {
+    let (s, world) = locked()
+    world.link.phase = .Unlocked
+    world.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Link), mut cmds)
+    assert s.widget.said == "Unlocked. Ctrl+Alt+Shift+U locks again."
+    let d = up(s)
+    assert d.says(lock_go_id()) == "Lock again, button"
+    let .Some(go) = d.w.rect_of(lock_go_id()) else { assert false; return }
+    assert go.h == GO_H && go.x + go.w == app.WIDGET_W - 9.0
+    d.press(mut s, lock_go_id())
+    assert asks(s) == [app.Ask.LinkDo { action: .Relock }]
+    d.settle(mut s, mut world)
+    assert s.link.phase == .On && !s.widget.busy
+    assert d.w.rect_of(lock_go_id()) is .None
+
+    world.link.phase = .Waiting
+    world.show(mut s)
+    app.on(mut s, .News(.Link), mut cmds)
+    assert s.widget.said == "Waiting for the link."
+    d.show(s)
+    assert d.says(lock_go_id()) == "Lock this page, button"
+    d.press(mut s, lock_go_id())
+    assert asks(s) == [app.Ask.LinkDo { action: .Here }]
+}
+
+test "the lock is said as it changes and not each time the user is brought back" {
+    let (s, world) = locked()
+    s.widget.said = ""
+    world.link.returns = 4
+    world.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Link), mut cmds)
+    assert s.widget.said == ""
+    world.link.lost = true
+    world.show(mut s)
+    app.on(mut s, .News(.Link), mut cmds)
+    assert s.widget.said == "The browser closed. The lock comes back with it."
+}
+
+test "the first ten minutes' note gives way to the lock's button, and stands beside Stop without it" {
+    let (s, world) = app.sample.stage(.None)
+    let d = up(s)
+    d.press(mut s, go_id())
+    d.settle(mut s, mut world)
+    let f = face(s)
+    assert f.small && f.aside == rules.widget.EARLY_TEXT
+    assert d.w.rect_of(aside_id()) is .Some(_)
+    let .Some(aside) = d.w.rect_of(aside_id()) else { assert false; return }
+    let .Some(go) = d.w.rect_of(go_id()) else { assert false; return }
+    assert aside.x + aside.w <= go.x - 8.0
+    world.link.phase = .Waiting
+    world.show(mut s)
+    d.show(s)
+    assert d.w.rect_of(lock_go_id()) is .Some(_) && d.w.rect_of(aside_id()) is .None
+}
+
+test "the picture is given through one small function, and a press on it takes hold of the window there" {
+    let (s, _) = app.sample.stage(.None)
+    assert s.widget.image.is_none()
+    picture(mut s, ui.ImageId { raw: 7u32 })
+    assert s.widget.image == ui.ImageId { raw: 7u32 }
+    let d = up(s)
+    let .Some(view) = d.w.rect_of(view_id()) else { assert false; return }
+    assert view.w == app.WIDGET_W && view.h == PICTURE_H
+    assert d.says(view_id()) == "${face(s).picture}, image"
+    d.w.input_with(mut s, .Down { x: 60.0, y: 70.0 }, widget_draw, widget_drive)
+    assert s.stand.held && s.stand.held_at == ui.app.Point { x: 60.0, y: 70.0 }
+    // From here the desk moves the window under the pointer, and where it was taken hold of stays what it was.
+    d.w.input_with(mut s, .Move { x: 72.0, y: 65.0 }, widget_draw, widget_drive)
+    assert s.stand.held && s.stand.held_at == ui.app.Point { x: 60.0, y: 70.0 }
+    d.w.input_with(mut s, .Up { x: 63.0, y: 74.0 }, widget_draw, widget_drive)
+    assert !s.stand.held
+    assert s.out.is_empty()
+    picture(mut s, ui.ImageId.none())
+    assert s.widget.image.is_none()
+}
+
+test "a long name and a Vietnamese one give way to the button, and are said whole" {
+    let names: Vec<str> = ["International Baccalaureate Higher Level Mathematics Analysis", "Ti\u{1ebf}ng Vi\u{1ec7}t n\u{00e2}ng cao v\u{00e0} v\u{0103}n h\u{1ecd}c hi\u{1ec7}n \u{0111}\u{1ea1}i"]
+    for name in names {
+        let (s, world) = app.sample.stage(.None)
+        let f = face(s)
+        for i in 0..world.garden.subjects.len() {
+            if world.garden.subjects[i].name == f.name { world.garden.subjects[i].name = name.clone() }
+        }
+        world.show(mut s)
+        let d = up(s)
+        assert face(s).name == name
+        assert d.says(name_id()) == "$name, text"
+        assert d.says(go_id()) == "Start $name, button"
+        let .Some(shown) = d.w.rect_of(name_id()) else { assert false; return }
+        let .Some(go) = d.w.rect_of(go_id()) else { assert false; return }
+        assert shown.x + shown.w <= go.x - 8.0
+        assert go.x + go.w == app.WIDGET_W - 9.0
+    }
+}
+
+test "the widget draws at any size without a trap, and never wider or taller than itself" {
+    let sizes: Vec<(f32, f32)> = [(1.0, 1.0), (40.0, 30.0), (120.0, 90.0), (240.0, 200.0), (239.0, 199.0), (600.0, 400.0)]
+    for size in sizes {
+        let (s, _) = locked()
+        let d = small(s, size.0, size.1)
+        assert d.w.node_count() > 0
+        let (t, _) = app.sample.stage(.None)
+        t.read = .None
+        let e = small(t, size.0, size.1)
+        assert e.w.node_count() > 0
+        if size.0 >= app.WIDGET_W && size.1 >= app.WIDGET_H {
+            let .Some(root) = e.w.rect_of(ui.key("page").child("widget")) else { assert false; return }
+            assert root.w == app.WIDGET_W && root.h == app.WIDGET_H
+        }
+    }
+}
+
+test "another garden in this one's place starts the count afresh" {
+    let (s, world) = studying()
+    s.wall_ms += 4000
+    assert seconds(s) == 42 * 60 + 4
+    let .Some(open) = world.garden.open_session.clone() else { assert false; return }
+    world.garden.open_session = .Some(rules.Session { id: "ses-other", focused_s: 600, ..open })
+    world.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Another), mut cmds)
+    assert seconds(s) == 600
+    world.garden.open_session = .None
+    world.show(mut s)
+    app.on(mut s, .News(.Read), mut cmds)
+    assert seconds(s) == 0 && s.widget.seen is .None
+}

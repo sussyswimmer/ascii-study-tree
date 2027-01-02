@@ -1,0 +1,43 @@
+/// The hotkeys: held from the system by the garden's settings, let go of while one is typed into Settings, and changed there (spec 2.8). The rules for them are in
+/// `rules.desktop.Table`; the system's own side is `desk.hotkey`.
+namespace app
+
+/// Takes the hotkeys of the garden that is open. One that is refused stays in its row with the reason.
+pub fn Outside.load_keys(mut d: Outside, s: State) needs { desk.Sys } {
+    let none: Map<str, str> = Map.new()
+    d.recording = false
+    d.hotkeys.load(if s.read is .Some(g) { g.settings } else { none }, { ask => desk.hotkey(ask) })
+}
+
+/// Starts or ends the recording of a hotkey. True when a row lost its keys meanwhile, so the screens have to hear of it.
+pub fn Outside.record(mut d: Outside, on: bool) -> bool needs { desk.Sys } {
+    if d.recording == on { return false }
+    d.recording = on
+    if on {
+        d.hotkeys.pause({ ask => desk.hotkey(ask) })
+        return false
+    }
+    d.hotkeys.resume({ ask => desk.hotkey(ask) })
+}
+
+/// Gives an action another hotkey, or none for "". It is held before it is saved, and what was there stays when either fails. Gives the reason then.
+pub fn Outside.change_key(mut d: Outside, mut k: app.keeper.Keeper, action: rules.HotkeyAction, keys: str, now: i64) -> Option<str> needs { std.sys.Fs, desk.Sys } {
+    let typed = desk.recorded(keys)
+    let key = rules.desktop.setting_of(action)
+    try {
+        d.hotkeys.change(action, typed, { ask => desk.hotkey(ask) }, { text =>
+            try {
+                k.home.ready()?
+                store.settings.put_tx(mut k.home.garden, key, text, now)?
+                .None
+            } catch { e => .Some(e.message) }
+        })?
+        .None
+    } catch { e => .Some(e.message) }
+}
+
+/// The keys that unlock a link, as they stand in Settings.
+pub fn Outside.link_keys(d: Outside) -> str {
+    for h in d.hotkeys.hotkeys() { if h.action is .Link { return h.keys.clone() } }
+    ""
+}

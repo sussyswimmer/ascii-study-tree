@@ -1,0 +1,596 @@
+namespace rules.settings_ui
+
+@derive(std.Json)
+priv struct WantMarks { max: f64, height: f64, head: f64, at: Vec<i64> }
+@derive(std.Json)
+priv struct WantShort { tops: Vec<f64>, at: Vec<i64> }
+@derive(std.Json)
+priv struct WantTime { text: str, read: Option<str> }
+@derive(std.Json)
+priv struct WantQuiet { from: str, to: str, edited: str, said: str }
+@derive(std.Json)
+priv struct WantParts { value: str, parts: Option<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WantKey { key: str, code: str, ctrl_key: bool, alt_key: bool, shift_key: bool, meta_key: bool, repeat: bool }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WantPress { e: WantKey, win: Option<str>, mac: Option<str>, held: str, held_mac: str }
+@derive(std.Json)
+priv struct WantEvent { down: bool, e: WantKey, said: str }
+@derive(std.Json)
+priv struct WantRun { mac: bool, events: Vec<WantEvent> }
+@derive(std.Json)
+priv struct WantShortcut { keys: str, aria: Option<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WantImport { exported_on: str, subjects: i64, sessions: i64, focused_s: i64, text: str }
+@derive(std.Json)
+priv struct Want {
+    tops: Vec<f64>
+    marks: Vec<WantMarks>
+    short: Vec<WantShort>
+    times: Vec<WantTime>
+    quiet: Vec<WantQuiet>
+    parts: Vec<WantParts>
+    clocks: Vec<str>
+    asides: Vec<str>
+    presses: Vec<WantPress>
+    runs: Vec<WantRun>
+    shortcuts: Vec<WantShortcut>
+    imports: Vec<WantImport>
+    words: Vec<Vec<str>>
+    constants: Vec<str>
+    sections: Vec<str>
+}
+
+priv fn key_of(k: WantKey) -> rules.settings_ui.KeyPress {
+    rules.settings_ui.KeyPress {
+        key: k.key.clone(), code: k.code.clone(), ctrl: k.ctrl_key, alt: k.alt_key, shift: k.shift_key, meta: k.meta_key, repeat: k.repeat,
+    }
+}
+
+priv fn step_said(step: rules.settings_ui.RecordStep) -> str {
+    match step {
+        .Wait(s) => "wait ${s.main.clone() ?? "-"}|${s.keys.clone() ?? "-"}|${s.shown}|${s.missed}",
+        .Cancel => "cancel",
+        .Leave => "leave",
+        .Save(keys) => "save $keys",
+    }
+}
+
+test "settings read, record and say what the page does" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/settings_ui.json")?)?
+        assert want.marks.len() == 8 && want.times.len() > 50 && want.presses.len() > 150 && want.runs.len() == 90
+
+        for m in want.marks {
+            let y: i64 = -20
+            for at in m.at {
+                let view = rules.settings_ui.CardView { scroll_top: y.to_f64(), max: m.max, height: m.height, head: m.head }
+                let got = rules.settings_ui.section_at(want.tops, view)
+                assert "${m.max} $y $got" == "${m.max} $y $at"
+                y += 5
+            }
+        }
+        let scrolls: [f64; 6] = [0.0, 5.0, 50.0, 100.0, 150.0, 300.0]
+        for s in want.short {
+            for i in 0..6 {
+                let view = rules.settings_ui.CardView { scroll_top: scrolls[i], max: 150.0, height: 100.0, head: 40.0 }
+                assert rules.settings_ui.section_at(s.tops, view) == s.at[i]
+            }
+        }
+        for t in want.times {
+            assert "[${t.text}] ${rules.settings_ui.parse_time(t.text) ?? "-"}" == "[${t.text}] ${t.read.clone() ?? "-"}"
+        }
+        for q in want.quiet {
+            let edited: rules.settings_ui.TimeField = if q.edited == "from" { .From } else { .To }
+            let got = match rules.settings_ui.quiet_value(q.from, q.to, edited) {
+                .Value(v) => "value $v",
+                .Bad(words, field) => "${if field == .From { "from" } else { "to" }} $words",
+            }
+            assert "${q.from} ${q.to} ${q.edited}: $got" == "${q.from} ${q.to} ${q.edited}: ${q.said}"
+        }
+        for p in want.parts {
+            let got = match rules.settings_ui.quiet_parts(p.value) {
+                .Some(x) => "${x.from}|${x.to}",
+                .None => "-",
+            }
+            assert "[${p.value}] $got" == "[${p.value}] ${p.parts.clone() ?? "-"}"
+        }
+        let i: u64 = 0
+        for from in want.clocks {
+            for to in want.clocks {
+                assert rules.settings_ui.quiet_aside(from, to) == want.asides[i]
+                i += 1
+            }
+        }
+        for p in want.presses {
+            let e = key_of(p.e)
+            let what = "${p.e.key} ${p.e.ctrl_key}${p.e.alt_key}${p.e.shift_key}${p.e.meta_key}"
+            assert "$what ${rules.settings_ui.press_text(e, false) ?? "-"}" == "$what ${p.win.clone() ?? "-"}"
+            assert "$what ${rules.settings_ui.press_text(e, true) ?? "-"}" == "$what ${p.mac.clone() ?? "-"}"
+            assert rules.settings_ui.held_text(e, false) == p.held && rules.settings_ui.held_text(e, true) == p.held_mac
+        }
+        for n in 0..want.runs.len() {
+            let state = rules.settings_ui.Recording.new()
+            for ev in want.runs[n].events {
+                let kind: rules.settings_ui.KeyType = if ev.down { .Down } else { .Up }
+                let step = rules.settings_ui.record_step(state, kind, key_of(ev.e), want.runs[n].mac)
+                assert "$n ${ev.e.key} ${step_said(step)}" == "$n ${ev.e.key} ${ev.said}"
+                if step is .Wait(next) {
+                    state = rules.settings_ui.Recording { main: next.main.clone(), keys: next.keys.clone(), shown: next.shown.clone(), missed: next.missed }
+                }
+            }
+        }
+        for s in want.shortcuts {
+            assert "${s.keys} ${rules.settings_ui.aria_shortcut(s.keys) ?? "-"}" == "${s.keys} ${s.aria.clone() ?? "-"}"
+        }
+        for m in want.imports {
+            let summary = rules.ImportSummary { exported_on: m.exported_on.clone(), subjects: m.subjects, sessions: m.sessions, focused_s: m.focused_s }
+            assert rules.settings_ui.import_text(summary) == m.text
+        }
+        let actions: [rules.HotkeyAction; 4] = [.Toggle, .Open, .Widget, .Link]
+        for k in 0..4 {
+            let a = actions[k]
+            let w = want.words[k]
+            assert a.word() == w[0]
+            assert rules.settings_ui.hotkey_note(a) == w[1]
+            assert rules.settings_ui.recorder_label(a, "Ctrl+Alt+G", false) == w[2]
+            assert rules.settings_ui.recorder_label(a, "", false) == w[3]
+            assert rules.settings_ui.recorder_label(a, "", true) == w[4]
+            assert rules.settings_ui.hotkey_said(a, "F5") == w[5]
+            assert rules.settings_ui.hotkey_said(a, "") == w[6]
+            assert rules.settings_ui.retry_said(a, "F5", "Another app is using it.") == w[7]
+        }
+        let constants: [str; 21] = [
+            HOTKEY_UNSET, RECORD_HINT, RECORD_MISSED, RECORD_LOST, AUTOSTART_NOTE, AUTOSTART_NOTE_NO_TRAY, AUTOSTART_UNAVAILABLE, WIDGET_NOTE,
+            WIDGET_FAILED, NO_TRAY_NOTE, close_note(true), close_note(false), QUIET_TYPED_ERROR, QUIET_SAME_ERROR, QUIET_NOTE, STREAK_NOTE,
+            IMPORT_ASK, IMPORT_DONE, IMPORT_NOTE, IMPORT_UNREADABLE, "$WIDGET_OPENS_MS",
+        ]
+        assert want.constants.len() == 21
+        for k in 0..21 { assert constants[k] == want.constants[k] }
+        let all = sections()
+        assert all.len() == want.sections.len()
+        for k in 0..all.len() {
+            assert "${all[k].id.word()}|${all[k].title}|${all[k].short}|${heading_id(all[k].id)}" == want.sections[k]
+        }
+    }
+}
+
+// ---- the sections and the index ----
+
+test "Settings has its eight sections in the spec's order, each with one word for the index" {
+    let all = sections()
+    let titles: Vec<str> = []
+    let ids: Set<str> = []
+    let shorts: Set<str> = []
+    for s in all {
+        titles.push(s.title.clone())
+        ids.insert(s.id.word())
+        shorts.insert(s.short.clone())
+        // The index's word is part of the heading, so what is seen is in what is said (WCAG 2.5.3).
+        assert rules.classify.lower(s.title).contains(rules.classify.lower(s.short))
+        assert s.short.len() <= 13 && !s.short.contains(" ")
+    }
+    assert std.text.join(titles, ",") == "Daily goal,Garden,Hotkeys,Desktop,Notifications,Your data,Tour,Recently removed"
+    assert ids.len() == all.len() && shorts.len() == all.len()
+    assert heading_id(.Trash) == "set-trash" && heading_id(.Goal) == "set-goal"
+}
+
+priv fn mark(tops: [f64], scroll_top: f64, max: f64, height: f64) -> i64 {
+    section_at(tops, CardView { scroll_top, max, height, head: 105.0 })
+}
+
+priv fn card_tops() -> [f64; 8] { [110.0, 400.0, 620.0, 900.0, 1100.0, 1400.0, 1600.0, 1680.0] }
+priv fn at(tops: [f64], scroll_top: f64) -> i64 { mark(tops, scroll_top, 1250.0, 510.0) }
+
+test "the index marks the section at the line under it, and every section in turn down to the end" {
+    let tops: [f64; 8] = card_tops()
+    // A card of 1760 px in a view of 510: the last three sections can never come up to the line.
+    let empty: Vec<f64> = []
+    assert mark(empty, 0.0, 1250.0, 510.0) == -1
+    assert at(tops, 0.0) == 0
+    assert at(tops, 293.0) == 0
+    assert at(tops, 294.0) == 1
+    assert at(tops, 296.0) == 1
+    assert at(tops, 516.0) == 2
+    assert at(tops, 993.0) == 3
+    assert at(tops, 994.0) == 4
+    assert at(tops, 1250.0) == 7
+    assert at(tops, 99999.0) == 7
+    assert at(tops, -50.0) == 0
+    let marked: Vec<i64> = []
+    for y in 0..1251 {
+        let i = at(tops, y.to_f64())
+        if marked.len() == 0 || marked[marked.len() - 1] != i { marked.push(i) }
+    }
+    assert marked.len() == 8
+    for i in 0..8 { assert marked[i] == i.to_i64() }
+    // Past 994 the line runs ahead, to the card's end: a tall section keeps its mark longer than a short one.
+    assert at(tops, 1110.0) == 4 && at(tops, 1111.0) == 5 && at(tops, 1187.0) == 5 && at(tops, 1188.0) == 6 && at(tops, 1218.0) == 6 && at(tops, 1219.0) == 7
+    // A card that all fits, or one whose every section can come up to the line, has the plain rule alone.
+    assert mark(tops, 0.0, 0.0, 1760.0) == 0
+    assert mark(tops, 1574.0, 2000.0, 510.0) == 7
+    assert mark(tops, 1573.0, 2000.0, 510.0) == 6
+    let cards: [(i64, i64); 7] = [(0, 1760), (300, 1460), (700, 1060), (1250, 510), (1474, 286), (1600, 510), (2000, 510)]
+    for card in cards {
+        let (max, height) = card
+        let before: i64 = 0
+        for y in 0..max + 1 {
+            let i = mark(tops, y.to_f64(), max.to_f64(), height.to_f64())
+            assert i == before || i == before + 1
+            before = i
+        }
+        assert mark(tops, 0.0, max.to_f64(), height.to_f64()) == 0
+        if max > 0 { assert mark(tops, max.to_f64(), max.to_f64(), height.to_f64()) == 7 }
+    }
+}
+
+// ---- recording a hotkey ----
+
+priv fn press(key: str, code: str) -> KeyPress { KeyPress { key: key.clone(), code: code.clone() } }
+priv fn ctrl_alt(key: str, code: str) -> KeyPress { KeyPress { key: key.clone(), code: code.clone(), ctrl: true, alt: true } }
+priv fn held(key: str, code: str, ctrl: bool, alt: bool, shift: bool, meta: bool) -> KeyPress {
+    KeyPress { key: key.clone(), code: code.clone(), ctrl, alt, shift, meta }
+}
+
+priv fn sent(e: KeyPress, mac: bool) -> str { press_text(e, mac) ?? "-" }
+priv fn read_as(e: KeyPress, mac: bool) -> str { rules.desktop.hotkey_text(press_text(e, mac) ?? "", mac) ?? "-" }
+
+test "a key press is sent as the modifiers held and the key, in words the store reads" {
+    assert sent(ctrl_alt("g", "KeyG"), false) == "Ctrl+Alt+G"
+    assert sent(held("G", "KeyG", true, true, true, false), false) == "Ctrl+Alt+Shift+G"
+    assert sent(ctrl_alt("q", "KeyA"), false) == "Ctrl+Alt+Q"
+    assert sent(ctrl_alt("\u{44f}", "KeyZ"), false) == "Ctrl+Alt+KeyZ"
+    assert sent(held("1", "Digit1", true, false, false, false), false) == "Ctrl+Digit1"
+    assert sent(held("!", "Digit1", true, false, true, false), false) == "Ctrl+Shift+Digit1"
+    assert sent(held("ArrowUp", "ArrowUp", false, true, false, false), false) == "Alt+ArrowUp"
+    assert sent(press("F8", "F8"), false) == "F8"
+    assert sent(held("g", "KeyG", false, true, false, true), true) == "Cmd+Opt+G"
+    assert sent(held("g", "KeyG", true, false, false, true), false) == "Ctrl+Win+G"
+    for key in ["Control", "Alt", "Shift", "Meta", "AltGraph", "CapsLock", "OS"] {
+        assert press_text(ctrl_alt(key, "${key}Left"), false) is .None
+    }
+    assert held_text(held("Control", "ControlLeft", true, false, false, false), false) == "Ctrl+"
+    assert held_text(ctrl_alt("Alt", "AltLeft"), false) == "Ctrl+Alt+"
+    assert held_text(held("Meta", "MetaLeft", false, true, true, true), true) == "Cmd+Opt+Shift+"
+    assert held_text(press("Shift", "ShiftLeft"), false) == ""
+    assert read_as(ctrl_alt("g", "KeyG"), false) == "Ctrl+Alt+G"
+    assert read_as(held("1", "Digit1", true, false, false, false), false) == "Ctrl+1"
+    assert read_as(held("ArrowUp", "ArrowUp", false, true, false, false), false) == "Alt+Up"
+    assert read_as(held("Enter", "Enter", true, false, false, false), false) == "Ctrl+Enter"
+    assert read_as(ctrl_alt(" ", "Space"), false) == "Ctrl+Alt+Space"
+    assert read_as(press("F8", "F8"), false) == "F8"
+    assert read_as(held("g", "KeyG", false, true, false, true), true) == "Cmd+Opt+G"
+    assert read_as(held("g", "KeyG", false, false, true, true), false) == "Shift+Win+G"
+    assert read_as(press("g", "KeyG"), false) == "-"
+    assert read_as(ctrl_alt(",", "Comma"), false) == "-"
+    assert read_as(ctrl_alt("1", "Numpad1"), false) == "-"
+    assert read_as(press("Enter", "Enter"), false) == "-"
+}
+
+priv struct Event { kind: KeyType, e: KeyPress }
+priv fn down(move e: KeyPress) -> Event { Event { kind: .Down, e } }
+priv fn up(move e: KeyPress) -> Event { Event { kind: .Up, e } }
+priv struct Ran { last: str, keys: Option<str>, shown: str, missed: bool, saved: str, left: u64 }
+
+priv fn run(events: Vec<Event>, mac: bool) -> Ran {
+    let state = Recording.new()
+    let out = Ran { last: "", keys: .None, shown: "", missed: false, saved: "", left: events.len() }
+    for ev in events {
+        out.left -= 1
+        let step = record_step(state, ev.kind, ev.e, mac)
+        match step {
+            .Wait(s) => {
+                out.last = "wait"
+                state = Recording { main: s.main.clone(), keys: s.keys.clone(), shown: s.shown.clone(), missed: s.missed }
+            }
+            .Save(keys) => {
+                out.last = "save"
+                out.saved = keys.clone()
+            }
+            .Cancel => { out.last = "cancel" }
+            .Leave => { out.last = "leave" }
+        }
+        if out.last != "wait" { break }
+    }
+    out.keys = state.keys.clone()
+    out.shown = state.shown.clone()
+    out.missed = state.missed
+    out
+}
+
+priv fn ctrl() -> Event { down(held("Control", "ControlLeft", true, false, false, false)) }
+priv fn alt() -> Event { down(ctrl_alt("Alt", "AltLeft")) }
+priv fn g() -> Event { down(ctrl_alt("g", "KeyG")) }
+priv fn g_up() -> Event { up(ctrl_alt("g", "KeyG")) }
+priv fn h() -> Event { down(ctrl_alt("h", "KeyH")) }
+priv fn alt_up() -> Event { up(held("Alt", "AltLeft", true, false, false, false)) }
+priv fn ctrl_up() -> Event { up(press("Control", "ControlLeft")) }
+priv fn repeated() -> Event {
+    let e = ctrl_alt("g", "KeyG")
+    e.repeat = true
+    down(e)
+}
+
+test "a recording saves on the main key's release, Escape cancels it and Tab leaves it" {
+    let r = run([ctrl(), alt()], false)
+    assert r.last == "wait" && r.shown == "Ctrl+Alt+" && r.keys is .None && !r.missed
+    r = run([ctrl(), alt(), alt_up(), ctrl_up()], false)
+    assert r.last == "wait" && r.missed
+    assert !run([ctrl(), ctrl_up()], false).missed
+    r = run([ctrl(), alt(), alt_up(), alt(), g()], false)
+    assert !r.missed && r.keys is .Some(_)
+    r = run([ctrl(), alt(), g()], false)
+    assert r.last == "wait" && r.shown == "Ctrl+Alt+G" && r.saved == ""
+    r = run([ctrl(), alt(), g(), repeated(), repeated()], false)
+    assert r.last == "wait" && r.saved == ""
+    r = run([ctrl(), alt(), g(), g_up()], false)
+    assert r.last == "save" && r.saved == "Ctrl+Alt+G"
+    r = run([ctrl(), alt(), g(), alt_up(), ctrl_up(), up(press("g", "KeyG"))], false)
+    assert r.last == "save" && r.saved == "Ctrl+Alt+G"
+    r = run([up(press("Enter", "Enter"))], false)
+    assert r.last == "wait" && r.saved == ""
+    r = run([ctrl(), ctrl_up()], false)
+    assert r.last == "wait" && r.shown == ""
+    r = run([ctrl(), alt(), g(), h(), g_up()], false)
+    assert r.last == "wait" && r.shown == "Ctrl+Alt+H" && r.saved == ""
+    assert run([ctrl(), alt(), g(), h(), g_up(), up(ctrl_alt("h", "KeyH"))], false).saved == "Ctrl+Alt+H"
+    assert run([down(press("Escape", "Escape"))], false).last == "cancel"
+    assert run([ctrl(), alt(), down(ctrl_alt("Escape", "Escape"))], false).last == "cancel"
+    assert run([down(press("Tab", "Tab"))], false).last == "leave"
+    assert run([down(held("Tab", "Tab", false, false, true, false))], false).last == "leave"
+    assert run([down(held("Tab", "Tab", false, true, false, false))], false).last == "wait"
+    assert run([down(press("F8", "F8")), up(press("F8", "F8"))], false).saved == "F8"
+    // A plain letter is sent too: the store says why it will not do.
+    assert run([down(press("q", "KeyQ")), up(press("q", "KeyQ"))], false).saved == "Q"
+}
+
+// A Mac sends no release for a key let go while Cmd is down.
+priv fn cmd_down() -> Vec<Event> {
+    [
+        down(held("Meta", "MetaLeft", false, false, false, true)),
+        down(held("Alt", "AltLeft", false, true, false, true)),
+        down(held("\u{a9}", "KeyG", false, true, false, true)),
+    ]
+}
+
+priv fn cmd_then(move a: Event, b: Option<Event>) -> Vec<Event> {
+    let all = cmd_down()
+    all.push(move a)
+    if b is .Some(x) { all.push(Event { kind: x.kind, e: press(x.e.key, x.e.code) }) }
+    all
+}
+
+test "a recording is saved when its main key or one of its modifiers is let go, so a Mac's Cmd hotkeys are saved too" {
+    let r = run(cmd_down(), true)
+    assert r.last == "wait" && (r.keys.clone() ?? "") == "Cmd+Opt+KeyG" && r.shown == "Cmd+Opt+G" && r.saved == ""
+    r = run(cmd_then(up(held("Alt", "AltLeft", false, false, false, true)), .Some(up(press("Meta", "MetaLeft")))), true)
+    assert r.last == "save" && r.saved == "Cmd+Opt+KeyG" && r.left == 1
+    r = run(cmd_then(up(held("Meta", "MetaLeft", false, true, false, false)), .None), true)
+    assert r.last == "save" && r.saved == "Cmd+Opt+KeyG"
+    assert (rules.desktop.hotkey_text(r.saved, true) ?? "") == "Cmd+Opt+G"
+    let cmd_k = run([
+        down(held("Meta", "MetaLeft", false, false, false, true)), down(held("k", "KeyK", false, false, false, true)), up(press("Meta", "MetaLeft")),
+    ], true)
+    assert cmd_k.saved == "Cmd+K"
+    r = run([ctrl(), alt(), g(), up(held("Control", "ControlLeft", false, true, false, false))], false)
+    assert r.last == "save" && r.saved == "Ctrl+Alt+G"
+    r = run([ctrl(), alt(), g(), up(ctrl_alt("OS", "MetaLeft")), up(ctrl_alt("Shift", "ShiftLeft")), up(ctrl_alt("h", "KeyH"))], false)
+    assert r.last == "wait" && r.saved == "" && r.shown == "Ctrl+Alt+G"
+    r = run([down(press("F8", "F8")), up(press("Shift", "ShiftLeft"))], false)
+    assert r.last == "wait" && r.saved == ""
+    r = run([ctrl(), alt(), g(), down(held("Shift", "ShiftLeft", true, true, true, false))], false)
+    assert r.last == "wait" && (r.keys.clone() ?? "") == "Ctrl+Alt+G" && r.shown == "Ctrl+Alt+G"
+    // What shows while held is what will be written, where the store can read it; what it cannot read shows as pressed.
+    assert run([down(held("!", "Digit1", true, false, true, false))], false).shown == "Ctrl+Shift+1"
+    assert run([down(held("ArrowUp", "ArrowUp", false, true, false, false))], false).shown == "Alt+Up"
+    assert run([down(ctrl_alt("\u{44f}", "KeyZ"))], false).shown == "Ctrl+Alt+Z"
+    assert run([down(ctrl_alt(",", "Comma"))], false).shown == "Ctrl+Alt+Comma"
+    assert run([down(press("q", "KeyQ"))], false).shown == "Q"
+}
+
+// ---- the composer and the rows ----
+
+priv fn row(action: rules.HotkeyAction, keys: str, move problem: Option<str>) -> rules.Hotkey {
+    rules.Hotkey { action, keys: keys.clone(), problem }
+}
+
+test "the composer shows the Start/Stop hotkey only while it is set and works" {
+    assert composer_hotkey([row(.Toggle, "Ctrl+Alt+G", .None)]) == "Ctrl+Alt+G"
+    assert composer_hotkey([row(.Toggle, "Cmd+Opt+G", .None)]) == "Cmd+Opt+G"
+    assert composer_hotkey([row(.Toggle, "", .None)]) == ""
+    assert composer_hotkey([row(.Toggle, "Ctrl+Alt+P", .Some("Another app is using it."))]) == ""
+    assert composer_hotkey([row(.Open, "Ctrl+Alt+P", .Some("Another app is using it.")), row(.Toggle, "Ctrl+Alt+G", .None)]) == "Ctrl+Alt+G"
+    let none: Vec<rules.Hotkey> = []
+    assert composer_hotkey(none) == ""
+    assert (aria_shortcut("Ctrl+Alt+G") ?? "") == "Control+Alt+G"
+    assert (aria_shortcut("Cmd+Opt+Shift+G") ?? "") == "Meta+Alt+Shift+G"
+    assert (aria_shortcut("Ctrl+Win+Up") ?? "") == "Control+Meta+ArrowUp"
+    assert (aria_shortcut("F8") ?? "") == "F8"
+    assert aria_shortcut("") is .None
+    // The store's refusal names the other action by the name its row has here.
+    assert recorder_label(.Toggle, "Ctrl+Alt+G", false) == "Hotkey for Start/Stop focus: Ctrl+Alt+G. Press to change it."
+    assert recorder_label(.Open, "", false) == "Hotkey for Open garden: not set. Press to record one."
+    assert recorder_label(.Widget, "", true) == "Recording the hotkey for Toggle widget. Press the keys, or Escape to cancel."
+    assert hotkey_said(.Open, "Ctrl+Shift+O") == "Open garden is now Ctrl+Shift+O."
+    assert hotkey_said(.Open, "") == "Open garden has no hotkey now."
+}
+
+test "a widget that goes off just after it was turned on could not open" {
+    assert close_note(true) != close_note(false)
+    assert close_note(false).contains("quits Tilth")
+    assert !widget_failed(.None, 5000, false)
+    assert widget_failed(.Some(1000), 1400, false)
+    assert widget_failed(.Some(1000), 1000 + WIDGET_OPENS_MS, false)
+    assert !widget_failed(.Some(1000), 1001 + WIDGET_OPENS_MS, false)
+    assert !widget_failed(.Some(1000), 1400, true)
+    assert !widget_failed(.Some(1000), 900, false)
+}
+
+// ---- quiet hours ----
+
+priv fn time(typed: str) -> str { parse_time(typed) ?? "-" }
+priv fn quiet(from: str, to: str, edited: TimeField) -> str {
+    match quiet_value(from, to, edited) {
+        .Value(v) => v.clone(),
+        .Bad(words, field) => "${if field == .From { "from" } else { "to" }}: $words",
+    }
+}
+
+test "quiet hours are two times typed on the 24-hour clock, or with am and pm, and never the same time twice" {
+    let cases: [(str, str); 26] = [
+        ("22:00", "22:00"), ("22", "22:00"), ("8", "08:00"), ("8:30", "08:30"), ("08.30", "08:30"), ("0830", "08:30"), ("830", "08:30"),
+        (" 7:05 ", "07:05"), ("0", "00:00"), ("23:59", "23:59"), ("10pm", "22:00"), ("10 PM", "22:00"), ("7:15 am", "07:15"), ("12am", "00:00"),
+        ("12pm", "12:00"), ("12:30a", "00:30"), ("24:00", "-"), ("25", "-"), ("7:60", "-"), ("13pm", "-"), ("0am", "-"), ("", "-"), ("late", "-"),
+        ("22:0", "-"), ("-1", "-"), ("22:00-08:00", "-"),
+    ]
+    for c in cases {
+        let (typed, read) = c
+        assert "[$typed] ${time(typed)}" == "[$typed] $read"
+    }
+    let both = quiet_parts(rules.desktop.QUIET_DEFAULT) ?? QuietParts { from: "", to: "" }
+    assert both.from == "22:00" && both.to == "08:00"
+    assert quiet_parts("") is .None && quiet_parts("22:00") is .None && quiet_parts("24:00-08:00") is .None
+    assert quiet("22", "8", .To) == "22:00-08:00"
+    assert quiet("9pm", "730", .To) == "21:00-07:30"
+    assert quiet("late", "8", .To) == "from: $QUIET_TYPED_ERROR"
+    assert quiet("22", "soon", .To) == "to: $QUIET_TYPED_ERROR"
+    assert quiet("22:00", "10pm", .To) == "to: $QUIET_SAME_ERROR"
+    assert quiet("8", "08:00", .From) == "from: $QUIET_SAME_ERROR"
+    // Whatever the row would save, the store takes; and it refuses what the row refuses.
+    let pairs: [(str, str); 4] = [("22", "8"), ("0", "23:59"), ("13", "14:30"), ("12am", "12pm")]
+    for p in pairs {
+        let (a, b) = p
+        let made = quiet(a, b, .To)
+        assert rules.desktop.is_quiet_value(made)
+        let parts = quiet_parts(made) ?? QuietParts { from: "", to: "" }
+        assert parts.from == time(a) && parts.to == time(b)
+    }
+    assert !rules.desktop.is_quiet_value("22:00-22:00")
+    assert quiet_aside("22:00", "08:00") == "10 h, until 08:00 the next day"
+    assert quiet_aside("21:00", "07:30") == "10 h 30 min, until 07:30 the next day"
+    assert quiet_aside("13:00", "14:30") == "1 h 30 min, the same day"
+    assert quiet_aside("13:00", "13:45") == "45 min, the same day"
+    assert quiet_aside("00:00", "23:59") == "23 h 59 min, the same day"
+    assert quiet_aside("23:59", "00:00") == "1 min, until 00:00 the next day"
+}
+
+// ---- your data and onboarding ----
+
+priv fn said(on: str, subjects: i64, sessions: i64, focused_s: i64) -> str {
+    import_text(rules.ImportSummary { exported_on: on.clone(), subjects, sessions, focused_s })
+}
+
+test "an import says what the file holds, and waits while a session is open" {
+    assert said("2026-12-22", 9, 214, 131 * 3600 + 1799) == "Exported 22 Dec 2026. 9 subjects, 214 sessions, 131 h."
+    assert said("2026-01-05", 1, 1, 42 * 60 + 59) == "Exported 5 Jan 2026. 1 subject, 1 session, 42 min."
+    assert said("2026-01-05", 0, 0, 0) == "Exported 5 Jan 2026. 0 subjects, 0 sessions, 0 min."
+    assert said("2026-01-05", 2, 3, 3600) == "Exported 5 Jan 2026. 2 subjects, 3 sessions, 1 h."
+    assert import_blocked(.None) == ""
+    assert import_blocked(.Some(.Manual)) == "Stop the session first."
+    assert import_blocked(.Some(.Auto)) == "Wait for the tracked session to end."
+}
+
+priv fn words(steps: Vec<OnboardStep>) -> str {
+    let out: Vec<str> = []
+    for s in steps {
+        out.push(match s { .Subjects => "subjects", .Apps => "apps", .Login => "login", .Titles => "titles" })
+    }
+    std.text.join(out, ",")
+}
+
+test "onboarding's steps count right with and without the apps and the login step, and the titles step is last" {
+    assert words(onboard_steps(true, true, false)) == "subjects,apps,login"
+    assert words(onboard_steps(true, false, false)) == "subjects,apps"
+    assert words(onboard_steps(false, true, false)) == "subjects,login"
+    assert words(onboard_steps(false, false, false)) == "subjects"
+    assert words(onboard_steps(true, true, true)) == "subjects,apps,login,titles"
+    assert words(onboard_steps(true, false, true)) == "subjects,apps,titles"
+    assert words(onboard_steps(false, false, true)) == "subjects,titles"
+    for apps in [true, false] {
+        for login in [true, false] {
+            for titles in [true, false] {
+                let steps = onboard_steps(apps, login, titles)
+                // Walking forward from the first step passes each step once and ends; only the last says Done.
+                let walked: u64 = 0
+                let step: Option<OnboardStep> = .Some(steps[0])
+                while step is .Some(at) {
+                    assert at == steps[walked]
+                    walked += 1
+                    assert forward_word(steps, at) == if walked == steps.len() { "Done" } else { "Next" }
+                    step = next_step(steps, at)
+                }
+                assert walked == steps.len()
+                let extra: u64 = (if apps { 1 } else { 0 }) + (if login { 1 } else { 0 }) + (if titles { 1 } else { 0 })
+                assert steps.len() == 1 + extra
+                if titles {
+                    assert steps[steps.len() - 1] == .Titles
+                    assert next_step(steps, .Titles) is .None
+                    if login { assert forward_word(steps, .Login) == "Next" }
+                } else if login {
+                    assert steps[steps.len() - 1] == .Login
+                }
+            }
+        }
+    }
+    assert next_step([.Subjects, .Apps], .Login) is .None
+}
+
+// ---- a row in trouble, an import that outlives its card, the hotkey beside Stop ----
+
+priv fn trouble(recording: bool, error: str, problem: Option<str>) -> str {
+    let t = hotkey_trouble(recording, error, problem)
+    "${t.error}|${t.problem}|${t.retry}"
+}
+
+test "a hotkey that still does not work keeps its Try again, and says why once" {
+    let taken = "Another app is using it."
+    assert trouble(false, "", .None) == "||false"
+    assert trouble(false, "", .Some(taken.clone())) == "|$taken|true"
+    assert trouble(false, taken, .Some(taken.clone())) == "|$taken|true"
+    assert trouble(false, "Open garden already uses it.", .Some(taken.clone())) == "Open garden already uses it.|$taken|true"
+    assert trouble(false, taken, .None) == "$taken||false"
+    assert trouble(true, taken, .Some(taken.clone())) == "||false"
+    assert retry_said(.Toggle, "Ctrl+Alt+P", taken) == "Ctrl+Alt+P still does not work for Start/Stop focus. Another app is using it."
+}
+
+priv fn chosen() -> Chosen {
+    Chosen { name: "garden.json", text: "{}", summary: rules.ImportSummary { exported_on: "2026-12-22", subjects: 9, sessions: 214, focused_s: 0 } }
+}
+
+test "Escape on an import's question takes the question back, and an import under way outlives its card" {
+    assert import_escape(ImportStage.idle()) == .Pass
+    assert import_escape(.Idle(.None, true)) == .Pass
+    assert import_escape(.Idle(.Some("That is not a Tilth export."), false)) == .Pass
+    assert import_escape(.Reading("garden.json")) == .Pass
+    assert import_escape(.Asking(chosen(), .None)) == .Cancel
+    assert import_escape(.Asking(chosen(), .Some("The disk is full."))) == .Cancel
+    assert import_escape(.Importing(chosen())) == .Hold
+    assert import_kept(.Importing(chosen())) == .Importing(chosen())
+    assert import_kept(.Idle(.None, true)) == ImportStage.idle()
+    assert import_kept(.Idle(.Some("That is not a Tilth export."), false)) == ImportStage.idle()
+    assert import_kept(.Reading("garden.json")) == ImportStage.idle()
+    assert import_kept(.Asking(chosen(), .None)) == ImportStage.idle()
+    assert import_kept(ImportStage.idle()) == ImportStage.idle()
+}
+
+test "the streak note names the streak, and the hotkey stands beside Stop only where the bar keeps all it had" {
+    assert STREAK_NOTE.contains("streak") && STREAK_NOTE.contains("20:00") && STREAK_NOTE.contains("today's goal")
+    assert !STREAK_NOTE.contains("\u{2014}") && !STREAK_NOTE.contains("\u{2013}")
+    assert run_key_fits(240.0, 88.0, 134.0)
+    assert run_key_fits(222.0, 88.0, 134.0)
+    assert !run_key_fits(221.0, 88.0, 134.0)
+    assert !run_key_fits(240.0, 88.0, 160.0)
+    assert !run_key_fits(0.0, 88.0, 134.0)
+    assert !run_key_fits(240.0, 0.0, 134.0)
+    assert !run_key_fits(240.0, 88.0, 0.0)
+    assert !run_key_fits(std.f64.NAN, 88.0, 134.0)
+    // Showing it and leaving it out agree, so the bar never flickers between the two.
+    let open: f64 = 100.0
+    while open <= 400.0 {
+        assert run_key_fits(open, 88.0, 134.0) == (open - 88.0 >= 134.0)
+        open += 7.0
+    }
+}

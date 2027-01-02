@@ -1,0 +1,103 @@
+namespace rules.link_ui
+
+@derive(std.Json)
+priv struct WantBefore { text: str, site: str, front: bool, button: str, notes: Vec<str> }
+@derive(std.Json)
+priv struct WantLine { phase: str, stuck: bool, lost: bool, returns: i64, keys: str, said: str }
+@derive(std.Json)
+priv struct Want { keys: Vec<str>, before: Vec<WantBefore>, lines: Vec<WantLine>, words: Vec<str> }
+
+priv fn state(phase: rules.LinkPhase, stuck: bool, lost: bool, returns: i64, keys: str) -> rules.LinkState {
+    rules.LinkState { phase, browser: .Some("Google Chrome"), away: false, stuck, lost, returns, keys: keys.clone() }
+}
+
+priv fn said(s: rules.LinkState) -> str {
+    let l = link_line(s)
+    let button: str = if l.button is .Some(b) { "${b.text}/${b.short}/${b.action.word()}" } else { "-" }
+    "${l.text}|${l.short}|$button|${l.tone.word()}|${link_said(state(s.phase, s.stuck, s.lost, s.returns, s.keys))}|${is_locked(.Some(state(s.phase, s.stuck, s.lost, s.returns, s.keys)))}|${overlay_keys(s.keys)}"
+}
+
+test "what is said of a typed link and of a locked session is what the page says" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/link_ui.json")?)?
+        for b in want.before {
+            let text = b.text.clone()
+            assert "$text ${site_of(text)} ${is_front(text)} ${link_button(text)}" == "$text ${b.site} ${b.front} ${b.button}"
+            assert "$text ${link_note(text, false, want.keys[0])}" == "$text ${b.notes[0]}"
+            assert "$text ${link_note(text, true, want.keys[1])}" == "$text ${b.notes[1]}"
+            assert "$text ${link_note(text, false, "")}" == "$text ${b.notes[2]}"
+        }
+        assert want.lines.len() == 144
+        for i in 0..want.lines.len() {
+            let w = want.lines[i]
+            let phase = rules.parse_link_phase(w.phase) ?? .Off
+            assert "$i ${said(state(phase, w.stuck, w.lost, w.returns, w.keys))}" == "$i ${w.said}"
+        }
+        let words = [STOP_MARK, STOP_FOCUS, LINK_LABEL, LINK_FIELD, WHOLE_LABEL, NOT_A_LINK, REMOVE_LINK, NOT_LOCKED, SET_UP_WHY, SET_UP_BUTTON, SET_UP_STEPS[0], SET_UP_STEPS[1], SET_UP_STEPS[2], SET_UP_WAITS, ready_said("Brave"), BACK_TO_LINK, OVERLAY_RULE]
+        for i in 0..want.words.len() { assert words[i] == want.words[i] }
+    }
+}
+
+priv fn plain(text: str) -> bool {
+    let b: [u8] = text
+    for c in b {
+        if c < 32 || c > 126 { return false }
+    }
+    b.len() > 0 && !text.contains("n't") && !text.contains("--")
+}
+
+test "a locked session says how it stands and which keys let go, with one thing to do at most" {
+    let keys = rules.desktop.default_keys(.Link, true)
+    assert keys == "Cmd+Opt+Shift+U"
+    assert !is_locked(.None)
+    assert !is_locked(.Some(state(.Off, false, false, 0, "")))
+    let phases: [rules.LinkPhase; 3] = [.Waiting, .On, .Unlocked]
+    for phase in phases { assert is_locked(.Some(state(phase, false, false, 0, keys))) }
+    // Before Start: the site is named, never the whole link, and a front page stands for its site.
+    let essay = "docs.google.com/document/d/abc/edit?tab=t.0"
+    assert site_of(essay) == "docs.google.com"
+    assert site_of("https://www.example.com/a") == "example.com"
+    assert site_of("essay plan") == ""
+    assert link_button("") == LINK_LABEL
+    assert link_button(essay) == "Locked to docs.google.com when you start"
+    assert is_front("example.com") && !is_front("example.com/a") && !is_front("no")
+    assert link_note("essay plan", false, keys) == NOT_A_LINK
+    assert link_note(essay, false, keys).starts_with("This page and those under it count.")
+    assert link_note(essay, true, keys).starts_with("Any page of docs.google.com counts.")
+    assert link_note("example.com", false, keys).starts_with("Any page of example.com counts.")
+    assert link_note("", false, keys).ends_with("until you press $keys or stop the session.")
+    assert link_note(essay, false, keys).ends_with("until you press $keys or stop the session.")
+    assert link_note("", false, "").ends_with("until you stop the session.")
+    // While it runs: one thing to do at most, and unlocking is never a button.
+    let lines = [
+        link_line(state(.On, false, false, 0, keys)),
+        link_line(state(.On, false, false, 1, keys)),
+        link_line(state(.On, false, false, 3, keys)),
+        link_line(state(.Unlocked, false, false, 0, keys)),
+        link_line(state(.Waiting, false, false, 0, keys)),
+        link_line(state(.Waiting, true, false, 0, keys)),
+        link_line(state(.Waiting, false, true, 0, keys)),
+    ]
+    let actions: [str; 7] = ["-", "-", "-", "relock", "here", "here", "-"]
+    let tones: [str; 7] = ["held", "held", "held", "open", "wait", "wait", "wait"]
+    for i in 0..7 {
+        let action: str = if lines[i].button is .Some(b) { b.action.word() } else { "-" }
+        assert action == actions[i] && lines[i].tone.word() == tones[i]
+        assert lines[i].short.len() <= 24
+        assert plain(lines[i].text) && plain(lines[i].short)
+    }
+    assert lines[0].text == "Locked to your link. $keys unlocks."
+    assert lines[1].text.ends_with("Brought back once.") && lines[2].text.ends_with("Brought back 3 times.")
+    assert link_said(state(.On, false, false, 0, keys)) == link_said(state(.On, false, false, 3, keys))
+    assert link_said(state(.Off, false, false, 0, "")) == ""
+    let texts: [str; 4] = ["", essay, "example.com", "no"]
+    for t in texts {
+        assert plain(link_note(t, false, keys)) && plain(link_note(t, true, "")) && plain(link_button(t))
+    }
+    for s in [SET_UP_STEPS[0], SET_UP_STEPS[1], SET_UP_STEPS[2], SET_UP_WHY, SET_UP_WAITS, SET_UP_BUTTON, ready_said("Brave"), BACK_TO_LINK, OVERLAY_RULE, overlay_keys(keys), STOP_FOCUS, STOP_MARK] {
+        assert plain(s)
+    }
+    // The slip names the folder the app shows.
+    assert SET_UP_STEPS[2].contains("\"Tilth link lock\"")
+    assert STOP_MARK == "\\|/"
+}

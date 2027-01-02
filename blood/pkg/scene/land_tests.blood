@@ -1,0 +1,137 @@
+/// The island, the scenery and the plots at their three details, held to what the garden builds (tools/vectors/land.ts).
+namespace scene.land
+
+@derive(std.Json)
+priv struct WantMesh {
+    name: str, verts: u32, tris: u32, dots: u64, marks: f64,
+    index: f64, ramps: f64, dot: f64, dot_ramps: f64, gust: f64, kind: f64,
+    sums: Vec<f64>, bounds: Vec<f64>, at: Vec<Vec<f64>>,
+}
+@derive(std.Json)
+priv struct WantPlot { seed: u32, index: u32, detail: u64, mesh: WantMesh }
+@derive(std.Json)
+priv struct Want {
+    drop: f64, before: u64, seen: u64, quiet: Vec<Vec<f64>>, meshes: Vec<WantMesh>, open: Vec<Vec<f64>>, clear: Vec<Vec<f64>>, plots: Vec<WantPlot>,
+    over: Vec<f64>, palette: Vec<f64>,
+}
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
+
+/// Every value weighted by its place in the list, so a swap shows.
+priv fn sum(list: [f64]) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..list.len() { s += list[i] * (i % 89 + 1).to_f64() }
+    s
+}
+priv fn sum32(list: [f32]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum8(list: [u8]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum16(list: [u16]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum_u32(list: [u32]) -> f64 { sum(list.map { x => x.to_f64() }) }
+
+/// Notes each way a mesh is not the one wanted.
+priv fn same(mut wrong: Vec<str>, m: scene.Mesh, w: WantMesh) {
+    if !(m.verts == w.verts) { wrong.push("${w.name}: verts") }
+    if !(m.tris == w.tris) { wrong.push("${w.name}: tris") }
+    if !(m.dots.len() == w.dots) { wrong.push("${w.name}: dots") }
+    if !(sum_u32(m.index) == w.index) { wrong.push("${w.name}: index") }
+    if !(sum16(m.ramp) == w.ramps) { wrong.push("${w.name}: ramp") }
+    if !(sum_u32(m.dots) == w.dot) { wrong.push("${w.name}: dots") }
+    if !(sum16(m.dot_ramp) == w.dot_ramps) { wrong.push("${w.name}: dot_ramp") }
+    if !(sum8(m.gust) == w.gust) { wrong.push("${w.name}: gust") }
+    if !(sum8(m.kind) == w.kind) { wrong.push("${w.name}: kind") }
+    if !((if m.fresh.len() == 0 { -1.0 } else { sum8(m.fresh) }) == w.marks) { wrong.push("${w.name}: fresh") }
+    // Each value may be a last place of an f32 off.
+    let slack = 1e-5 * m.verts.to_f64()
+    let sums = [sum32(m.pos), sum32(m.from), sum32(m.via), sum32(m.nrm), sum32(m.birth), sum32(m.span), sum32(m.ao), sum32(m.sway), sum32(m.tone)]
+    for i in 0..9 { if !(near(sums[i], w.sums[i], slack)) { wrong.push("${w.name} list ${i}: ${sums[i]} is not ${w.sums[i]}") } }
+    let bounds = [m.top, m.floor, m.ball.x, m.ball.y, m.ball.z, m.ball.r]
+    for i in 0..6 { if !(near(bounds[i], w.bounds[i], 1e-9)) { wrong.push("${w.name} bound ${i}") } }
+    for row in w.at {
+        let v = row[0].to_u64()
+        for i in 0..3 {
+            if !(near(m.pos[v * 3 + i].to_f64(), row[1 + i], 1e-5)) { wrong.push("${w.name} pos ${v}") }
+            if !(near(m.from[v * 3 + i].to_f64(), row[4 + i], 1e-5)) { wrong.push("${w.name} from ${v}") }
+            if !(near(m.via[v * 3 + i].to_f64(), row[7 + i], 1e-5)) { wrong.push("${w.name} via ${v}") }
+            if !(near(m.nrm[v * 3 + i].to_f64(), row[10 + i], 1e-5)) { wrong.push("${w.name} nrm ${v}") }
+        }
+        let rest = [m.birth[v].to_f64(), m.span[v].to_f64(), m.ao[v].to_f64(), m.sway[v].to_f64(), m.tone[v].to_f64(), m.kind[v].to_f64(), m.gust[v].to_f64()]
+        for i in 0..7 { if !(near(rest[i], row[13 + i], 1e-5)) { wrong.push("${w.name} vertex ${v} value ${i}") } }
+    }
+}
+
+/// Full, light and bare, by the number the vectors give them.
+priv fn level(k: u64) -> scene.scenery.Detail { scene.scenery.DETAILS[k] }
+
+/// The gardens the vectors were drawn from. A garden's lie of the land is worked out once.
+priv fn gardens(seeds: [u32]) -> Vec<scene.world.Land> { seeds.map { s => scene.world.Land.of(s) } }
+priv fn garden(seeds: [u32], seed: u32) -> u64 {
+    for i in 0..seeds.len() { if seeds[i] == seed { return i } }
+    seeds.len()
+}
+
+/// Each plot of the first ring is as it was, in every garden.
+priv fn first_ring(mut wrong: Vec<str>, mut pal: scene.Palette, seeds: [u32], lands: [scene.world.Land], over: Overhang, rows: [Vec<f64>]) {
+    for row in rows {
+        let (seed, index) = (row[0].to_u32(), row[1].to_u32())
+        let land = lands[garden(seeds, seed)]
+        let m = build_plot(mut pal, land, land.plot(index), .Full, base.hash32(seed, index), over)
+        if m.verts.to_f64() != row[2] || m.tris.to_f64() != row[3] || sum16(m.ramp) != row[4] { wrong.push("$seed plot $index: ${m.verts} vertices, not ${row[2]}") }
+        if !near(sum32(m.pos), row[5], 1e-5 * m.verts.to_f64()) { wrong.push("$seed plot $index: places") }
+    }
+}
+
+test "land: the island, its specks and every kind of plot are the garden's" {
+    provide { std.sys.Host } {
+        let wrong: Vec<str> = []
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/scene/vectors/land.json")?)?
+        assert want.before == 0
+        assert PLOT_DROP == want.drop
+        for q in want.quiet { assert near(quiet_at(q[0], q[1]), q[2], 1e-12) }
+        let seeds = [7u32, 424242, 0xfffffff0]
+        let lands = gardens(seeds)
+        let pal = scene.mesh.palette()
+        let over = Overhang { }
+        // Before the island's flowers are there to keep clear of.
+        first_ring(mut wrong, mut pal, seeds, lands, over, want.open)
+        let some = lands[0]
+        same(mut wrong, build_mesh(mut pal, mut over, some, [.Island, .Flowers, .Specks]), want.meshes[0])
+        same(mut wrong, build_mesh(mut pal, mut over, some, [.Island]), want.meshes[1])
+        same(mut wrong, build_mesh(mut pal, mut over, some, [.Specks], 99), want.meshes[2])
+        assert over.at.len().to_f64() == want.over[0]
+        assert near(sum(over.at.map { v => v.x }), want.over[1], 1e-7)
+        assert near(sum(over.at.map { v => v.y }), want.over[2], 1e-7)
+        assert near(sum(over.at.map { v => v.z }), want.over[3], 1e-7)
+        first_ring(mut wrong, mut pal, seeds, lands, over, want.clear)
+        for p in want.plots {
+            let land = lands[garden(seeds, p.seed)]
+            same(mut wrong, build_plot(mut pal, land, land.plot(p.index), level(p.detail), base.hash32(p.seed, p.index), over), p.mesh)
+        }
+        let mixed = build_mesh(mut pal, mut over, some, [.Island, .Ground(some.plot(3), .Light), .Flowers, .Specks, .Ground(some.plot(4), .Full)], 5)
+        same(mut wrong, mixed, want.meshes[3])
+        assert pal.rgb.len().to_f64() == want.palette[0]
+        assert near(sum(pal.rgb), want.palette[1], 1e-6)
+        for i in 0..std.num.min(wrong.len(), 6) { std.test.assert_eq("difference", wrong[i], "") }
+        assert wrong.is_empty()
+    }
+}
+
+test "land: the island frames the garden, and its eleven flowers are gone" {
+    let pal = scene.mesh.palette()
+    let (isle, over) = build_island(mut pal)
+    let land = scene.world.Land.of(7)
+    // The flowers' old places still keep the first ring's small things clear, but nothing of them is drawn.
+    let aside = Overhang {}
+    let flowers = build_mesh(mut pal, mut aside, land, [Thing.Flowers])
+    assert flowers.verts == 0 && flowers.tris == 0
+    assert !over.at.is_empty()
+
+    let rig = scene.camera.Rig.new(.{ top: isle.top, floor: isle.floor })
+    let _ = rig.fit(1280.0, 800.0)
+    assert near(rig.cam.home, (isle.top - isle.floor + 1.8) / (2.0 * (scene.camera.FOV / 2.0).tan()), 1e-9)
+
+    // The same seed gives the same island; another gives other grass.
+    let (again, _) = build_island(mut pal)
+    assert again.pos == isle.pos && again.tone == isle.tone && again.index == isle.index
+    let other = build_mesh(mut pal, mut aside, land, [Thing.Island, Thing.Flowers, Thing.Specks], 13)
+    assert other.pos != isle.pos
+}

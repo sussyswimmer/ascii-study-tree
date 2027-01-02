@@ -1,0 +1,357 @@
+/// The Stats card's dates: a field a date is typed in as 2026-12-21, which says "Not set" while it holds none, and the small calendar its button
+/// opens, a month at a time with no day after today.
+namespace app.stats_dates
+
+/// A date field's box.
+pub const FIELD_W: f32 = 126.5
+pub const FIELD_H: f32 = 30.0
+const NAME_GAP: f32 = 8.0
+/// What an empty date field says.
+pub const UNSET: str = "Not set"
+/// How a date is typed: what an empty field shows while the keyboard is in it.
+pub const FORMAT: str = "YYYY-MM-DD"
+/// Where a field's own text starts, and where "Not set" does.
+const TEXT_LEFT: f32 = 14.0
+const UNSET_LEFT: f32 = 13.0
+/// The calendar's mark, its button, and how far the button stands from the field's right edge: the mark ends 16 from it.
+const CAL_W: f32 = 11.0
+const CAL_H: f32 = 12.0
+const CAL_SIDE: f32 = 22.0
+const CAL_LEFT: f32 = 94.5
+
+/// A day of the calendar, and its head.
+const DAY_W: f32 = 32.0
+const DAY_H: f32 = 28.0
+const HEAD_H: f32 = 30.0
+const WEEK_H: f32 = 22.0
+const PAD: f32 = 8.0
+
+/// A calendar with a frame round it, and how tall it is with six weeks.
+pub const W: f32 = DAY_W * 7.0 + PAD * 2.0 + 2.0
+pub const H: f32 = HEAD_H + WEEK_H + DAY_H * 6.0 + PAD * 2.0 + 2.0
+
+/// The strokes of the small marks, on the kit's 24 by 24 field.
+const MARK_BACK: str = "M15 6l-6 6 6 6"
+const MARK_ON: str = "M9 6l6 6-6 6"
+
+/// The calendar a date field opens. Closed when `open` is false.
+@derive(Eq, Show)
+pub struct Calendar {
+    pub open: bool = false
+    pub of: app.stats.DateOf = .Term
+    /// The first day of the month that shows.
+    pub month: str = ""
+    /// The day the keys are on.
+    pub at: str = ""
+}
+
+/// What the user did in the calendar.
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    /// The keys moved by this many days.
+    Move(i64)
+    /// Another month: the one before (-1) or after (1).
+    Month(i64)
+    /// A day was pressed: its number of days from 1970-01-01.
+    Pick(i64)
+    /// Enter or Space on the day the keys are on.
+    PickAt
+    /// Escape, Tab or a press outside. `refocus` says whether the keyboard goes back to the button that opened it.
+    Close { refocus: bool }
+}
+
+priv fn first_of(day: str) -> str { "${day[0..8]}01" }
+
+priv fn before(a: str, b: str) -> bool { a.cmp(b) == .Less }
+
+/// The first day of the month `step` months from the one `first` starts.
+priv fn month_from(first: str, step: i64) -> str {
+    if step < 0 { return first_of(base.zone.add_days(first, -1)) }
+    if step > 0 { return first_of(base.zone.add_days(first, 32)) }
+    first.clone()
+}
+
+priv fn days_in(first: str) -> i64 { base.zone.days_between(first, month_from(first, 1)) }
+
+/// Opens the calendar on the month of the date the field holds, or on this month when it holds none. Stays shut while no day is known to be today.
+pub fn Calendar.open_on(of: app.stats.DateOf, day: str, today: str) -> Calendar {
+    if !base.zone.is_date(today) { return Calendar { of } }
+    let at: str = if base.zone.is_date(day) && !before(today, day) { day.clone() } else { today.clone() }
+    Calendar { open: true, of, month: first_of(at), at }
+}
+
+/// Takes what the user did. Gives the day that was picked, if one was, and closes the calendar then and on Close. No day after today can be reached.
+pub fn Calendar.on(mut c: Calendar, m: Msg, today: str) -> Option<str> {
+    if !c.open { return .None }
+    match m {
+        .Move(days) => {
+            let to = base.zone.add_days(c.at, days)
+            if !before(today, to) {
+                c.at = to
+                c.month = first_of(c.at)
+            }
+        }
+        .Month(step) => {
+            let first = month_from(c.month, step)
+            if before(today, first) { return .None }
+            let day = std.num.min(base.zone.days_between(first_of(c.at), c.at), days_in(first) - 1)
+            let to = base.zone.add_days(first, day)
+            c.at = if before(today, to) { today.clone() } else { to }
+            c.month = first
+        }
+        .Pick(n) => {
+            let day = base.zone.date_of_number(n)
+            if before(today, day) { return .None }
+            c.open = false
+            return .Some(day)
+        }
+        .PickAt => {
+            c.open = false
+            return .Some(c.at.clone())
+        }
+        .Close { refocus: _ } => { c.open = false }
+    }
+    .None
+}
+
+/// The month and year a calendar shows, as the dates in words say them: "Dec 2026".
+pub fn month_words(first: str) -> str {
+    let words = std.text.split(rules.shell_collection.day_text(first), " ")
+    if words.len() < 3 { return first.clone() }
+    "${words[1]} ${words[2]}"
+}
+
+/// A small mark drawn with the kit's strokes. It is decoration: the button that holds it has the name.
+pub fn mark(mut v: ui.View<app.stats.Msg>, key: str, path: str, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => app.kit.paint_path(mut c, path, size / 24.0, 1.8 * size / 24.0, ink) }
+    v.decorative()
+}
+
+/// A square button that holds one such mark and is named by `label`. Its press and its focus are on the child "action".
+priv fn mark_button(mut v: ui.View<app.stats.Msg>, key: str, label: str, path: str, side: f32, dead: bool, move msg: app.stats.Msg) {
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, opacity: if dead { app.theme.faint(app.theme.DEAD) } else { 1.0 }, ..app.theme.icon_button(false) })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        if !dead { v.cursor(.Pointer) }
+        v.describe_label(label)
+        if dead { v.describe(ui.DISABLED, "") }
+        let lit = !dead && v.is_hovered(id)
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            mark(mut v, "mark", path, 14.0, if lit { app.theme.ink() } else if dead { app.theme.ink4() } else { app.theme.ink2() })
+        }
+    }
+}
+
+/// The calendar's mark in a date field, as the original's browser draws its own: a frame with a solid top and two pins, 10 by 11, in white. It
+/// stands half a pixel in, so on a screen of scale 1 its thin lines cover half of two pixels each: there they are drawn as that, in the grey it
+/// comes to, because the window's own half of a pixel is brighter.
+priv fn calendar_mark(mut c: ui.canvas.Ctx, scale: f32) {
+    let ink = ui.canvas.StrokeStyle { width: 1.0, ink: app.theme.white() }
+    if scale != 1.0 {
+        // The pins, the top, the two sides and the foot.
+        stroke(mut c, 2.5, 0.5, 2.5, 1.5, ink)
+        stroke(mut c, 8.5, 0.5, 8.5, 1.5, ink)
+        stroke(mut c, 1.0, 2.75, 10.0, 2.75, ui.canvas.StrokeStyle { width: 2.5, ..ink })
+        stroke(mut c, 1.0, 2.0, 1.0, 11.0, ink)
+        stroke(mut c, 10.0, 2.0, 10.0, 11.0, ink)
+        stroke(mut c, 1.0, 11.0, 10.0, 11.0, ink)
+        return
+    }
+    let half = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(0x828281u32, 1.0) }
+    let two = ui.canvas.StrokeStyle { width: 2.0, ..half }
+    stroke(mut c, 1.0, 1.5, 10.0, 1.5, half)
+    stroke(mut c, 1.0, 2.0, 1.0, 11.0, two)
+    stroke(mut c, 10.0, 2.0, 10.0, 11.0, two)
+    stroke(mut c, 1.0, 11.0, 10.0, 11.0, two)
+    for x in [2.5f32, 8.5f32] {
+        stroke(mut c, x, 0.0, x, 1.0, half)
+        stroke(mut c, x, 1.0, x, 2.0, ink)
+    }
+    stroke(mut c, 1.0, 3.0, 10.0, 3.0, ui.canvas.StrokeStyle { width: 2.0, ..ink })
+}
+
+priv fn stroke(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle) { c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), st) }
+
+/// The button in a date field that opens the calendar. It has no ground of its own, as the original's has none. Its press and its focus are on
+/// the child "action".
+priv fn calendar_button(mut v: ui.View<app.stats.Msg>, key: str, label: str, scale: f32, move msg: app.stats.Msg) {
+    v.stack(key, ui.Box { w: .Fixed(CAL_SIDE), h: .Fixed(CAL_SIDE) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.cursor(.Pointer)
+        v.describe_label(label)
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.canvas_static("mark", ui.Size { w: CAL_W, h: CAL_H }) { mut c => calendar_mark(mut c, scale) }
+            v.decorative()
+        }
+    }
+}
+
+priv fn typed_term(move t: str) -> app.stats.Msg { app.stats.Msg.Typed(.Term, move t) }
+priv fn typed_from(move t: str) -> app.stats.Msg { app.stats.Msg.Typed(.From, move t) }
+priv fn typed_to(move t: str) -> app.stats.Msg { app.stats.Msg.Typed(.To, move t) }
+
+/// Where a date's box starts and ends and where the next date's name does, for one whose name starts `at` under a row and is `name_w` wide. The
+/// box goes from the pixel nearest its left edge to the one nearest its right, as a page draws it, so its rule is one sharp pixel on every side.
+pub struct Span { left: f32, right: f32, next: f32 }
+pub fn span(at: f32, name_w: f32, gap: f32) -> Span {
+    let left = at + name_w + NAME_GAP
+    Span { left: left.round(), right: (left + FIELD_W).round(), next: left + FIELD_W + gap }
+}
+
+/// A date with its name before it. The field is the child "box" / "in" and the calendar's button "box" / "cal" / "action".
+/// `entered` says the keyboard is in it: an empty field says "Not set" until then, in the hand of its name, and shows how a date is typed while
+/// it is being typed in. Its name starts `at` from the start of its row, and `sp` is where the rest stands.
+pub fn field(mut v: ui.View<app.stats.Msg>, key: str, label: str, of: app.stats.DateOf, value: str, entered: bool, l: app.stats_type.Lines, at: f32, sp: Span, scale: f32) {
+    let line = app.stats_type.prose(app.theme.T_BODY)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(FIELD_H), align: .Center }) { mut v =>
+        // The name has all the room to the field, so the field starts on its pixel whatever the name measures.
+        v.row("before", ui.Box { w: .Fixed(sp.left - at), h: .Fixed(FIELD_H) }) { mut v =>
+            app.stats_type.set(mut v, "name", label, app.theme.text(app.theme.medium(app.theme.T_BODY), app.theme.ink2()), l, line, FIELD_H)
+            v.decorative()
+            // A press on the name goes to the field, as a press on a label does.
+            v.on_input_masked(ui.InputMask.of(.Down), { (move e: ui.InputEvent) -> ui.Reply<app.stats.Msg> =>
+                match e.kind {
+                    .Down { button, clicks: _ } => if button is .Left { .Send(app.stats.Msg.ToDate(of)) } else { .Pass }
+                    _ => .Pass
+                }
+            })
+        }
+        v.stack("box", ui.Box { w: .Fixed(sp.right - sp.left), h: .Fixed(FIELD_H) }) { mut v =>
+            let st = v.style(ui.Style { pad: ui.Insets { left: TEXT_LEFT, top: 0.0, right: FIELD_H, bottom: 0.0 }, font: app.theme.medium(app.theme.T_SMALL), ..app.theme.field() })
+            let spec = ui.FieldSpec { w: .Fill, h: .Fixed(FIELD_H), style: st }
+            let hint = if entered { FORMAT } else { "" }
+            match of {
+                .Term => v.field("in", hint, value, spec, typed_term)
+                .From => v.field("in", hint, value, spec, typed_from)
+                .To => v.field("in", hint, value, spec, typed_to)
+            }
+            v.describe_label(label)
+            v.on_key(.Enter, ui.Mods {}, app.stats.Msg.Enter(of))
+            v.on_input_masked(ui.InputMask.focus_change()) { move e =>
+                match e.kind {
+                    .Focus => .Send(app.stats.Msg.Entered(of))
+                    .Blur => .Send(app.stats.Msg.Left(of))
+                    _ => .Pass
+                }
+            }
+            if value == "" && !entered {
+                let pad = v.style(ui.Style { pad: ui.Insets { left: UNSET_LEFT, top: 0.0, right: 0.0, bottom: 0.0 } })
+                v.row("unset", ui.Box { style: pad, w: .Fill, h: .Fill }) { mut v =>
+                    v.decorative()
+                    app.stats_type.set(mut v, "says", UNSET, app.theme.text(app.theme.medium(app.theme.T_BODY), app.theme.ink3()), l, line, FIELD_H)
+                }
+            }
+            v.row("cal", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.spacer("lead", .Fixed(CAL_LEFT), .Fixed(0.0))
+                calendar_button(mut v, "open", "Pick a day, $label", scale, app.stats.Msg.OpenCalendar(of))
+            }
+        }
+    }
+}
+
+priv fn in_calendar(m: Msg) -> app.stats.Msg { app.stats.Msg.Calendar(m) }
+
+/// The calendar, drawn over everything while it is open, with its top left corner near (`x`, `y`). The arrow keys move by a day and a week,
+/// Page Up and Page Down by a month, Home and End to the ends of the week; Enter picks, Escape and Tab close it, and so does a press outside.
+/// The day the keys are on is "frame" / "panel" / "days" / its week / its weekday / "day".
+pub fn draw(mut v: ui.View<app.stats.Msg>, c: Calendar, x: f32, y: f32, today: str) {
+    if !c.open || !base.zone.is_date(c.month) { return }
+    let vp = v.vp()
+    let (px, py) = app.kit.menu_place(x, y, W, H, vp.w, vp.h)
+    let over = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("calendar", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
+        let none = ui.Mods {}
+        let weekday = base.zone.weekday_of(c.at)
+        v.key(.Escape, none, in_calendar(.Close { refocus: true }))
+        v.key(.Tab, none, in_calendar(.Close { refocus: true }))
+        v.key(.Tab, ui.Mods { shift: true }, in_calendar(.Close { refocus: true }))
+        v.key(.Left, none, in_calendar(.Move(-1)))
+        v.key(.Right, none, in_calendar(.Move(1)))
+        v.key(.Up, none, in_calendar(.Move(-7)))
+        v.key(.Down, none, in_calendar(.Move(7)))
+        v.key(.Home, none, in_calendar(.Move(1 - weekday)))
+        v.key(.End, none, in_calendar(.Move(7 - weekday)))
+        v.key(.PageUp, none, in_calendar(.Month(-1)))
+        v.key(.PageDown, none, in_calendar(.Month(1)))
+        v.key(.Enter, none, in_calendar(.PickAt))
+        v.key(.Space, none, in_calendar(.PickAt))
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("outside", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_click(in_calendar(.Close { refocus: false }))
+        v.decorative()
+        let frame = v.style(ui.Style { pad: ui.Insets { left: px, top: py, right: 0.0, bottom: 0.0 } })
+        v.col("frame", ui.Box { style: frame, w: .Fill, h: .Fill }) { mut v =>
+            let panel = v.style(ui.Style { pad: ui.Insets.all(PAD), radius: app.theme.R_RULED, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(app.theme.ground()) })
+            v.col("panel", ui.Box { style: panel, w: .Fixed(W), h: .Hug }) { mut v =>
+                v.describe_label("Calendar, ${month_words(c.month)}")
+                v.describe(ui.EXPANDED, rules.shell_stats.day_words(c.at))
+                let next = month_from(c.month, 1)
+                v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD_H), align: .Center }) { mut v =>
+                    mark_button(mut v, "back", "The month before", MARK_BACK, HEAD_H - 4.0, false, in_calendar(.Month(-1)))
+                    let st = v.style(app.theme.text(app.theme.centered(app.theme.mono(13.0)), app.theme.ink()))
+                    v.text_box("month", month_words(c.month), .Fill, .Hug, st)
+                    v.describe_live_polite()
+                    mark_button(mut v, "on", "The month after", MARK_ON, HEAD_H - 4.0, before(today, next), in_calendar(.Month(1)))
+                }
+                v.row("week", ui.Box { w: .Fill, h: .Fixed(WEEK_H), align: .Center }) { mut v =>
+                    v.decorative()
+                    for d in 0..7 {
+                        let st = v.style(app.theme.text(app.theme.centered(app.theme.sans(11.0)), app.theme.ink3()))
+                        v.text_box(rules.shell_onboard.WEEKDAYS_SHORT[d], rules.shell_onboard.WEEKDAYS_SHORT[d], .Fixed(DAY_W), .Hug, st)
+                    }
+                }
+                let lead = base.zone.weekday_of(c.month) - 1
+                let count = days_in(c.month)
+                let weeks = (lead + count + 6) / 7
+                v.col("days", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    for week in 0..weeks.to_u64() {
+                        v.row_ix(week, ui.Box { w: .Fill, h: .Fixed(DAY_H) }) { mut v =>
+                            for d in 0..7 {
+                                let n = week.to_i64() * 7 + d.to_i64() - lead
+                                if n < 0 || n >= count {
+                                    v.col_ix(d, ui.Box { w: .Fixed(DAY_W), h: .Fixed(DAY_H) }) { mut _v => }
+                                    continue
+                                }
+                                let day = base.zone.add_days(c.month, n)
+                                day_cell(mut v, d, day, n + 1, day == c.at, day == today, before(today, day))
+                            }
+                        }
+                    }
+                }
+            }
+            app.kit.solid(mut v)
+        }
+    }
+}
+
+/// One day: its number in a box. The one the keys are on is lit, today is ruled round, and a day that has not come is dim and cannot be picked.
+priv fn day_cell(mut v: ui.View<app.stats.Msg>, at: u64, day: str, number: i64, here: bool, today: bool, dead: bool) {
+    v.stack_ix(at, ui.Box { w: .Fixed(DAY_W), h: .Fixed(DAY_H) }) { mut v =>
+        let id = v.scope_id().child("day")
+        let st = v.style(ui.Style {
+            focus_for: id
+            pad: ui.Insets.zero()
+            radius: app.theme.R_CTL
+            border_w: if today { 1.0 } else { 0.0 }
+            border: .Some(app.theme.edge_line())
+            bg: .Some(if here { app.theme.accent() } else { ui.Color.clear() })
+            hover_bg: .Some(if here { app.theme.accent() } else if dead { ui.Color.clear() } else { app.theme.hover() })
+            pressed_bg: .Some(if here { app.theme.accent() } else if dead { ui.Color.clear() } else { app.theme.press() })
+        })
+        v.button_box("day", "", .Fill, .Fill, st, in_calendar(.Pick(base.zone.day_number(day))))
+        if !dead { v.cursor(.Pointer) }
+        v.describe_label(rules.shell_stats.day_words(day))
+        v.describe((if dead { ui.DISABLED } else { ui.SELECTABLE }) | (if here { ui.SELECTED } else { 0u8 }), "")
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let ink = if here { app.theme.on_accent() } else if dead { app.theme.ink4() } else { app.theme.ink() }
+            let font = if here { app.theme.semi(app.theme.T_SMALL) } else { app.theme.sans(app.theme.T_SMALL) }
+            app.kit.word_on(mut v, "$number", ui.Style { bg: if here { .Some(app.theme.accent()) } else { .None }, ..app.theme.text(font, ink) })
+        }
+    }
+}

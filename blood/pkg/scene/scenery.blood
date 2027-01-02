@@ -1,0 +1,640 @@
+/// The trees and small things of the grown world. None of it changes with study.
+namespace scene.scenery
+
+/// How much of a plot is built: everything, a light version for the middle distance, or bare ground with its trees as plain shapes.
+@derive(Copy, Eq, Show)
+pub enum Detail { Full, Light, Bare }
+pub const DETAILS: [Detail; 3] = [.Full, .Light, .Bare]
+
+/// 0 for the full version, 2 for the barest.
+pub fn Detail.rank(d: scene.scenery.Detail) -> u32 {
+    match d {
+        .Full => 0
+        .Light => 1
+        .Bare => 2
+    }
+}
+
+/// Wind reach for scenery, measured from the thing's own foot: `h` above it, `r` out from its line.
+priv fn breeze(h: f64, r: f64) -> f64 { 0.0011 * h * h + 0.008 * r }
+
+/// Scenery hues are rounded to this many degrees, so the palette stays small.
+const SCENE_HUE: f64 = 12.0
+const TAU: f64 = std.f64.TAU
+const PI: f64 = std.f64.PI
+
+/// A list's entry by a thing's variant.
+priv fn of(list: [str], k: u32) -> str { list[k.to_u64() % list.len()].clone() }
+
+/// A leaf ramp from one colour: deep shade, the colour itself, a pale lit edge. Turned by the hue in force.
+priv fn leafy(mut b: scene.mesh.Builder, colour: str) -> u16 {
+    let k = scene.mesh.hued(colour, b.hue)
+    b.ramp_of([k.mul(0.22), k.mul(0.58), k, k.mix(base.v3(1.0, 1.0, 1.0), 0.36)])
+}
+
+@derive(Copy)
+priv struct LumpOpt {
+    origin: base.V3
+    birth: f64
+    kind: u8 = scene.SOLID
+    /// Centre the normals lean away from, for leafy masses.
+    clump: Option<base.V3> = .None
+    /// How deep the dents go, as a share of the radius.
+    rough: f64
+    /// Turn around the upright, radians.
+    yaw: f64
+}
+
+/// A dented closed ball with its own radii: boulders, stones, moss. It never swells past its radii. `look` gets u from the top (0) to the underside (1).
+priv fn lump(mut b: scene.mesh.Builder, c: base.V3, r: base.V3, nu: u32, nv: u32, ramp: u16, o: LumpOpt, look: (f64, f64, mut base.Rng) -> scene.mesh.Tone) {
+    let p1 = b.rand() * TAU
+    let p2 = b.rand() * TAU
+    let p3 = b.rand() * TAU
+    let cs = o.yaw.cos()
+    let sn = o.yaw.sin()
+    b.sheet({ u, v =>
+        let a = v * PI
+        let ring = (u * PI).sin()
+        let y = (u * PI).cos()
+        let dent = 1.0 - o.rough * ring * (0.5 + 0.25 * (3.0 * a + p1 + 2.5 * y).sin() + 0.15 * (2.0 * a + p2 - 3.0 * y).sin() + 0.1 * (5.0 * a + p3).sin())
+        let x = r.x * ring * a.sin() * dent
+        let z = r.z * ring * a.cos() * dent
+        base.v3(c.x + x * cs + z * sn, c.y + r.y * y, c.z - x * sn + z * cs)
+    }, nu, nv, ramp, .{ origin: o.origin, birth: o.birth, span: 0.1, sway: 0.0, kind: o.kind, clump: o.clump, closed: true }, look)
+}
+
+/// Where a tree or small thing stands and how much of it to build.
+@derive(Copy)
+priv struct Frame {
+    foot: base.V3
+    /// The way it leans, how far that carries its top sideways, and its height.
+    away: base.V3 = base.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    drift: f64 = 0.0
+    height: f64 = 1.0
+    /// Grow value at which it starts to rise.
+    start: f64
+    detail: Detail
+}
+
+/// The point `h` above the foot, carried sideways by the lean. The lean gathers toward the top, like a tree that grew out from under its neighbours.
+priv fn Frame.axis(f: Frame, h: f64) -> base.V3 {
+    if f.drift == 0.0 { return base.v3(f.foot.x, f.foot.y + h, f.foot.z) }
+    let k = f.drift * (h.max(0.0) / f.height).pow(1.4)
+    base.v3(f.foot.x + f.away.x * k, f.foot.y + h, f.foot.z + f.away.z * k)
+}
+priv fn Frame.full(f: Frame) -> bool { f.detail == .Full }
+
+/// A count that depends on the detail.
+priv fn Frame.by(f: Frame, full: u32, light: u32, bare: u32) -> u32 {
+    match f.detail {
+        .Full => full
+        .Light => light
+        .Bare => bare
+    }
+}
+
+/// A point `off` to the side of `p`, at the angle `a` from straight ahead.
+priv fn aside(p: base.V3, a: f64, off: f64) -> base.V3 { base.v3(p.x + a.sin() * off, p.y, p.z + a.cos() * off) }
+
+/// Where a ball of leaves swells out into tufts.
+@derive(Copy)
+priv struct Quilt { across: f64, down: f64, p1: f64, p2: f64, twist: f64 }
+priv fn Quilt.at(q: Quilt, u: f64, a: f64) -> f64 { 0.5 + 0.5 * (q.across * a + q.p1 + q.twist * (u * PI).cos()).sin() * (q.down * PI * u + q.p2).sin() }
+
+/// A mass of leaves inside the ball (`c`, `r`): a dark dented core with blades shingled over it, lit as one clump.
+/// `leaves` is how many blades the full version carries; lighter versions are the core alone, filling the ball.
+priv fn clump(mut b: scene.mesh.Builder, c: base.V3, r: base.V3, ramp: u16, f: Frame, sway: f64, origin: base.V3, birth: f64, leaves: u32, core: f64 = 0.8) {
+    let heart = c.add_by(base.UP, -0.3 * r.y)
+    let tint = b.rand() * 0.16
+    let spin = b.rand() * TAU
+    let fill = if f.full() { core } else { 1.0 }
+    // The ball is quilted into tufts: each swells out pale and lit, with dark creases between, so even a far crown reads as bunches of leaves and never as a smooth ball.
+    let (across, down) = (2.0f64, 1.5f64)
+    if f.detail != .Bare {
+        across = 3.0 + (b.rand() * 2.0).floor()
+        down = 2.0 + b.rand()
+    }
+    let p1 = b.rand() * TAU
+    let p2 = b.rand() * TAU
+    let q = Quilt { across, down, p1, p2, twist: 2.0 + 2.0 * b.rand() }
+    b.sheet({ u, v =>
+        let a = v * PI
+        let ring = (u * PI).sin()
+        let dip = 1.0 - q.at(u, a)
+        let k = fill * (1.0 - 0.3 * ring * dip)
+        base.v3(c.x + r.x * ring * a.sin() * k, c.y + r.y * (u * PI).cos() * (1.0 - 0.12 * dip) * fill, c.z + r.z * ring * a.cos() * k)
+    }, f.by(6, 4, 3), f.by(12, 9, 6), ramp, .{ origin, birth, span: 0.1, sway, kind: scene.BUSH, clump: .Some(heart), closed: true }) { u, v, rng =>
+        let t = q.at(u, v * PI)
+        .{ tone: tint + 0.12 + 0.5 * t + 0.14 * (1.0 - u) + (rng.next() - 0.5) * 0.14, ao: (0.42 + 0.62 * t) * (0.72 + 0.34 * (1.0 - u)) }
+    }
+    if !f.full() { return }
+    let slim = r.x.min(r.y).min(r.z)
+    for j in 0..leaves {
+        // Blades run from the top of the ball down to under its waist.
+        let y = 1.0 - ((j.to_f64() + 0.5) / leaves.to_f64()) * 1.7
+        let ring = (1.0 - y * y).max(0.0).sqrt()
+        let a = spin + j.to_f64() * 2.4
+        let dir = base.v3(ring * a.cos(), y, ring * a.sin())
+        let len = (0.36 + 0.24 * b.rand()).min(0.7 * slim)
+        // A blade reaches at most 1.12 of its length from its base, so a base this far inside keeps the tip in the ball.
+        let inset = 1.0 - (1.12 * len) / slim
+        let foot = c.add(base.v3(dir.x * r.x * inset, dir.y * r.y * inset, dir.z * r.z * inset))
+        let along = base.UP.sub(dir.mul(dir.y)).norm()
+        let axis = dir.mul(0.6).add_by(along, 0.6).add_by(base.v3(b.rand() - 0.5, b.rand() - 0.5, b.rand() - 0.5), 0.5).norm()
+        b.leaf(foot, axis, len, 0.45, birth + 0.01 + b.rand() * 0.04, ramp, sway, 0.14 + tint + b.rand() * 0.24, .{ clump: .Some(heart), ao: 0.6 + 0.42 * base.clamp01((y + 0.6) / 1.3), nu: 2 })
+    }
+}
+
+/// The trunk from under the ground to `top` along the tree's line, tapering from its girth to `tip`. Far versions keep fewer rings and sides.
+priv fn trunk(mut b: scene.mesh.Builder, t: scene.world.TreeSpec, f: Frame, top: f64, tip: f64, bark: u16, ridges: f64) {
+    let steps = f.by(base.round_up(top / 0.5).max(3.0).to_u32(), 2, 1)
+    let nodes: Vec<scene.mesh.Node> = Vec.with_capacity(steps.to_u64() + 1)
+    for k in 0..steps + 1 {
+        let s = k.to_f64() / steps.to_f64()
+        let h = -0.12 + (top + 0.12) * s
+        nodes.push(.{ p: f.axis(h), t: f.axis(h + 0.05).sub(f.axis(h - 0.05)).norm(), r: t.girth + (tip - t.girth) * s.pow(0.8), birth: f.start + 0.2 * s, sway: breeze(h.max(0.0), 0.0) })
+    }
+    let near = f.full()
+    b.tube(nodes, bark, .{ span: 0.12, ridges: if near { ridges } else { 0.0 }, amp: 0.1, roots: if near { 4.0 } else { 0.0 }, foot: t.y, sides: f.by(0, 5, 4) })
+}
+
+/// A bare limb from one place to another, sagging a little, thinning to a point.
+priv fn limb(mut b: scene.mesh.Builder, from: base.V3, to: base.V3, r: f64, bark: u16, birth: f64, sway: f64, sag: f64 = 0.08) {
+    let mid = from.mix(to, 0.55).add_by(base.UP, -sag * to.sub(from).len())
+    b.tube([
+        scene.mesh.Node { p: from, t: mid.sub(from).norm(), r, birth, sway: sway * 0.4 },
+        scene.mesh.Node { p: mid, t: to.sub(from).norm(), r: r * 0.6, birth: birth + 0.03, sway: sway * (0.4 + 0.3) },
+        scene.mesh.Node { p: to, t: to.sub(mid).norm(), r: scene.MIN_R, birth: birth + 0.03 * 2.0, sway: sway * (0.4 + 0.3 * 2.0) },
+    ], bark, .{ span: 0.1, sides: 4, origin: .Some(from) })
+}
+
+const OAK_BARK: [str; 4] = ["#1c140e", "#4a3626", "#7a5c40", "#b89a74"]
+const PINE_BARK: [str; 4] = ["#20100a", "#57301c", "#8a5230", "#c08a5a"]
+const BIRCH_BARK: [str; 4] = ["#2a2a28", "#d0d0c4", "#f0f0e6", "#ffffff"]
+const WILLOW_BARK: [str; 4] = ["#1e1a10", "#4c4428", "#7c7248", "#b4aa78"]
+const SNAG_BARK: [str; 4] = ["#2a2826", "#6a6660", "#a8a49a", "#e0dcd0"]
+// Mostly greens of different temper; the last two (copper, blossom) are the rare ones.
+const OAK_LEAVES: [str; 12] = ["#2f8f3a", "#3a9a44", "#267a3e", "#2f8f3a", "#5f8f2a", "#6f8a2e", "#86b83a", "#2a8a66", "#4a9a30", "#3a9a44", "#b0702a", "#f0a6c4"]
+const PINE_LEAVES: [str; 5] = ["#1f6b4a", "#1a5f3a", "#2a7a4a", "#2f7f6f", "#3a7a3a"]
+const BIRCH_LEAVES: [str; 8] = ["#9fcf4a", "#86c040", "#b4d85a", "#9fcf4a", "#86c040", "#c8c83a", "#b4d85a", "#e0b030"]
+const WILLOW_LEAVES: [str; 4] = ["#8fb85a", "#a8c070", "#7aa860", "#9ab890"]
+const BUSH_LEAVES: [str; 7] = ["#2f8f3a", "#3f7f2a", "#5a8a2a", "#2a7a5a", "#7a9a3a", "#3a9a44", "#8a4a5a"]
+const BERRIES: [str; 5] = ["#e0283c", "#3a5ae0", "#7a2fc4", "#ff9a2a", "#f4f0e0"]
+const FERNS: [str; 5] = ["#3fa04a", "#2f8a4a", "#5aa83a", "#3fa04a", "#a07a3a"]
+const GRASSES: [str; 5] = ["#7ab84a", "#a8b84a", "#d0c060", "#5a9a5a", "#c89a4a"]
+const REEDS: [str; 3] = ["#8a9a4a", "#6a8a3a", "#a8a860"]
+const ROCKS: [[str; 4]; 4] = [
+    ["#1e2020", "#4a4e4c", "#7c817c", "#b4bab2"],
+    ["#221c16", "#55483a", "#8a7860", "#c4b698"],
+    ["#14161a", "#34383f", "#585e68", "#8a929c"],
+    // Moss on top: the ramp runs from stone at the foot to green at the crown.
+    ["#20241e", "#4c5448", "#5c7a4c", "#6fae4c"],
+]
+const CAPS: [[str; 4]; 5] = [
+    ["#5a0a08", "#c0201a", "#f04a30", "#ffd0b0"],
+    ["#4a2e14", "#9a6a36", "#d0a060", "#f4e0b8"],
+    ["#6a6048", "#c8c0a0", "#f0ead0", "#ffffff"],
+    ["#2a1048", "#6a3ab0", "#a070e8", "#e4d0ff"],
+    ["#6a2a04", "#e07a10", "#ffb040", "#fff0c0"],
+]
+const STALK: [str; 3] = ["#8a8068", "#d8d0b8", "#fff8e8"]
+const HEARTWOOD: [str; 4] = ["#5a4028", "#a8845a", "#e0c498", "#f4e4c4"]
+const MOSS: [str; 4] = ["#0c3a1a", "#1c6a2a", "#3a9a3a", "#8ad05a"]
+
+// ---- trees ----
+
+/// One ball of a crown, laid out before anything is built so every detail draws the same tree.
+@derive(Copy)
+priv struct Lobe {
+    /// Height above the foot, way round the trunk, and distance out from it.
+    h: f64
+    a: f64
+    off: f64
+    /// Radius across and up.
+    r: f64
+    ry: f64
+}
+
+@derive(Copy)
+priv struct CrownOpt {
+    /// How much a light version's lobes swell.
+    swell: f64
+    /// The crown's own radius and top, which no lobe passes.
+    wide: f64
+    top: f64
+    core: f64
+    density: f64
+    /// The bark of the limbs out to the lobes.
+    bark: Option<u16> = .None
+}
+
+/// Builds a crown's lobes. Light versions keep `keep` of them, each swollen and pulled in so it still ends at the crown's edge.
+priv fn crown(mut b: scene.mesh.Builder, t: scene.world.TreeSpec, f: Frame, lobes: [Lobe], keep: [u64], ramp: u16, o: CrownOpt) {
+    let picked: Vec<u64> = []
+    if f.full() {
+        for i in 0..lobes.len() { picked.push(i) }
+    } else {
+        for k in keep {
+            let at = std.num.min(k, lobes.len() - 1)
+            if !picked.contains(at) { picked.push(at) }
+        }
+    }
+    let swell = if f.full() { 1.0 } else { o.swell }
+    for k in 0..picked.len() {
+        let l = lobes[picked[k]]
+        let r = o.wide.min(l.r * swell)
+        let ry = (l.ry * swell).min(o.top - l.h)
+        let off = l.off.min(o.wide - r)
+        let c = aside(f.axis(l.h), l.a, off)
+        let sway = breeze(l.h, off + r)
+        let birth = f.start + 0.2 + 0.015 * k.to_f64()
+        if o.bark is .Some(bark) && f.full() && off > 0.2 { limb(mut b, f.axis((l.h - ry - 0.3 * off).max(0.2)), c, (t.girth * 0.42).max(scene.MIN_R), bark, birth - 0.05, sway) }
+        clump(mut b, c, base.v3(r, ry, r), ramp, f, sway, f.axis(l.h), birth, base.round_up(o.density * r * ry).min(34.0).max(6.0).to_u32(), o.core)
+    }
+}
+
+/// Broad and round-crowned: a short bole under a dome of overlapping leaf masses. Variants stand tall, spread flat, or turn copper or pink.
+priv fn oak(mut b: scene.mesh.Builder, t: scene.world.TreeSpec, f: Frame) {
+    let shape = t.variant % 3
+    let tall = t.height
+    let wide = t.crown * (if shape == 1 { 0.82 } else { 1.0 })
+    let low = tall * (if shape == 2 { 0.5 } else if shape == 1 { 0.34 } else { 0.4 })
+    let ry = (tall - low) / 2.0
+    let leaves = leafy(mut b, of(OAK_LEAVES, t.variant >> 2))
+    let bark = b.ramp(OAK_BARK)
+    let count = (4.0 + base.round_up(wide * 1.3)).min(8.0).to_u64()
+    let spin = b.rand() * TAU
+    let lobes: Vec<Lobe> = []
+    for k in 0..count {
+        let r = wide * (0.48 + 0.14 * b.rand())
+        let up = ry.min(r * (if shape == 2 { 0.6 } else { 0.88 })) * (0.85 + 0.15 * b.rand())
+        // The first lobe crowns the top; the rest ring it lower down, touching the crown's edge.
+        let h = if k == 0 { tall - up } else { low + up + (tall - low - 2.0 * up) * 0.75 * b.rand() }
+        let a = spin + (k.to_f64() * TAU) / (count - 1).to_f64() + (b.rand() - 0.5) * 0.5
+        let off = if k == 0 { (wide - r) * 0.3 * b.rand() } else { wide - r }
+        lobes.push(Lobe { h, a, off, r, ry: up })
+    }
+    trunk(mut b, t, f, low + ry, (t.girth * 0.3).max(scene.MIN_R), bark, 5.0)
+    if f.detail == .Bare {
+        clump(mut b, f.axis(low + ry), base.v3(wide * 0.94, ry, wide * 0.94), leaves, f, breeze(low + ry, wide), f.axis(low), f.start + 0.2, 0)
+        return
+    }
+    let third = (count - 1) / 3
+    crown(mut b, t, f, lobes, [0, 1, 1 + third, 1 + 2 * third], leaves, CrownOpt { swell: 1.18, wide, top: tall, core: 0.8, density: 17.0, bark: .Some(bark) })
+}
+
+/// The shape of a conifer's skirt: a cone from `y1` down to `y0`.
+@derive(Copy)
+priv struct Skirt { f: Frame, y0: f64, y1: f64, edge: f64, boughs: f64, ph: f64 }
+priv fn Skirt.at(s: Skirt, u: f64, v: f64) -> base.V3 {
+    let a = v * PI
+    // The hem dips between boughs, so the tier is ragged and not a lampshade.
+    let r = s.edge * u.pow(0.8) * (1.0 - 0.24 * u * (0.5 + 0.5 * (a * s.boughs + s.ph).sin()))
+    aside(s.f.axis(s.y1 - (s.y1 - s.y0) * u.pow(1.3)), a, r)
+}
+
+/// One skirt of a conifer: a cone hanging from the trunk with a ragged hem, and needles fringing it up close.
+priv fn tier(mut b: scene.mesh.Builder, f: Frame, y0: f64, y1: f64, wide: f64, ramp: u16, birth: f64) {
+    let ph = b.rand() * TAU
+    let boughs = 5.0 + (b.rand() * 3.0).floor()
+    let tint = b.rand() * 0.15
+    let fringe = (0.3 * wide).min(0.4)
+    let heart = f.axis(y0 + (y1 - y0) * 0.4)
+    let sway = breeze(y0, wide * 0.7)
+    let s = Skirt { f, y0, y1, edge: wide - 1.12 * fringe, boughs, ph }
+    // Each tier shades the top of the one below and its hem catches the light. Boughs stand out pale with shade between them.
+    b.sheet({ u, v => s.at(u, v) }, f.by(4, 3, 3), f.by(14, 10, 6), ramp, .{ origin: heart, birth, span: 0.1, sway, kind: scene.BUSH, clump: .Some(heart), closed: true }) { u, v, rng =>
+        let bough = 0.5 - 0.5 * (v * PI * boughs + ph).sin()
+        .{ tone: tint + 0.1 + 0.3 * u + 0.3 * bough * u + (rng.next() - 0.5) * 0.2, ao: (0.45 + 0.4 * u) * (0.7 + 0.5 * bough) }
+    }
+    if !f.full() { return }
+    let count = base.round_up(6.0 + wide * 7.0).to_u32()
+    for j in 0..count {
+        let v = ((j.to_f64() + b.rand()) / count.to_f64()) * 2.0 - 1.0
+        let foot = s.at(0.7 + 0.3 * b.rand(), v)
+        let a = v * PI
+        let axis = base.v3(a.sin() + (b.rand() - 0.5) * 0.5, -0.3 + (b.rand() - 0.5) * 0.4, a.cos() + (b.rand() - 0.5) * 0.5).norm()
+        b.leaf(foot, axis, fringe * (0.7 + 0.3 * b.rand()), 0.3, birth + 0.02 + b.rand() * 0.03, ramp, sway, tint + 0.2 + b.rand() * 0.3, .{ clump: .Some(heart), ao: 0.95, nu: 2 })
+    }
+}
+
+/// A conifer: a straight stem under stacked skirts. Variants are a narrow spruce, a broad fir, and a pine with a bare stem and its crown held high.
+priv fn pine(mut b: scene.mesh.Builder, t: scene.world.TreeSpec, f: Frame) {
+    let shape = t.variant % 3
+    let tall = t.height
+    let wide = t.crown * (if shape == 0 { 0.8 } else { 1.0 })
+    let needles = leafy(mut b, of(PINE_LEAVES, t.variant >> 2))
+    let low = tall * (if shape == 2 { 0.5 } else { 0.12 + 0.12 * b.rand() })
+    let bark = b.ramp(PINE_BARK)
+    trunk(mut b, t, f, tall * 0.94, scene.MIN_R, bark, 4.0)
+    let tiers = f.by(base.round_up((tall - low) * 1.3).min(7.0).max(3.0).to_u32(), 3, 1)
+    let n = tiers.to_f64()
+    for i in 0..tiers {
+        let k = i.to_f64()
+        let y0 = low + ((tall - low) * k) / n
+        // Each skirt starts well inside the one above, so no stem shows between them.
+        let y1 = tall.min(y0 + ((tall - low) / n) * 1.9)
+        let across = wide * (1.0 - 0.8 * (k / n)) * (0.88 + 0.12 * b.rand())
+        tier(mut b, f, y0, y1, across, needles, f.start + 0.12 + (0.14 * k) / n)
+    }
+}
+
+/// Slender and pale-stemmed, with small airy leaf masses strung up the top half. One in eight has turned gold.
+priv fn birch(mut b: scene.mesh.Builder, t: scene.world.TreeSpec, f: Frame) {
+    let tall = t.height
+    let wide = t.crown
+    let leaves = leafy(mut b, of(BIRCH_LEAVES, t.variant >> 2))
+    let low = tall * (0.32 + 0.1 * b.rand())
+    let count = (3.0 + base.round_up(tall * 0.5)).min(6.0)
+    let spin = b.rand() * TAU
+    let step = (tall - low) / count
+    let lobes: Vec<Lobe> = []
+    for i in 0..count.to_u32() {
+        let k = i.to_f64()
+        // Lobes shrink toward the top, so the crown tapers like a flame.
+        let r = wide * (0.52 + 0.16 * b.rand()) * (1.0 - (0.35 * k) / count)
+        let ry = (r * 1.3).min(step * 1.1)
+        lobes.push(Lobe { h: (tall - ry).min(low + step * (k + 0.5)), a: spin + k * 2.4, off: (wide - r) * (0.4 + 0.6 * b.rand()), r, ry })
+    }
+    let bark = b.ramp(BIRCH_BARK)
+    trunk(mut b, t, f, tall * 0.9, scene.MIN_R, bark, 0.0)
+    if f.detail == .Bare {
+        clump(mut b, f.axis((low + tall) / 2.0), base.v3(wide * 0.85, (tall - low) / 2.0, wide * 0.85), leaves, f, breeze(tall * 0.7, wide), f.axis(low), f.start + 0.2, 0)
+        return
+    }
+    crown(mut b, t, f, lobes, [0, 2, 4], leaves, CrownOpt { swell: 1.3, wide, top: tall, core: 0.68, density: 26.0 })
+}
+
+/// A stout stem under a low dome, with long strands hanging from it almost to the ground.
+priv fn willow(mut b: scene.mesh.Builder, t: scene.world.TreeSpec, f: Frame) {
+    let tall = t.height
+    let wide = t.crown
+    let leaves = leafy(mut b, of(WILLOW_LEAVES, t.variant >> 2))
+    let top = tall * 0.8
+    let dome = base.v3(wide * 0.62, tall * 0.2, wide * 0.62)
+    let spin = b.rand() * TAU
+    let bark = b.ramp(WILLOW_BARK)
+    trunk(mut b, t, f, top, (t.girth * 0.4).max(scene.MIN_R), bark, 5.0)
+    if f.detail == .Bare {
+        clump(mut b, f.axis(tall * 0.56), base.v3(wide * 0.86, tall * 0.42, wide * 0.86), leaves, f, breeze(tall * 0.6, wide), f.axis(top), f.start + 0.2, 0)
+        return
+    }
+    clump(mut b, f.axis(top), dome, leaves, f, breeze(top, dome.x), f.axis(top), f.start + 0.2, 16)
+    let strands = f.by(base.round_up(12.0 + wide * 11.0).min(40.0).to_u32(), 10, 10)
+    for j in 0..strands {
+        let a = spin + j.to_f64() * 2.4
+        let from = wide * (0.3 + 0.3 * b.rand())
+        // Strands leave the dome's skin, swing out to near the crown's edge and fall. The wind moves their far ends most, so they stop short of the edge.
+        let to = from.max(wide * (0.74 + 0.2 * b.rand()) - 0.16)
+        let y0 = top + dome.y * 0.8 * (1.0 - (from / dome.x) * (from / dome.x)).sqrt()
+        let y1 = tall * (0.08 + 0.2 * b.rand()) + 0.1
+        let broad = if f.full() { 0.05 + 0.04 * b.rand() } else { 0.16 + 0.08 * b.rand() }
+        let tint = b.rand() * 0.2
+        let across = base.v3(a.cos(), 0.0, -a.sin())
+        let birth = f.start + 0.24 + b.rand() * 0.05
+        b.sheet({ u, v => aside(f.axis(y0 - (y0 - y1) * u.pow(1.6)), a, from + (to - from) * (1.0 - (1.0 - u).pow(2.2))).add_by(across, v * broad * (1.0 - 0.6 * u)) },
+            f.by(5, 3, 3), 1, leaves, .{ origin: f.axis(top), birth, span: 0.12, sway: breeze(y1, to) + 0.05 }) { u, _, _ => .{ tone: tint + 0.25 + 0.5 * u, ao: 0.65 + 0.4 * u } }
+    }
+}
+
+/// A dead tree: a bleached, pointed stem with a few bare limbs.
+priv fn snag(mut b: scene.mesh.Builder, t: scene.world.TreeSpec, f: Frame) {
+    let tall = t.height
+    let bark = b.ramp(SNAG_BARK)
+    let spin = b.rand() * TAU
+    trunk(mut b, t, f, tall * 0.97, (t.girth * 0.22).max(scene.MIN_R), bark, 6.0)
+    if f.detail == .Bare { return }
+    let limbs = f.by(3 + t.variant % 3, 2, 0)
+    for i in 0..limbs {
+        let k = i.to_f64()
+        let h = tall * (0.38 + (0.5 * (k + b.rand())) / limbs.to_f64())
+        let a = spin + k * 2.4
+        let el = 0.35 + 0.6 * b.rand()
+        // As long as it can be without leaving the crown's radius or topping the tree.
+        let len = ((t.crown * 0.95) / el.cos()).min((tall * 0.98 - h) / el.sin()) * (0.6 + 0.4 * b.rand())
+        let dir = base.v3(a.sin() * el.cos(), el.sin(), a.cos() * el.cos())
+        let from = f.axis(h)
+        let to = from.add_by(dir, len)
+        let sway = breeze(h, len)
+        limb(mut b, from, to, (t.girth * 0.38 * (1.0 - h / tall) + 0.02).max(scene.MIN_R), bark, f.start + 0.2 + 0.02 * k, sway)
+        if !f.full() { continue }
+        let mid = from.mix(to, 0.55)
+        let twig = dir.mul(0.5).add_by(base.UP, 0.6).add_by(base.v3(a.cos(), 0.0, -a.sin()), if i % 2 == 1 { 0.4 } else { -0.4 }).norm()
+        limb(mut b, mid, mid.add_by(twig, (0.35 * len).min((tall - (mid.y - t.y)) * 0.9)), scene.MIN_R, bark, f.start + 0.24 + 0.02 * k, sway, 0.0)
+    }
+}
+
+/// A scenery tree. `born` is when its plot arrives.
+pub fn tree(mut b: scene.mesh.Builder, t: scene.world.TreeSpec, detail: Detail, born: f64) {
+    b.hue = base.round_up(t.hue / SCENE_HUE) * SCENE_HUE
+    let f = Frame { foot: base.v3(t.x, t.y, t.z), away: base.v3(t.yaw.sin(), 0.0, t.yaw.cos()), drift: t.height * t.lean.sin(), height: t.height, start: 0.28 + born * 0.6, detail }
+    match t.kind {
+        .Oak => oak(mut b, t, f)
+        .Pine => pine(mut b, t, f)
+        .Birch => birch(mut b, t, f)
+        .Willow => willow(mut b, t, f)
+        .Snag => snag(mut b, t, f)
+    }
+    b.hue = 0.0
+}
+
+// ---- small things ----
+
+/// A leafy shrub of a few low masses. Berry bushes carry bright beads; one plain bush in five is in pale bloom.
+priv fn bush(mut b: scene.mesh.Builder, q: scene.world.PropSpec, f: Frame) {
+    let s = q.size
+    let leaves = leafy(mut b, of(BUSH_LEAVES, q.variant >> 2))
+    let dots: Option<u16> = if q.kind == .Berry { .Some(b.flat(of(BERRIES, q.variant))) } else if q.variant % 5 == 0 { .Some(b.flat("#fff4e0")) } else { .None }
+    let count = f.by(3 + q.variant % 3, 2, 2)
+    let spin = b.rand() * TAU
+    for i in 0..count {
+        let k = i.to_f64()
+        let r = s * (0.5 + 0.12 * b.rand())
+        let ry = r * (0.8 + 0.2 * b.rand())
+        let off = if i == 0 { 0.0 } else { (s * 1.1 - r) * (0.6 + 0.4 * b.rand()) }
+        let c = aside(f.axis(ry * 0.75), spin + k * 2.4, off)
+        let sway = breeze(ry, off) + 0.01
+        clump(mut b, c, base.v3(r, ry, r), leaves, f, sway, f.axis(0.0), f.start + 0.03 * k, base.round_up(20.0 * r * ry).max(6.0).to_u32())
+        let .Some(dot) = dots else { continue }
+        for _ in 0..f.by(5, 2, 2) {
+            let y = 0.9 - 1.1 * b.rand()
+            let ring = (1.0 - y * y).sqrt()
+            let a = b.rand() * TAU
+            // Just under the leaves' tips, so the beads show without leaving the bush.
+            b.bead(c.add(base.v3(ring * a.sin() * r * 0.9, y * ry * 0.9, ring * a.cos() * r * 0.9)), (0.07 * s).max(0.04), dot, c, f.start + 0.1, sway)
+        }
+    }
+}
+
+/// A rosette of arching fronds. One in five is bronze, like bracken late in the year.
+priv fn fern(mut b: scene.mesh.Builder, q: scene.world.PropSpec, f: Frame) {
+    let ramp = leafy(mut b, of(FERNS, q.variant))
+    let spin = b.rand() * TAU
+    for i in 0..f.by(6 + q.variant % 4, 4, 4) {
+        let k = i.to_f64()
+        let a = spin + k * 2.4
+        let axis = base.v3(a.sin(), 0.45 + 0.6 * b.rand(), a.cos()).norm()
+        b.leaf(f.axis(0.03), axis, q.size * (0.7 + 0.25 * b.rand()), 0.2, f.start + 0.01 * k, ramp, 0.02 + 0.03 * q.size, b.rand() * 0.35, .{ nu: f.by(4, 2, 2) })
+    }
+}
+
+/// A clump of tall blades, green to straw to rust.
+priv fn grass(mut b: scene.mesh.Builder, q: scene.world.PropSpec, f: Frame) {
+    let ramp = leafy(mut b, of(GRASSES, q.variant))
+    for i in 0..f.by(9 + q.variant % 6, 4, 4) {
+        let a = b.rand() * TAU
+        let off = 0.12 * q.size * b.rand()
+        let axis = base.v3(a.sin() * (0.12 + 0.3 * b.rand()), 1.0, a.cos() * (0.12 + 0.3 * b.rand())).norm()
+        b.leaf(aside(f.axis(0.02), a, off), axis, q.size * (0.55 + 0.4 * b.rand()), 0.07, f.start + 0.01 * i.to_f64(), ramp, 0.03 + 0.05 * q.size, b.rand() * 0.4, .{ nu: f.by(3, 2, 2) })
+    }
+}
+
+/// Thin upright stems with brown seed heads, and a few narrow blades.
+priv fn reed(mut b: scene.mesh.Builder, q: scene.world.PropSpec, f: Frame) {
+    let s = q.size
+    let stems = b.ramp(REEDS)
+    let blades = leafy(mut b, of(REEDS, q.variant))
+    let heads = b.flat("#6a3a1c")
+    for _ in 0..f.by(4 + q.variant % 4, 2, 2) {
+        let a = b.rand() * TAU
+        let off = 0.14 * s * b.rand()
+        let tall = s * (0.7 + 0.28 * b.rand())
+        let foot = aside(f.axis(0.0), a, off)
+        let sway = 0.03 + 0.04 * s
+        let stem = [0.0f64, 0.5, 1.0].map { u => scene.mesh.Node { p: bent(foot, a, s, tall, u), t: base.UP, r: scene.MIN_R, birth: f.start + 0.1 * u, sway: sway * u } }
+        b.tube(stem, stems, .{ span: 0.06, sides: 4 })
+        let head = [0.8f64, 0.97].map { u => scene.mesh.Node { p: bent(foot, a, s, tall, u), t: base.UP, r: 0.06, birth: f.start + 0.1, sway: sway * u } }
+        b.tube(head, heads, .{ span: 0.06, sides: 5, origin: .Some(bent(foot, a, s, tall, 0.8)) })
+        if f.full() { b.leaf(foot, base.v3((a + 2.0).sin() * 0.25, 1.0, (a + 2.0).cos() * 0.25).norm(), tall * 0.6, 0.05, f.start, blades, sway, b.rand() * 0.3, .{ nu: 3 }) }
+    }
+}
+/// The point at the share `u` of a reed's height. It bends over a little toward `a`.
+priv fn bent(foot: base.V3, a: f64, size: f64, tall: f64, u: f64) -> base.V3 { aside(foot.add_by(base.UP, tall * u), a, 0.1 * size * u * u) }
+
+/// A few capped mushrooms. A ring of them shares one colour.
+priv fn mushroom(mut b: scene.mesh.Builder, q: scene.world.PropSpec, f: Frame) {
+    let s = q.size
+    let cap = b.ramp(CAPS[q.variant.to_u64() % 5])
+    let stalk = b.ramp(STALK)
+    for k in 0..f.by(2 + q.variant % 4, 1, 1) {
+        let a = b.rand() * TAU
+        let off = if k == 0 { 0.0 } else { s * 0.7 * b.rand().sqrt() }
+        let wide = s * (if k == 0 { 0.6 } else { 0.3 + 0.3 * b.rand() })
+        let tall = wide * (1.0 + b.rand())
+        let foot = aside(f.axis(0.0), a, off)
+        let top = foot.add_by(base.UP, tall)
+        if f.full() {
+            let r = (wide * 0.24).max(scene.MIN_R)
+            b.tube([scene.mesh.Node { p: foot, t: base.UP, r, birth: f.start, sway: 0.0 }, scene.mesh.Node { p: top, t: base.UP, r, birth: f.start + 0.03, sway: 0.0 }], stalk, .{ span: 0.05, sides: 5 })
+        }
+        // A dome that curls under at its rim, pale there and deep in colour on top.
+        b.sheet({ u, v => aside(top.add_by(base.UP, wide * 0.6 * ((u * 1.9).cos() - 0.2)), v * PI, wide * (u * 1.9).sin()) }, f.by(4, 2, 2), f.by(8, 6, 6), cap,
+            .{ origin: foot, birth: f.start + 0.04, span: 0.08, sway: 0.0, kind: scene.SOLID, closed: true }) { u, _, rng => .{ tone: 0.3 + 0.35 * (1.0 - u) + (if u > 0.8 { 0.4 } else { 0.0 }) + rng.next() * 0.1, ao: 0.75 + 0.3 * (1.0 - u) } }
+    }
+}
+
+/// The look of stone: lighter and, on mossy rock, greener toward the top, with a little grain.
+priv fn stony(u: f64, mut rng: base.Rng) -> scene.mesh.Tone { .{ tone: 0.3 + 0.5 * (1.0 - u) + (rng.next() - 0.5) * 0.25, ao: 0.7 + 0.35 * (1.0 - u) } }
+priv fn rock_ramp(mut b: scene.mesh.Builder, q: scene.world.PropSpec) -> u16 { b.ramp(ROCKS[q.variant.to_u64() % 4]) }
+
+/// A half-buried boulder. One in four is capped with moss.
+priv fn boulder(mut b: scene.mesh.Builder, q: scene.world.PropSpec, f: Frame) {
+    let s = q.size
+    let ry = s * (0.55 + 0.25 * b.rand())
+    let size = base.v3(s, ry, s * (0.7 + 0.3 * b.rand()))
+    let rock = rock_ramp(mut b, q)
+    lump(mut b, f.axis(ry * 0.55), size, f.by(5, 3, 3), f.by(9, 6, 6), rock, LumpOpt { origin: f.axis(0.0), birth: f.start, rough: 0.3, yaw: q.yaw }) { u, _, rng => stony(u, mut rng) }
+}
+
+/// A scatter of small stones.
+priv fn stones(mut b: scene.mesh.Builder, q: scene.world.PropSpec, f: Frame) {
+    let s = q.size
+    let rock = rock_ramp(mut b, q)
+    for k in 0..f.by(3 + q.variant % 4, 2, 2) {
+        let a = b.rand() * TAU
+        let off = s * 0.85 * b.rand().sqrt()
+        let r = s * (0.15 + 0.2 * b.rand())
+        let ry = r * (0.5 + 0.3 * b.rand())
+        let size = base.v3(r, ry, r * (0.7 + 0.3 * b.rand()))
+        let yaw = b.rand() * TAU
+        lump(mut b, aside(f.axis(ry * 0.55), a, off), size, 3, f.by(6, 5, 5), rock, LumpOpt { origin: f.axis(0.0), birth: f.start + 0.01 * k.to_f64(), rough: 0.3, yaw }) { u, _, rng => stony(u, mut rng) }
+    }
+}
+
+/// A standing stone: tall, flat, facing the middle of its ring.
+priv fn menhir(mut b: scene.mesh.Builder, q: scene.world.PropSpec, f: Frame) {
+    let s = q.size
+    let across = s * (0.2 + 0.06 * b.rand())
+    let size = base.v3(across, s * 0.52, s * (0.11 + 0.04 * b.rand()))
+    let rock = rock_ramp(mut b, q)
+    lump(mut b, f.axis(s * 0.48), size, f.by(6, 3, 3), f.by(8, 6, 6), rock, LumpOpt { origin: f.axis(0.0), birth: f.start, rough: 0.28, yaw: q.yaw }) { u, _, rng => stony(u, mut rng) }
+}
+
+/// A disc of pale heartwood closing a cut end, with a ring or two of grain.
+priv fn cut_end(mut b: scene.mesh.Builder, c: base.V3, n: base.V3, r: f64, birth: f64) {
+    let side = n.perp()
+    let up = n.cross(side)
+    let wood = b.ramp(HEARTWOOD)
+    b.sheet({ u, v => c.add_by(side, r * u * (v * PI).cos()).add_by(up, r * u * (v * PI).sin()) }, 2, 8, wood,
+        .{ origin: c, birth, span: 0.05, sway: 0.0, kind: scene.SOLID, clump: .Some(c.sub(n)), closed: true }) { u, _, _ => .{ tone: if u == 0.5 { 0.35 } else { 0.75 }, ao: 1.0 } }
+}
+
+/// A fallen log. Odd variants are old and mossy along the top.
+priv fn log(mut b: scene.mesh.Builder, q: scene.world.PropSpec, f: Frame) {
+    let s = q.size
+    let r = (s * (0.13 + 0.04 * b.rand())).min(0.2)
+    let dir = base.v3(q.yaw.sin(), 0.0, q.yaw.cos())
+    let c = f.axis(r * 0.8)
+    let steps = f.by(4, 1, 1)
+    let nodes: Vec<scene.mesh.Node> = []
+    for i in 0..steps + 1 {
+        let k = i.to_f64() / steps.to_f64()
+        nodes.push(.{ p: c.add_by(dir, s * (k * 2.0 - 1.0)), t: dir, r: r * (1.0 - 0.15 * k), birth: f.start, sway: 0.0 })
+    }
+    let bark = b.ramp(OAK_BARK)
+    b.tube(nodes, bark, .{ span: 0.08, ridges: if f.full() { 6.0 } else { 0.0 }, amp: 0.12, sides: f.by(0, 5, 5) })
+    if !f.full() { return }
+    cut_end(mut b, nodes[0].p, dir.mul(-1.0), r, f.start + 0.02)
+    cut_end(mut b, nodes[steps.to_u64()].p, dir, r * 0.85, f.start + 0.02)
+    if q.variant % 2 == 0 { return }
+    let moss = b.ramp(MOSS)
+    for _ in 0..4 {
+        let along = c.add_by(dir, s * (b.rand() * 1.5 - 0.75))
+        lump(mut b, along.add_by(base.UP, r * 0.6), base.v3(s * 0.2, r * 0.6, r * 1.05), 3, 6, moss,
+            LumpOpt { origin: c, birth: f.start + 0.05, kind: scene.BUSH, clump: .Some(along), rough: 0.3, yaw: q.yaw + PI / 2.0 }) { u, _, rng => .{ tone: 0.3 + 0.5 * (1.0 - u) + rng.next() * 0.2, ao: 0.7 + 0.4 * (1.0 - u) } }
+    }
+}
+
+/// What is left of a felled tree: a squat stem on spread roots with a pale cut top.
+priv fn stump(mut b: scene.mesh.Builder, q: scene.world.PropSpec, f: Frame) {
+    let s = q.size
+    let tall = s * (0.8 + 0.5 * b.rand())
+    let nodes: Vec<scene.mesh.Node> = []
+    for h in [-0.1f64, tall * 0.5, tall] {
+        if h == tall * 0.5 && !f.full() { continue }
+        nodes.push(.{ p: f.axis(h), t: base.UP, r: s * (1.0 - 0.15 * (h / tall).max(0.0)), birth: f.start, sway: 0.0 })
+    }
+    let bark = b.ramp(OAK_BARK)
+    b.tube(nodes, bark, .{ span: 0.08, ridges: if f.full() { 5.0 } else { 0.0 }, amp: 0.1, roots: if f.full() { 4.0 } else { 0.0 }, foot: q.y, sides: f.by(0, 5, 5) })
+    cut_end(mut b, f.axis(tall), base.UP, s * 0.85, f.start + 0.02)
+}
+
+/// A small thing on a plot. `born` is when its plot arrives.
+pub fn prop(mut b: scene.mesh.Builder, q: scene.world.PropSpec, detail: Detail, born: f64) {
+    b.hue = base.round_up(q.hue / SCENE_HUE) * SCENE_HUE
+    let f = Frame { foot: base.v3(q.x, q.y, q.z), start: 0.36 + born * 0.5, detail }
+    match q.kind {
+        .Bush => bush(mut b, q, f)
+        .Berry => bush(mut b, q, f)
+        .Fern => fern(mut b, q, f)
+        .Grass => grass(mut b, q, f)
+        .Reed => reed(mut b, q, f)
+        .Mushroom => mushroom(mut b, q, f)
+        .Boulder => boulder(mut b, q, f)
+        .Stones => stones(mut b, q, f)
+        .Log => log(mut b, q, f)
+        .Stump => stump(mut b, q, f)
+        .Menhir => menhir(mut b, q, f)
+    }
+    b.hue = 0.0
+}

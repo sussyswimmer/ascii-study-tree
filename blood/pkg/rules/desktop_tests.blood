@@ -1,0 +1,472 @@
+namespace rules.desktop
+
+@derive(std.Json)
+priv struct WantKeys { text: str, other: Option<str>, mac: Option<str>, types: Option<str> }
+@derive(std.Json)
+priv struct WantQuiet { value: str, ok: Option<str> = .None, why: Option<str> = .None }
+@derive(std.Json)
+priv struct WantRow { action: str, keys: str, problem: Option<str> }
+@derive(std.Json)
+priv struct Said { ok: Option<str> = .None, why: Option<str> = .None }
+@derive(std.Json)
+priv struct WantLaunch { settings: Map<str, str>, mac: bool, rows: Vec<WantRow>, action: str, typed: str, change: Said, link: Said }
+@derive(std.Json)
+priv struct WantSystem { tray: bool, installed: bool, atLogin: bool, mac: bool, stays: bool, titlesList: str }
+@derive(std.Json)
+priv struct WantDesktop { tray: bool, on: bool, available: bool, moved: bool, widget: bool, close: bool, plant: bool, goal: bool, streak: bool, quiet: str, mac: bool, list: Option<str> }
+@derive(std.Json)
+priv struct WantOn { settings: Map<str, str>, system: WantSystem, want: WantDesktop }
+@derive(std.Json)
+priv struct Want { keys: Vec<WantKeys>, quiet: Vec<WantQuiet>, launches: Vec<WantLaunch>, desktops: Vec<WantOn> }
+
+priv fn want() -> Want needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/desktop.json")?)? }
+
+/// Combinations that other programs on a computer have.
+const OTHER_APPS: [str; 9] = ["Ctrl+Alt+Delete", "Alt+Tab", "Alt+F4", "Win+L", "Ctrl+Alt+P", "Cmd+Space", "Cmd+Tab", "Cmd+Q", "Cmd+Ctrl+Opt+P"]
+
+/// A system that holds hotkeys, where other apps have some already. It writes them as `mac` says.
+priv struct Fake { held: Vec<(rules.HotkeyAction, str)>, elsewhere: Vec<str>, mac: bool }
+
+priv fn fake(elsewhere: [str]) -> Fake {
+    let all: Vec<str> = []
+    for e in elsewhere { all.push(e.clone()) }
+    Fake { held: [], elsewhere: move all, mac: false }
+}
+
+priv fn Fake.answer(mut f: rules.desktop.Fake, ask: Ask) -> Option<str> {
+    match ask {
+        .LetGo(k) => {
+            let text = k.text(f.mac)
+            let before = f.held.len()
+            f.held.retain { h => h.1 != text }
+            assert f.held.len() == before - 1
+            .None
+        }
+        .Hold { action, keys } => {
+            let text = keys.text(f.mac)
+            for h in f.held { assert h.1 != text }
+            if f.mac && us_mac_types(keys) is .Some(typed) { return .Some(types_only(typed)) }
+            for e in f.elsewhere { if e == text { return .Some(TAKEN) } }
+            f.held.push((action, text))
+            .None
+        }
+    }
+}
+
+priv fn Fake.holds(f: rules.desktop.Fake) -> str {
+    let parts: Vec<str> = []
+    for h in f.held { parts.push("${h.0.word()} ${h.1}") }
+    std.text.join(parts, ", ")
+}
+
+priv fn saved_keys(pairs: [(str, str)]) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    for p in pairs { m.insert(p.0.clone(), p.1.clone()) }
+    m
+}
+
+/// "" when the change went through, or what was said.
+priv fn changed(mut t: Table, mut system: Fake, a: rules.HotkeyAction, keys: str) -> str {
+    try { t.change(a, keys, { ask => system.answer(ask) }, { _ => .None })?; "" } catch { rules.names.Refused { message } => message }
+}
+
+/// The keys held for the link, or what was said.
+priv fn linked(mut t: Table, mut system: Fake) -> str {
+    try { t.hold_link({ ask => system.answer(ask) })? } catch { rules.names.Refused { message } => message }
+}
+
+test "hotkeys read and write as the page has them" {
+    provide { std.sys.Host } {
+        let want = want()?
+        assert want.keys.len() == 800
+        for w in want.keys {
+            assert hotkey_text(w.text, false) == w.other
+            assert hotkey_text(w.text, true) == w.mac
+            if parse_keys(w.text) is .Some(k) {
+                assert us_mac_types(k) == w.types
+                assert parse_keys(k.text(true)) == .Some(k)
+                assert parse_keys(k.text(false)) == .Some(k)
+            }
+        }
+        for w in want.quiet { assert is_quiet_value(w.value) == (w.ok is .Some(_)) }
+    }
+}
+
+test "a launch and a change as the page has them" {
+    provide { std.sys.Host } {
+        let want = want()?
+        assert want.launches.len() == 200
+        for w in want.launches {
+            let system = fake(OTHER_APPS)
+            system.mac = w.mac
+            let t = Table.new(w.mac)
+            t.load(w.settings, { ask => system.answer(ask) })
+            let rows = t.hotkeys()
+            for i in 0..4u64 {
+                assert rows[i].action.word() == w.rows[i].action
+                assert rows[i].keys == w.rows[i].keys
+                assert rows[i].problem == w.rows[i].problem
+            }
+            let .Some(action) = rules.parse_hotkey_action(w.action) else { assert false; return }
+            let other = Table.new(w.mac)
+            let theirs = fake(OTHER_APPS)
+            theirs.mac = w.mac
+            other.load(w.settings, { ask => theirs.answer(ask) })
+            let said = changed(mut t, mut system, action, w.typed)
+            assert said == (w.change.why ?? "")
+            if w.change.ok is .Some(text) { assert t.rows[index_of(action)].keys == text }
+            let link = linked(mut other, mut theirs)
+            if w.link.why is .Some(why) {
+                // Saved text that is no hotkey counts as no keys here, where the page names what is wrong with it.
+                let no_text = w.rows[3].keys != "" && parse_keys(w.rows[3].keys) is .None
+                assert no_link(if no_text { bad_keys(w.mac) } else { link.clone() }) == why
+                assert !no_text || link == NO_LINK_KEYS
+            } else {
+                let .Some(k) = parse_keys(link) else { assert false; return }
+                assert k.text(w.mac) == (w.link.ok ?? "")
+            }
+        }
+    }
+}
+
+test "the desktop as the page has it" {
+    provide { std.sys.Host } {
+        let want = want()?
+        assert want.desktops.len() == 60
+        for c in want.desktops {
+            let .Some(list) = rules.parse_titles_list(c.system.titlesList) else { assert false; return }
+            let here = Here { tray: c.system.tray, installed: c.system.installed, at_login: c.system.atLogin, mac: c.system.mac, stays: c.system.stays, titles_list: list }
+            let rows = Table.new(c.system.mac).hotkeys()
+            let d = desktop_from(c.settings, here, rows)
+            let w = c.want.clone()
+            assert d.tray == w.tray && d.mac == w.mac && d.hotkeys.len() == 4
+            assert d.autostart == rules.Autostart { on: w.on, available: w.available, move_first: w.moved }
+            assert d.widget_on == w.widget && d.close_to_tray == w.close
+            assert d.notify == rules.Notify { plant: w.plant, goal: w.goal, streak: w.streak, quiet: w.quiet }
+            let word: Option<str> = if d.titles_list is .Some(l) { .Some(l.word()) } else { .None }
+            assert word == w.list
+        }
+    }
+}
+
+test "a hotkey needs a key and a modifier" {
+    for p in [("Ctrl+Alt+G", "Ctrl+Alt+G"), ("alt + control + g", "Ctrl+Alt+G"), ("Shift+Ctrl+KeyT", "Ctrl+Shift+T"), ("Alt+Digit1", "Alt+1"), ("Win+Space", "Win+Space"),
+        ("Cmd+Opt+G", "Alt+Win+G"), ("Ctrl+ArrowUp", "Ctrl+Up"), ("Ctrl+Return", "Ctrl+Enter"), ("Ctrl+pagedown", "Ctrl+PageDown"), ("F9", "F9"), ("Shift+F5", "Shift+F5"),
+        ("Ctrl+F24", "Ctrl+F24"), ("Ctrl+F", "Ctrl+F"), ("Control+KeyG", "Ctrl+G"), ("Alt+Digit4", "Alt+4"), ("Meta+Shift+ArrowUp", "Shift+Win+Up"), ("shift+f24", "Shift+F24"),
+        ("Ctrl+pageup", "Ctrl+PageUp"), ("Ctrl+Alt+Return", "Ctrl+Alt+Enter")] {
+        assert "${p.0} ${hotkey_text(p.0, false) ?? "none"}" == "${p.0} ${p.1}"
+    }
+    for bad in ["", "+", "G", "Shift+G", "Space", "Ctrl", "Ctrl+Alt", "Ctrl+", "Ctrl++", "+G", "Ctrl+G+Alt", "Ctrl+Ctrl+G", "Ctrl+Escape", "Ctrl+,", "Ctrl+;", "Ctrl+Numpad1", "F0", "F25",
+        "F01", "F09", "F+1", "Ctrl+\u{e9}", "Hyper+G", "Ctrl+Key", "Ctrl+GG", "Ctrl+\u{4e2d}", "Ctrl+constructor", "constructor+G"] {
+        assert hotkey_text(bad, false) is .None
+    }
+}
+
+test "opt alone types on a mac" {
+    for text in ["Opt+G", "Opt+Shift+G", "Opt+1", "Shift+Opt+0"] {
+        let .Some(k) = parse_keys(text) else { assert false; return }
+        assert types_on_mac(k)
+    }
+    for text in ["Cmd+Opt+G", "Ctrl+Opt+G", "Cmd+Shift+G", "Ctrl+G", "Opt+Space", "Opt+Up", "Opt+F5", "F5"] {
+        let .Some(k) = parse_keys(text) else { assert false; return }
+        assert !types_on_mac(k)
+    }
+    assert types_only("\u{a9}") == "On this keyboard it types \u{a9}."
+}
+
+/// A US keyboard with some of its keys printed otherwise.
+priv fn printed_on(other: [(u32, u8)], at: u32) -> Option<u32> {
+    for o in other { if o.0 == at { return .Some(o.1.to_u32()) } }
+    for p in places() {
+        if p.at == at { return .Some(if p.us >= 'A' && p.us <= 'Z' { p.us.to_u32() + 32 } else { p.us.to_u32() }) }
+    }
+    .None
+}
+
+priv fn code_of(p: Option<Place>) -> str { if p is .Some(at) { "${at.at} ${at.code()}" } else { "none" } }
+
+test "a mac finds the letter on the user's keyboard" {
+    let none: Vec<(u32, u8)> = []
+    assert places().len() == 47
+    for p in places() { assert place_of(p.us, { at => printed_on(none, at) }) == .Some(p) }
+    assert places()[39].code() == "Semicolon" && places()[46].code() == "Backquote" && places()[17].code() == "Digit1"
+    // French: A and Q change places, M is where a US keyboard has its semicolon, and the digits need Shift.
+    let french: Vec<(u32, u8)> = [(0x00, 'q'), (0x0c, 'a'), (0x29, 'm'), (0x2e, ','), (0x12, '&')]
+    assert code_of(place_of('A', { at => printed_on(french, at) })) == "12 KeyQ"
+    assert code_of(place_of('Q', { at => printed_on(french, at) })) == "0 KeyA"
+    assert code_of(place_of('M', { at => printed_on(french, at) })) == "41 Semicolon"
+    assert code_of(place_of('1', { at => printed_on(french, at) })) == "18 Digit1"
+    // No layout to read, or one with no Latin letters: the US place.
+    assert code_of(place_of('G', { _ => .None })) == "5 KeyG"
+    // Recorded by its place, saved by its letter.
+    for p in [("Cmd+Opt+KeyQ", "Cmd+Opt+A"), ("Cmd+Opt+KeyA", "Cmd+Opt+Q"), ("Cmd+Opt+Digit1", "Cmd+Opt+Digit1"), ("Cmd+Opt+Q", "Cmd+Opt+Q"), ("Cmd+Opt+Space", "Cmd+Opt+Space"), ("F5", "F5"), ("", "")] {
+        assert letter_at_place(p.0, { at => printed_on(french, at) }) == p.1
+    }
+    assert letter_at_place("Ctrl+KeyG", { _ => .None }) == "Ctrl+KeyG"
+}
+
+test "each system writes it its own way and reads it back" {
+    let .Some(k) = parse_keys("Shift+Win+Alt+Ctrl+F3") else { assert false; return }
+    assert k.text(false) == "Ctrl+Alt+Shift+Win+F3"
+    assert k.text(true) == "Cmd+Ctrl+Opt+Shift+F3"
+    assert parse_keys(k.text(true)) == .Some(k)
+    assert hotkey_text("Cmd+Opt+G", true) == .Some("Cmd+Opt+G")
+    assert hotkey_text("Shift+Win+Alt+Ctrl+g", true) == .Some("Cmd+Ctrl+Opt+Shift+G")
+    for name in NAMED {
+        let .Some(n) = parse_keys("Ctrl+Alt+Shift+Win+$name") else { assert false; return }
+        assert n.key_name() == name
+    }
+}
+
+test "the defaults take one combination" {
+    let system = fake([])
+    let t = Table.new(false)
+    t.load(Map.new(), { ask => system.answer(ask) })
+    assert system.holds() == "toggle Ctrl+Alt+G"
+    assert t.rows[0].keys == "Ctrl+Alt+G" && t.rows[1].keys == "" && t.rows[2].keys == ""
+    // The link's shows its keys and leaves them to other apps until a session is locked.
+    assert t.rows[3].keys == "Ctrl+Alt+Shift+U"
+    for r in t.rows { assert r.problem is .None }
+    let mac = Table.new(true)
+    let theirs = fake([])
+    theirs.mac = true
+    mac.load(Map.new(), { ask => theirs.answer(ask) })
+    assert theirs.holds() == "toggle Cmd+Opt+G" && mac.rows[3].keys == "Cmd+Opt+Shift+U"
+}
+
+test "the link's is held only while a session is locked" {
+    let system = fake(["Ctrl+Alt+T"])
+    let t = Table.new(false)
+    t.load(Map.new(), { ask => system.answer(ask) })
+    assert linked(mut t, mut system) == "Ctrl+Alt+Shift+U"
+    assert system.holds() == "toggle Ctrl+Alt+G, link Ctrl+Alt+Shift+U"
+    // Asked twice, it is held once.
+    assert linked(mut t, mut system) == "Ctrl+Alt+Shift+U"
+    // Settings records another during the session, and it takes the place of this one.
+    t.pause({ ask => system.answer(ask) })
+    assert system.holds() == ""
+    assert changed(mut t, mut system, .Link, "Ctrl+Alt+L") == ""
+    assert !t.resume({ ask => system.answer(ask) })
+    assert system.holds() == "link Ctrl+Alt+L, toggle Ctrl+Alt+G"
+    t.free_link({ ask => system.answer(ask) })
+    assert system.holds() == "toggle Ctrl+Alt+G"
+    // Changed with no session: tried, saved and let go again.
+    assert changed(mut t, mut system, .Link, "Ctrl+Alt+T") == TAKEN
+    assert changed(mut t, mut system, .Link, "Ctrl+Alt+M") == ""
+    assert system.holds() == "toggle Ctrl+Alt+G"
+    assert changed(mut t, mut system, .Open, "Ctrl+Alt+M") == "Unlock the link already uses it."
+    // With no keys, no session can be locked.
+    assert changed(mut t, mut system, .Link, "") == ""
+    assert linked(mut t, mut system) == NO_LINK_KEYS
+    assert !t.link && t.rows[3].problem is .None
+    // Nor with keys another app has, which is found out only then.
+    t.load(saved_keys([("hotkey.link", "Ctrl+Alt+T")]), { ask => system.answer(ask) })
+    assert t.rows[3].problem is .None
+    assert linked(mut t, mut system) == TAKEN
+    assert t.rows[3].problem == .Some(TAKEN)
+    assert system.holds() == "toggle Ctrl+Alt+G"
+}
+
+test "a change is held, then saved, then the old one goes" {
+    let system = fake([])
+    let t = Table.new(false)
+    t.load(Map.new(), { ask => system.answer(ask) })
+    let asked: Vec<str> = []
+    let saved: Vec<str> = []
+    let refused = try { t.change(.Toggle, "alt+shift+f", { ask => asked.push("$ask"); system.answer(ask) }, { text => saved.push(text.clone()); .None })?; false } catch { rules.names.Refused { .. } => true }
+    assert !refused && saved.len() == 1 && saved[0] == "Alt+Shift+F"
+    assert asked.len() == 2
+    assert system.holds() == "toggle Alt+Shift+F"
+    // While the save runs both are held: a save that fails lets go of the new one alone.
+    let held: Vec<str> = []
+    let why = try { t.change(.Toggle, "Ctrl+Alt+Z", { ask => held.push(system.holds()); system.answer(ask) }, { _ => .Some("No.") })?; "" } catch { rules.names.Refused { message } => message }
+    assert why == "No." && held.len() == 2 && held[1] == "toggle Alt+Shift+F, toggle Ctrl+Alt+Z"
+    // Unset.
+    assert changed(mut t, mut system, .Toggle, " ") == ""
+    assert system.holds() == "" && t.rows[0].keys == ""
+}
+
+test "a refusal leaves the old one working" {
+    let system = fake(["Ctrl+Alt+T"])
+    let t = Table.new(false)
+    t.load(saved_keys([("hotkey.widget", "Ctrl+Alt+W")]), { ask => system.answer(ask) })
+    let before = t.clone()
+    let held = system.holds()
+    for c in [("Ctrl+Alt+T", TAKEN), ("Ctrl+Alt+W", "Toggle widget already uses it."), ("T", "Use a letter, digit, function key or named key with Ctrl, Alt or Win.")] {
+        let saves: u64 = 0
+        let why = try { t.change(.Toggle, c.0, { ask => system.answer(ask) }, { _ => saves += 1; .None })?; "" } catch { rules.names.Refused { message } => message }
+        assert why == c.1 && saves == 0
+        assert t == before && system.holds() == held
+    }
+    // A save that fails rolls the registration back.
+    for keys in ["Ctrl+Alt+Y", ""] {
+        let why = try { t.change(.Toggle, keys, { ask => system.answer(ask) }, { _ => .Some("The disk is full.") })?; "" } catch { rules.names.Refused { message } => message }
+        assert why == "The disk is full."
+        assert t == before && system.holds() == held
+    }
+}
+
+test "one refused at launch stays saved and can be tried again" {
+    let system = fake(["Ctrl+Alt+K"])
+    let t = Table.new(false)
+    let saved = saved_keys([("hotkey.toggle", "Ctrl+Alt+K"), ("hotkey.open", "Ctrl+Alt+O"), ("hotkey.widget", "Alt+Ctrl+O"), ("hotkey.link", "Alt+Ctrl+O")])
+    t.load(saved, { ask => system.answer(ask) })
+    assert t.rows[0].keys == "Ctrl+Alt+K" && t.rows[0].problem == .Some(TAKEN)
+    assert t.rows[1].problem is .None
+    assert t.rows[2].problem == .Some("Open garden already uses it.")
+    assert system.holds() == "open Ctrl+Alt+O"
+    // The other app has quit.
+    system.elsewhere = []
+    assert changed(mut t, mut system, .Toggle, "Ctrl+Alt+K") == ""
+    assert t.rows[0].problem is .None && system.held.len() == 2
+    // The same keys again change nothing.
+    assert changed(mut t, mut system, .Toggle, "Ctrl+Alt+K") == ""
+    assert system.held.len() == 2
+    // Loading again (after an import) lets go of what was held.
+    t.load(saved, { ask => system.answer(ask) })
+    assert system.held.len() == 2
+}
+
+test "recording lets every hotkey go and takes them back" {
+    let system = fake([])
+    let t = Table.new(false)
+    t.load(saved_keys([("hotkey.widget", "Ctrl+Alt+W")]), { ask => system.answer(ask) })
+    let before = t.clone()
+    let held = system.holds()
+    assert held == "toggle Ctrl+Alt+G, widget Ctrl+Alt+W"
+    // Cancelled. Twice over changes nothing.
+    t.pause({ ask => system.answer(ask) })
+    t.pause({ ask => system.answer(ask) })
+    assert system.holds() == "" && t.rows[2].keys == "Ctrl+Alt+W"
+    assert !t.resume({ ask => system.answer(ask) })
+    assert !t.resume({ ask => system.answer(ask) })
+    assert t == before && system.holds() == held
+    // Another row's keys, recorded: refused by name, and all work as before.
+    t.pause({ ask => system.answer(ask) })
+    assert changed(mut t, mut system, .Toggle, "Ctrl+Alt+W") == "Toggle widget already uses it."
+    let _ = t.resume({ ask => system.answer(ask) })
+    assert t == before && system.holds() == held
+    // New keys: the old ones do not come back.
+    t.pause({ ask => system.answer(ask) })
+    assert changed(mut t, mut system, .Toggle, "Ctrl+Alt+Y") == ""
+    let _ = t.resume({ ask => system.answer(ask) })
+    assert system.holds() == "toggle Ctrl+Alt+Y, widget Ctrl+Alt+W"
+    // Unset, and another app takes the other one while they are free.
+    t.pause({ ask => system.answer(ask) })
+    assert changed(mut t, mut system, .Toggle, "") == ""
+    system.elsewhere.push("Ctrl+Alt+W")
+    assert t.resume({ ask => system.answer(ask) })
+    assert system.holds() == "" && t.rows[0].problem is .None
+    assert t.rows[2].keys == "Ctrl+Alt+W" && t.rows[2].problem == .Some(TAKEN)
+}
+
+test "saved text that is no hotkey is kept with its problem" {
+    let system = fake([])
+    let t = Table.new(true)
+    t.load(saved_keys([("hotkey.toggle", "G"), ("hotkey.open", "G"), ("hotkey.link", "")]), { ask => system.answer(ask) })
+    assert system.holds() == "" && t.rows[1].keys == "G"
+    assert t.rows[1].problem == .Some("Use a letter, digit, function key or named key with Cmd, Ctrl or Opt.")
+    assert t.rows[3].keys == "" && t.rows[3].problem is .None
+}
+
+test "the row says who has it" {
+    assert refusal("HotKey already registered: HotKey {..}") == TAKEN
+    assert refusal("Unknown VKCode for F24") == REFUSED
+    assert refusal("RegisterEventHotKey failed for KeyX") == TAKEN
+    assert refusal("Unknown scancode for F21") == REFUSED
+    assert no_link(NO_LINK_KEYS) == "The hotkey that unlocks the link does not work. It has no keys. Set another in Settings."
+    for own in ["hotkey.toggle", "hotkey.x", "widget.on", "close.told", "notify.streak.day"] { assert is_own_setting(own) }
+    for free in ["close.tray", "notify.streak", "hotkey", "widget"] { assert !is_own_setting(free) }
+}
+
+// ---- notifications ----
+
+const ALL: Prefs = Prefs { plant: true, goal: true, streak: true, quiet: .None }
+
+priv fn quiet(text: str) -> Prefs { Prefs { quiet: parse_quiet(text), ..ALL } }
+
+test "quiet hours are two different times" {
+    for good in ["22:00-08:00", "00:00-23:59", "12:30-12:31"] { assert parse_quiet(good) is .Some(_) }
+    for bad in ["", "22:00", "22:00-", "-08:00", "22:00-22:00", "24:00-08:00", "22:60-08:00", "9:00-17:00", "22:00-08:00-09:00", "22:00 - 08:00", "+2:00-08:00", "22-08"] {
+        assert parse_quiet(bad) is .None
+    }
+    assert is_quiet_value("") && !is_quiet_value("22:00")
+}
+
+test "quiet hours may run past midnight" {
+    let .Some(night) = parse_quiet("22:00-08:00") else { assert false; return }
+    for m in [1320i64, 1439, 0, 479] { assert night.covers(m) }
+    for m in [480i64, 1319] { assert !night.covers(m) }
+    let .Some(day) = parse_quiet("09:00-17:00") else { assert false; return }
+    assert day.covers(540) && !day.covers(1020) && !day.covers(0)
+}
+
+test "plant and goal wait for the garden to be out of sight" {
+    let kinds: [Note; 3] = [.Plant, .Goal, .Visitor]
+    for kind in kinds {
+        assert ALL.allows(kind, 600, false) && !ALL.allows(kind, 600, true)
+        assert !quiet("09:00-11:00").allows(kind, 600, false) && quiet("09:00-10:00").allows(kind, 600, false)
+    }
+    assert !Prefs { plant: false, ..ALL }.allows(.Plant, 600, false)
+    assert !Prefs { plant: false, ..ALL }.allows(.Visitor, 600, false)
+    assert !Prefs { goal: false, ..ALL }.allows(.Goal, 600, false)
+    // The note about the tray follows a close, whatever is in front, but not in quiet hours.
+    assert ALL.allows(.Hidden, 600, true) && !quiet("09:00-11:00").allows(.Hidden, 600, false)
+    assert hidden_text(false) == "Tilth is still running in the tray." && hidden_text(true) == "Tilth is still running in the menu bar."
+    assert Prefs.of(rules.Notify { plant: true, goal: false, streak: true, quiet: "" }) == Prefs { goal: false, ..ALL }
+}
+
+test "the streak is looked at once a day from eight" {
+    let day = "2026-12-23"
+    assert !ALL.risk_time(1199, day, .None) && ALL.risk_time(1200, day, .None)
+    assert ALL.risk_time(1439, day, .Some("2026-12-22")) && !ALL.risk_time(1260, day, .Some(day.clone()))
+    assert !Prefs { streak: false, ..ALL }.risk_time(1260, day, .None)
+}
+
+test "the streak is at risk only with a goal unmet" {
+    assert risk_text(2880, 7200, 6, 0) == .Some("1:12 left today to keep your 6-day streak.")
+    assert risk_text(3599, 3600, 1, 1) == .Some("0:01 left today to keep your 1-day streak. Your weekly freeze will cover a miss.")
+    assert risk_text(0, 7200, 0, 1) is .None
+    assert risk_text(0, 0, 5, 1) is .None
+    assert risk_text(7200, 7200, 5, 1) is .None
+}
+
+test "a plant is told as the garden tells it" {
+    assert plant_text("clover", .Common, false) == "Planted a clover."
+    assert plant_text("moonflower", .Rare, true) == "New species: Moonflower. Rare."
+    assert plant_text("aurora-orchid", .Epic, false) == "Planted an aurora orchid."
+    assert plant_text("grass-tuft", .Common, true) == "New species: Grass tuft. Common."
+    assert plant_text("ivy_of-old", .Common, false) == "Planted an ivy of old."
+}
+
+// ---- the tray ----
+
+priv fn econ() -> Option<(str, str)> { .Some(("s1", "Economics")) }
+
+priv fn glance(open: Option<Open>, last: Option<(str, str)>, today_s: i64, goal_s: i64) -> Glance { Glance { open: open.clone(), last: last.clone(), today_s, goal_s, widget_on: false } }
+
+test "the tray's line and menu" {
+    let on = Glance { widget_on: true, ..glance(.Some(Open { subject: .Some("Economics"), manual: true, focused_s: 2579 }), econ(), 60, 7200) }
+    assert view_of(.Some(on.clone())) == View { line: "Tilth: Economics 0:42", toggle: "Stop", running: true, widget_on: true }
+    assert view_of(.Some(glance(.None, econ(), 4320, 7200))) == View { line: "Tilth: 1:12 of 2:00 today", toggle: "Start Economics", running: false, widget_on: false }
+    assert view_of(.Some(glance(.None, econ(), 4320, 0))).line == "Tilth: 1:12 today"
+    assert view_of(.Some(glance(.None, .None, 4320, 0))).toggle == "Start focus"
+    // Only a manual session marks the icon, and a tracked one can still be started over.
+    let auto = glance(.Some(Open { subject: .None, manual: false, focused_s: 600 }), econ(), 0, 0)
+    assert view_of(.Some(auto.clone())) == View { line: "Tilth: Unsorted 0:10", toggle: "Start Economics", running: false, widget_on: false }
+    assert toggle_of(auto) == .Start("s1")
+    assert view_of(.None) == View { line: "Tilth: the garden is not open", toggle: "Start focus", running: false, widget_on: false }
+    assert menu_text("Start R&D") == "Start R&&D"
+    let texts: Vec<str> = []
+    for m in menu_of(view_of(.Some(on))) { texts.push("${m.text}${if m.enabled { "" } else { " (off)" }}${if m.checked == .Some(true) { " (on)" } else { "" }}") }
+    assert std.text.join(texts, "|") == "Tilth: Economics 0:42 (off)|Stop||Open garden|Show widget (on)||Quit"
+}
+
+test "start takes the last subject or asks" {
+    assert toggle_of(glance(.None, .None, 0, 0)) == .Compose
+    assert toggle_of(glance(.None, econ(), 0, 0)) == .Start("s1")
+    let open: Option<Open> = .Some(Open { subject: .Some("Economics"), manual: true, focused_s: 0 })
+    assert toggle_of(glance(open, econ(), 0, 0)) == .Stop
+    // Its subject archived mid-session: it still stops.
+    assert toggle_of(glance(open, .None, 0, 0)) == .Stop
+}

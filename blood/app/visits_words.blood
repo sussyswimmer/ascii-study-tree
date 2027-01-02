@@ -1,0 +1,93 @@
+/// How wide words are, worked out from the typefaces' own advance widths, and where a paragraph breaks. A card that has to know its size
+/// before it is drawn (to find a place clear of the tree) breaks its lines here and draws them as they were broken, so the size it was
+/// placed by is the size it has.
+namespace app.visits_words
+
+@derive(Copy, Eq, Show)
+pub enum Face { Sans, Medium, Semi, Mono }
+
+/// IBM Plex Sans Regular and SemiBold: each printable ASCII character's advance, in thousandths of the type size, from the space on.
+const SANS: [u16; 95] = [
+    236, 284, 419, 713, 598, 927, 694, 242, 335, 335, 450, 600, 272, 399, 272, 383, 600, 600, 600, 600, 600, 600, 600, 600, 600, 600, 292, 292, 600, 600, 600, 477,
+    891, 641, 653, 621, 671, 583, 559, 695, 707, 400, 510, 634, 501, 812, 707, 708, 606, 708, 640, 581, 572, 678, 609, 891, 613, 593, 580, 317, 383, 317, 600, 565,
+    600, 534, 580, 503, 580, 549, 324, 528, 568, 250, 250, 527, 272, 873, 568, 560, 580, 580, 367, 487, 351, 568, 492, 768, 507, 499, 464, 343, 314, 343, 600,
+]
+const SEMI: [u16; 95] = [
+    236, 309, 471, 656, 600, 960, 713, 260, 337, 337, 556, 600, 299, 402, 299, 437, 600, 600, 600, 600, 600, 600, 600, 600, 600, 600, 319, 319, 600, 600, 600, 493,
+    899, 672, 663, 642, 689, 600, 577, 712, 719, 423, 545, 678, 521, 817, 719, 712, 641, 712, 664, 611, 580, 689, 638, 949, 655, 632, 599, 329, 437, 329, 600, 559,
+    600, 559, 600, 513, 600, 558, 350, 545, 588, 275, 275, 562, 294, 888, 588, 563, 600, 600, 393, 499, 374, 588, 524, 819, 544, 524, 502, 363, 376, 363, 600,
+]
+
+/// One character's advance in thousandths of the type size. A letter outside ASCII is taken at its script's usual width: an accented
+/// Latin letter as the average of them, a mark that joins the letter before it as nothing, a wide letter (CJK, kana, hangul) as a full
+/// square, anything else as the garden's own fixed cell.
+pub fn advance(u: u32, face: Face) -> f32 {
+    if face is .Mono { return if wide(u) { 1000.0 } else if joins(u) { 0.0 } else { 600.0 } }
+    if u >= 0x20 && u < 0x7f {
+        let i = (u - 0x20).to_u64()
+        return match face {
+            .Sans => SANS[i].to_f32()
+            .Semi => SEMI[i].to_f32()
+            _ => (SANS[i].to_f32() + SEMI[i].to_f32()) / 2.0
+        }
+    }
+    if joins(u) { return 0.0 }
+    if wide(u) { return 1000.0 }
+    if u < 0x250 || (u >= 0x1e00 && u < 0x1f00) {
+        return match face {
+            .Sans => 574.0
+            .Semi => 589.0
+            _ => 581.5
+        }
+    }
+    600.0
+}
+
+priv fn joins(u: u32) -> bool { (u >= 0x300 && u < 0x370) || u == 0x200d || (u >= 0xfe00 && u < 0xfe10) }
+
+priv fn wide(u: u32) -> bool { (u >= 0x1100 && u < 0x1200) || (u >= 0x2e80 && u < 0xa4d0) || (u >= 0xac00 && u < 0xd7a4) || (u >= 0xf900 && u < 0xfb00) || (u >= 0xff00 && u < 0xff61) }
+
+/// How wide `text` is on one line, in points.
+pub fn width(text: str, pt: f32, face: Face) -> f32 {
+    let sum: f32 = 0.0
+    for c in text.chars() { sum += advance(c, face) }
+    sum * pt / 1000.0
+}
+
+/// `text` broken into lines no wider than `room`: at its spaces, and inside a word only when the word alone is too long for a line.
+/// Always one line at least.
+pub fn wrap(text: str, room: f32, pt: f32, face: Face) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line: str = ""
+    let line_w: f32 = 0.0
+    let space = advance(' ', face) * pt / 1000.0
+    for word in text.split(" ") {
+        if word == "" { continue }
+        let w = width(word, pt, face)
+        if line != "" && line_w + space + w <= room {
+            line.push(" ")
+            line.push(word)
+            line_w += space + w
+            continue
+        }
+        if line != "" { lines.push(std.mem.replace(mut line, "")) }
+        line_w = 0.0
+        if w <= room {
+            line.push(word)
+            line_w = w
+            continue
+        }
+        // A word longer than a line breaks wherever the line ends.
+        for c in word.chars() {
+            let cw = advance(c, face) * pt / 1000.0
+            if line != "" && line_w + cw > room {
+                lines.push(std.mem.replace(mut line, ""))
+                line_w = 0.0
+            }
+            line.push_char(c)
+            line_w += cw
+        }
+    }
+    if line != "" || lines.len() == 0 { lines.push(move line) }
+    lines
+}

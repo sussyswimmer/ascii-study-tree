@@ -1,0 +1,164 @@
+namespace rules.seen
+
+@derive(std.Json)
+priv struct WantSpan { from_ms: i64, offset_s: i64 }
+@derive(std.Json)
+priv struct WantSubject { id: str, name: str, color: str, points: i64 }
+@derive(std.Json)
+priv struct WantPlant { species: str, rarity: str, slot: i64, removed: bool }
+@derive(std.Json)
+priv struct WantUnlock { kind: str, ref_id: str, at: i64 }
+@derive(std.Json)
+priv struct WantDay { date: str, focused_s: i64, goal_s: i64, streak_day: bool, freeze_used: bool }
+@derive(std.Json)
+priv struct WantCase {
+    since: i64
+    now: i64
+    payload: str
+    subjects: Vec<WantSubject>
+    plants: Vec<WantPlant>
+    unlocks: Vec<WantUnlock>
+    daily: Vec<WantDay>
+    goals: Vec<i64>
+    inbox: i64
+    told: Option<str> = .None
+}
+@derive(std.Json)
+priv struct WantPayload { text: Option<str> = .None, good: bool }
+@derive(std.Json)
+priv struct Want { zone: Vec<WantSpan>, cases: Vec<WantCase>, payloads: Vec<WantPayload> }
+
+// The card in one line.
+priv fn words(w: Option<rules.WhatsNew>) -> str {
+    let .Some(w) = w else { return "nothing" }
+    let plants: Vec<str> = []
+    for p in w.plants { plants.push("${p.species} ${p.rarity.word()} ${p.is_new}") }
+    let branches: Vec<str> = []
+    for b in w.branches { branches.push("${b.subject_id} ${b.name} ${b.color} ${b.from} ${b.to}") }
+    let ended = if w.streak_ended is .Some(n) { "$n" } else { "none" }
+    "${w.since}|${std.text.join(plants, ",")}|${std.text.join(branches, ",")}|${std.text.join(w.animals, ",")}|${std.text.join(w.decor, ",")}|${w.freezes_used}|$ended|${w.inbox}"
+}
+
+test "made-up gardens are told of as the page tells of them" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/seen.json")?)?
+        let spans: Vec<base.zone.Span> = []
+        for s in want.zone { spans.push(base.zone.Span { from_ms: s.from_ms, offset_s: s.offset_s }) }
+        let zone = base.zone.Zone.of(move spans)
+        assert want.cases.len() == 84
+        for i in 0..want.cases.len() {
+            let c = want.cases[i].clone()
+            let .Some(had) = had_from(.Some(c.payload.clone())) else { assert false; return }
+            let rows = Rows { since: c.since, had, now: c.now, subjects: [], plants: [], unlocks: [], daily: [], goals: c.goals.clone(), inbox: c.inbox }
+            for s in c.subjects { rows.subjects.push(SubjectRow { id: s.id.clone(), name: s.name.clone(), color: s.color.clone(), points: s.points }) }
+            for p in c.plants { rows.plants.push(PlantRow { species: p.species.clone(), rarity: p.rarity.clone(), slot: p.slot, removed: p.removed }) }
+            for u in c.unlocks { rows.unlocks.push(UnlockRow { kind: u.kind.clone(), ref_id: u.ref_id.clone(), at: u.at }) }
+            for d in c.daily { rows.daily.push(rules.streak.Day { date: d.date.clone(), focused_s: d.focused_s, goal_s: d.goal_s, streak_day: d.streak_day, freeze_used: d.freeze_used }) }
+            assert "$i ${words(whats_new(rows, zone))}" == "$i ${c.told.clone() ?? "nothing"}"
+        }
+        for p in want.payloads { assert "${p.text ?? "-"} ${had_from(p.text) is .Some(_)}" == "${p.text ?? "-"} ${p.good}" }
+    }
+}
+
+const T0: i64 = 1800000000000
+const HOUR: i64 = 3600000
+const DAY: i64 = 86400000
+
+priv fn had(points: [(str, i64)], plants: i64, inbox: i64) -> rules.seen.Had {
+    let m: Map<str, i64> = Map.new()
+    for p in points { m.insert(p.0.clone(), p.1) }
+    Had { points: m, plants, inbox }
+}
+
+priv fn rows(since: i64, move had: rules.seen.Had, now: i64) -> rules.seen.Rows {
+    Rows { since, had, now, subjects: [], plants: [], unlocks: [], daily: [], goals: [0, 0, 0, 0, 0, 0, 0], inbox: 0 }
+}
+
+test "quiet within four hours, when the clock goes back, and when nothing changed" {
+    let utc = base.zone.Zone.utc()
+    let r = rows(T0, had([("e", 20)], 1, 0), T0 + 10 * HOUR)
+    r.subjects.push(SubjectRow { id: "e", name: "Econ", color: "#fff", points: 20 })
+    r.plants.push(PlantRow { species: "clover", rarity: "common", slot: 0 })
+    assert whats_new(r, utc) is .None
+    r.subjects[0].points = 32
+    r.now = T0 + AWAY_MS - 1
+    assert whats_new(r, utc) is .None
+    r.now = T0 + AWAY_MS
+    assert whats_new(r, utc) is .Some(_)
+    r.now = T0 - DAY
+    assert whats_new(r, utc) is .None
+}
+
+test "branches are told from the points they had" {
+    let r = rows(T0, had([("econ", 20), ("math", 0), ("still", 10)], 0, 0), T0 + 5 * HOUR)
+    for s in [("econ", 31i64), ("math", 15), ("still", 10), ("late", 12)] { r.subjects.push(SubjectRow { id: s.0.clone(), name: s.0.clone(), color: "#fff", points: s.1 }) }
+    assert words(whats_new(r, base.zone.Zone.utc())) == "$T0||math math #fff 0 15,late late #fff 0 12,econ econ #fff 20 31|||0|none|0"
+}
+
+test "plants are told by slot, new species first" {
+    let r = rows(T0, had([], 1, 0), T0 + 5 * HOUR)
+    for p in [("clover", "common", 0i64), ("clover", "common", 1), ("fern", "uncommon", 2), ("moonflower", "rare", 3), ("fern", "uncommon", 4)] {
+        r.plants.push(PlantRow { species: p.0.clone(), rarity: p.1.clone(), slot: p.2 })
+    }
+    assert words(whats_new(r, base.zone.Zone.utc())) == "$T0|fern uncommon true,moonflower rare true,clover common false,fern uncommon false||||0|none|0"
+}
+
+test "animals, decorations and the inbox are told" {
+    let utc = base.zone.Zone.utc()
+    let r = rows(T0, had([], 0, 1), T0 + 5 * HOUR)
+    r.inbox = 1
+    // The same one still waiting is nothing new.
+    assert whats_new(r, utc) is .None
+    r.inbox = 2
+    assert words(whats_new(r, utc)) == "$T0|||||0|none|2"
+    r.inbox = 1
+    r.unlocks.push(UnlockRow { kind: "decor", ref_id: "bench", at: T0 - HOUR })
+    assert whats_new(r, utc) is .None
+    for id in ["lantern-10", "lantern-2", "pond", "fence", "beehive", "birdbath"] { r.unlocks.push(UnlockRow { kind: "decor", ref_id: id.clone(), at: T0 + HOUR }) }
+    for id in ["owl", "fox"] { r.unlocks.push(UnlockRow { kind: "animal", ref_id: id.clone(), at: T0 + HOUR }) }
+    // Many at one time come in the order of their hours, not of the alphabet.
+    assert words(whats_new(r, utc)) == "$T0|||fox,owl|fence,pond,birdbath,beehive,lantern-2,lantern-10|0|none|1"
+}
+
+priv fn day(n: i64, met: bool) -> rules.streak.Day {
+    rules.streak.Day { date: base.zone.add_days("2027-01-15", n), focused_s: if met { 600 } else { 60 }, goal_s: 600, streak_day: met, freeze_used: false }
+}
+
+test "a freeze and a streak that ended are told" {
+    let utc = base.zone.Zone.utc()
+    let r = rows(T0 + 2 * DAY, had([], 0, 0), T0 + 3 * DAY)
+    r.goals = [120, 120, 120, 120, 120, 60, 60]
+    for n in 0i64..3 { r.daily.push(day(n, true)) }
+    // Monday can still be a streak day.
+    assert whats_new(r, utc) is .None
+    r.now = T0 + 4 * DAY
+    let .Some(tuesday) = whats_new(r, utc) else { assert false; return }
+    assert tuesday.freezes_used == 1 && tuesday.streak_ended is .None
+    r.now = T0 + 5 * DAY
+    let .Some(wednesday) = whats_new(r, utc) else { assert false; return }
+    assert wednesday.freezes_used == 1 && wednesday.streak_ended == .Some(3)
+    // Studying again since does not hide that it ended.
+    r.daily.push(day(5, true))
+    let .Some(again) = whats_new(r, utc) else { assert false; return }
+    assert again.streak_ended == .Some(3)
+    // Seen on Wednesday, it is not told again.
+    r.since = T0 + 5 * DAY
+    r.now = T0 + 5 * DAY + 5 * HOUR
+    assert whats_new(r, utc) is .None
+}
+
+test "of two streaks that ended the longest is told" {
+    let r = rows(T0, had([], 0, 0), T0 + 20 * DAY)
+    r.goals = [120, 120, 120, 120, 120, 60, 60]
+    let n: i64 = 0
+    for met in [true, true, true, false, false, true, false] { r.daily.push(day(n, met)); n += 1 }
+    let .Some(new) = whats_new(r, base.zone.Zone.utc()) else { assert false; return }
+    assert new.streak_ended == .Some(3)
+}
+
+test "a mark is written as it is read" {
+    let h = had([("b", 2), ("a\"", 1)], 4, 3)
+    assert h.text() == "{\"points\":{\"a\\\"\":1,\"b\":2},\"plants\":4,\"inbox\":3}"
+    let .Some(back) = had_from(.Some(h.text())) else { assert false; return }
+    assert back.plants == 4 && back.inbox == 3 && back.points.len() == 2 && back.points.lookup_str("a\"") == .Some(1)
+}

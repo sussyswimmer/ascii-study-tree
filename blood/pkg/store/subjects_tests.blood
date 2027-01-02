@@ -1,0 +1,818 @@
+namespace store.subjects
+
+/// Friday 2027-01-15, 08:00 UTC.
+const T0: i64 = 1800000000000
+const MIN_MS: i64 = 60000
+const HOUR_MS: i64 = 3600000
+const DAY_MS: i64 = 86400000
+
+// A new garden in UTC, in memory.
+priv fn garden() -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } { store.schema.open_in_memory(base.zone.Zone.utc(), T0)? }
+
+// What each command is refused with, or "" when it works.
+priv fn said_new_section(mut s: store.Store, name: str) -> str needs { std.sys.Fs } {
+    let _ = create_section(mut s, name, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn said_rename(mut s: store.Store, id: str, name: str) -> str needs { std.sys.Fs } {
+    rename_section(mut s, id, name, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn said_delete_section(mut s: store.Store, id: str) -> str needs { std.sys.Fs } {
+    delete_section(mut s, id, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn said_new(mut s: store.Store, name: str, section_id: Option<str>, color: Option<str>) -> str needs { std.sys.Fs } {
+    let _ = create_subject(mut s, name, section_id, color, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn said_update(mut s: store.Store, id: str, patch: rules.SubjectPatch) -> str needs { std.sys.Fs } {
+    let _ = update_subject(mut s, id, patch, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn said_archive(mut s: store.Store, id: str) -> str needs { std.sys.Fs } {
+    archive_subject(mut s, id, true, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn said_delete(mut s: store.Store, id: str) -> str needs { std.sys.Fs } {
+    delete_subject(mut s, id, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn said_merge(mut s: store.Store, from: str, into: str) -> str needs { std.sys.Fs } {
+    let _ = merge_subjects(mut s, from, into, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn said_restore(mut s: store.Store, kind: rules.Kind, id: str) -> str needs { std.sys.Fs } {
+    restore(mut s, kind, id, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn section(mut s: store.Store, name: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } { create_section(mut s, name, T0)?.id }
+
+// A new subject in a section, or in none for "".
+priv fn add(mut s: store.Store, name: str, section_id: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let at: Option<str> = if section_id == "" { .None } else { .Some(section_id.clone()) }
+    create_subject(mut s, name, at, .None, T0)?.id
+}
+
+priv fn color_of(mut s: store.Store, name: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    create_subject(mut s, name, .None, .None, T0)?.color
+}
+
+priv fn pigment(i: u64) -> str { rules.names.pigments()[i].clone() }
+
+// A live subject as the garden lists it.
+priv fn subject(mut s: store.Store, id: str) -> rules.Subject needs { std.sys.Fs } fails { rules.names.Refused } {
+    for x in store.rows.subjects(mut s, T0)? {
+        if x.id == id { return x.clone() }
+    }
+    fail store.refused("not in the garden: ${id}")
+}
+
+// Where a subject stands, deleted or not: "section@sort".
+priv fn place(mut s: store.Store, id: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let x = store.rows.subject(mut s, id, T0)?
+    "${x.section_id.clone() ?? ""}@${x.sort}"
+}
+
+// The live subjects' ids in tree order, joined.
+priv fn tree(mut s: store.Store) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let out = ""
+    for x in store.rows.subjects(mut s, T0)? { out = "${out}${x.id} " }
+    out
+}
+
+// The live subjects' names in the order the tree draws them, joined.
+priv fn names_in_tree_order(mut s: store.Store) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let sections = store.rows.sections(mut s)?
+    let subjects = store.rows.subjects(mut s, T0)?
+    let out = ""
+    for i: u64 in rules.names.tree_order(sections, subjects) { out = "${out}${subjects[i].name}," }
+    out
+}
+
+// The subjects of a section, or of none for "": "id@sort" in order.
+priv fn sorts(mut s: store.Store, section_id: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let at: Option<str> = if section_id == "" { .None } else { .Some(section_id.clone()) }
+    let out = ""
+    for x in store.rows.subjects_in(mut s, at)? { out = "${out}${x.id}@${x.sort} " }
+    out
+}
+
+// The live sections: "id@sort" in order.
+priv fn section_sorts(mut s: store.Store) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let out = ""
+    for x in store.rows.sections(mut s)? { out = "${out}${x.id}@${x.sort} " }
+    out
+}
+
+// Why a reorder is refused, or "".
+priv fn reorder_said(mut s: store.Store, kind: rules.Kind, ids: Vec<str>, section_id: str) -> str needs { std.sys.Fs } {
+    let at: Option<str> = if section_id == "" { .None } else { .Some(section_id.clone()) }
+    reorder(mut s, kind, ids, at, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn sort_to(mut s: store.Store, kind: rules.Kind, ids: Vec<str>, section_id: str) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let at: Option<str> = if section_id == "" { .None } else { .Some(section_id.clone()) }
+    reorder(mut s, kind, ids, at, T0)?
+}
+
+priv fn total(mut s: store.Store) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } { s.number("SELECT total_points FROM tree", [])? }
+
+// Opens a manual session with this id, as Start does.
+priv fn begin(mut s: store.Store, subject_id: str, id: str, start: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.run(
+        "INSERT INTO sessions (id, subject_id, source, started_at, status, updated_at, device_id) VALUES (?1, ?2, 'manual', ?3, 'open', ?3, ?4)",
+        [store.text(id), store.text(subject_id), store.int(start), store.text(s.device_id)],
+    )?
+    s.memory.live = .Some(store.live.begun(id, .Manual, start, false))
+}
+
+// Ticks once a minute from minute `from` to `to` of a session begun at `start`.
+priv fn ticks(mut s: store.Store, start: i64, from: i64, to: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    for m: i64 in from..=to {
+        let _ = store.live.pick_up(mut s)?
+        let _ = store.live.credit(mut s, .Clock(60), start + m * MIN_MS)?
+    }
+}
+
+// Ends the open session, as Stop does: its runs, its row and its plant.
+priv fn stop(mut s: store.Store, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| {
+        let .Some(row) = store.live.open_session_row(mut w)? else { fail store.refused(store.NO_SESSION) }
+        let longest = store.live.finish_runs_tx(mut w, row, .Stop)?
+        let counted = rules.growth.counted(row.focused_s)
+        w.run(
+            "UPDATE sessions SET status = ?2, ended_at = ?3, longest_run_s = ?4 WHERE id = ?1",
+            [store.text(row.id), store.text(if counted { "planted" } else { "discarded" }), store.int(at), store.int(longest)],
+        )?
+        w.memory.live = .None
+        w.memory.credit = .None
+        if counted {
+            let today = w.zone.day(at)
+            let _ = store.days.plant_tx(mut w, store.days.Sown { id: row.id.clone(), longest_run_s: longest, ended_at: at }, .Some(today), at)?
+        }
+    })?
+}
+
+// A session of `minutes` on a subject, ticked each minute and stopped.
+priv fn study(mut s: store.Store, subject_id: str, minutes: i64, start: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let id = s.new_id(start)
+    begin(mut s, subject_id, id, start)?
+    ticks(mut s, start, 1, minutes)?
+    stop(mut s, start + minutes * MIN_MS)?
+}
+
+// ---- names and colours ----
+
+test "names are checked" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        assert said_new_section(mut s, "") != ""
+        assert said_new_section(mut s, "   ") != ""
+        assert said_new(mut s, "x".repeat(41), .None, .None) != ""
+        let long = create_subject(mut s, "  ${"x".repeat(40)}  ", .None, .None, T0)?
+        assert long.name == "x".repeat(40)
+        let cjk = create_subject(mut s, "中文 B", .None, .None, T0)?
+        assert cjk.name == "中文 B"
+        // 40 CJK characters fit; 41 do not, whatever their byte length.
+        assert create_section(mut s, "汉".repeat(40), T0)?.name == "汉".repeat(40)
+        assert said_new_section(mut s, "汉".repeat(41)) == rules.names.LONG_NAME
+        assert create_section(mut s, "العربية", T0)?.name == "العربية"
+        let sec = section(mut s, "IB")?
+        assert said_rename(mut s, sec, "") == rules.names.NO_NAME
+        let blank = rules.SubjectPatch { name: .Some(" ") }
+        assert said_update(mut s, cjk.id, blank) == rules.names.NO_NAME
+        assert subject(mut s, cjk.id)?.name == "中文 B"
+    }
+}
+
+test "names follow the shared rules" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        assert said_new_section(mut s, "\u{200B}") == "A name is needed."
+        assert said_new(mut s, "a\nb", .None, .None) == "Names can't hold control characters."
+        assert create_subject(mut s, "\u{85}Econ", .None, .None, T0)?.name == "Econ"
+    }
+}
+
+test "colours are checked or picked" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = create_subject(mut s, "A", .None, .Some("#1f6b52"), T0)?
+        assert a.color == "#1f6b52"
+        // The least used pigment, earliest first; "#1f6b52" is the third in any letter case.
+        assert color_of(mut s, "B")? == pigment(0)
+        assert color_of(mut s, "C")? == pigment(1)
+        assert color_of(mut s, "D")? == pigment(3)
+        assert said_new(mut s, "C", .None, .Some("red")) != ""
+        assert said_new(mut s, "C", .None, .Some("#12345g")) != ""
+        let a = update_subject(mut s, a.id, rules.SubjectPatch { color: .Some("#000000") }, T0)?
+        assert a.color == "#000000"
+        // Surrounding white space is trimmed.
+        assert create_subject(mut s, "E", .None, .Some(" #A63A2B\t"), T0)?.color == "#A63A2B"
+        assert said_new(mut s, "F", .None, .Some("red")) == "Colours look like #A63A2B."
+    }
+}
+
+test "a freed colour is picked again" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = create_subject(mut s, "A", .None, .None, T0)?
+        let b = create_subject(mut s, "B", .None, .None, T0)?
+        let c = create_subject(mut s, "C", .None, .None, T0)?
+        assert a.color == pigment(0) && b.color == pigment(1) && c.color == pigment(2)
+        delete_subject(mut s, b.id, T0)?
+        assert color_of(mut s, "D")? == pigment(1)
+        // An archived subject still holds its colour.
+        archive_subject(mut s, c.id, true, T0)?
+        assert color_of(mut s, "E")? == pigment(3)
+    }
+}
+
+test "colours wrap to the least used" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let made: Vec<str> = []
+        for i: u64 in 0..8u64 {
+            let x = create_subject(mut s, "S${i}", .None, .None, T0)?
+            assert x.color == pigment(i)
+            made.push(x.id.clone())
+        }
+        // All used once: the ninth wraps to the first.
+        assert color_of(mut s, "S8")? == pigment(0)
+        delete_subject(mut s, made[5], T0)?
+        assert color_of(mut s, "S9")? == pigment(5)
+        assert color_of(mut s, "S10")? == pigment(1)
+    }
+}
+
+// ---- making, changing and removing ----
+
+test "sections and subjects are made, renamed and moved" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let ib = create_section(mut s, "IB", T0)?
+        let sat = create_section(mut s, "SAT", T0)?
+        assert ib.sort == 0 && sat.sort == 1
+        rename_section(mut s, ib.id, "IB Diploma", T0)?
+        assert store.rows.sections(mut s)?[0].name == "IB Diploma"
+        let econ = create_subject(mut s, "Econ", .Some(ib.id.clone()), .None, T0)?
+        let math = create_subject(mut s, "Math AA", .Some(ib.id.clone()), .None, T0)?
+        let loose = create_subject(mut s, "Piano", .None, .None, T0)?
+        assert econ.section_id == .Some(ib.id.clone())
+        assert econ.sort == 0 && math.sort == 1 && loose.sort == 0
+        assert said_new(mut s, "X", .Some("nope"), .None) == store.GONE_SECTION
+        // Tree order: sections in order, subjects in order, loose subjects last.
+        assert tree(mut s)? == "${econ.id} ${math.id} ${loose.id} "
+        let moved = update_subject(mut s, loose.id, rules.SubjectPatch { section_id: .Some(.Some(sat.id.clone())) }, T0)?
+        assert moved.section_id == .Some(sat.id.clone())
+        let renamed = update_subject(mut s, econ.id, rules.SubjectPatch { name: .Some("Economics") }, T0)?
+        assert renamed.name == "Economics"
+        // A section left out leaves it; none moves it out.
+        assert update_subject(mut s, econ.id, rules.SubjectPatch { name: .Some("Econ HL") }, T0)?.section_id == .Some(ib.id.clone())
+        assert update_subject(mut s, econ.id, rules.SubjectPatch { section_id: .Some(.None) }, T0)?.section_id is .None
+        assert said_update(mut s, "nope", rules.SubjectPatch {}) == store.GONE_SUBJECT
+        // A section that is gone refuses the whole change.
+        let bad = rules.SubjectPatch { name: .Some("Lost"), section_id: .Some(.Some("nope")) }
+        assert said_update(mut s, math.id, bad) == store.GONE_SECTION
+        assert subject(mut s, math.id)?.name == "Math AA"
+        assert said_rename(mut s, "nope", "X") == store.GONE_SECTION
+    }
+}
+
+test "each command that changes something tells of it once, and a refused one tells nothing" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let _ = store.take_events(mut s)
+        let sec = section(mut s, "S")?
+        assert store.take_events(mut s) == one_edit()
+        let a = add(mut s, "A", sec)?
+        assert store.take_events(mut s) == one_edit()
+        let b = add(mut s, "B", "")?
+        let _ = store.take_events(mut s)
+        rename_section(mut s, sec, "T", T0)?
+        assert store.take_events(mut s) == one_edit()
+        let _ = update_subject(mut s, a, rules.SubjectPatch { name: .Some("A2") }, T0)?
+        assert store.take_events(mut s) == one_edit()
+        archive_subject(mut s, a, true, T0)?
+        assert store.take_events(mut s) == one_edit()
+        sort_to(mut s, .Subjects, [b.clone(), a.clone()], "")?
+        assert store.take_events(mut s) == one_edit()
+        let _ = merge_subjects(mut s, a, b, T0)?
+        assert store.take_events(mut s) == one_edit()
+        delete_subject(mut s, b, T0)?
+        assert store.take_events(mut s) == one_edit()
+        restore(mut s, .Subjects, b, T0)?
+        assert store.take_events(mut s) == one_edit()
+        delete_section(mut s, sec, T0)?
+        assert store.take_events(mut s) == one_edit()
+        assert said_delete_section(mut s, sec) == store.GONE_SECTION
+        assert reorder_said(mut s, .Subjects, [a.clone()], "") == store.GONE_SUBJECT
+        let _ = list_trash(mut s, T0)?
+        assert store.take_events(mut s).len() == 0
+    }
+}
+
+priv fn one_edit() -> Vec<store.Event> {
+    let out: Vec<store.Event> = []
+    out.push(.Edited)
+    out
+}
+
+test "a delete is soft and can be undone" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let ib = section(mut s, "IB")?
+        let econ = add(mut s, "Econ", ib)?
+        delete_subject(mut s, econ, T0 + 1)?
+        assert store.rows.subjects(mut s, T0)?.len() == 0
+        // Still in the table: never removed for good.
+        assert s.number("SELECT COUNT(*) FROM subjects", [])? == 1
+        let trash = list_trash(mut s, T0)?
+        assert trash.subjects.len() == 1 && trash.subjects[0].deleted_at == T0 + 1 && trash.subjects[0].row.id == econ
+        assert said_delete(mut s, econ) == store.GONE_SUBJECT
+        restore(mut s, .Subjects, econ, T0 + 2)?
+        assert subject(mut s, econ)?.section_id == .Some(ib.clone())
+        assert said_restore(mut s, .Subjects, econ) == store.NOT_IN_TRASH
+
+        delete_section(mut s, ib, T0 + 3)?
+        assert store.rows.sections(mut s)?.len() == 0
+        assert list_trash(mut s, T0)?.sections[0].deleted_at == T0 + 3
+        let .Some(kind) = rules.parse_kind("sections") else { fail store.refused("no kind") }
+        restore(mut s, kind, ib, T0 + 4)?
+        assert store.rows.sections(mut s)?.len() == 1
+        // Its subject moved out when it was deleted and stays out.
+        assert subject(mut s, econ)?.section_id is .None
+
+        // A subject whose section is gone comes back in no section.
+        let sat = section(mut s, "SAT")?
+        let verbal = add(mut s, "Verbal", sat)?
+        delete_subject(mut s, verbal, T0)?
+        delete_section(mut s, sat, T0)?
+        restore(mut s, .Subjects, verbal, T0)?
+        assert subject(mut s, verbal)?.section_id is .None
+        assert rules.parse_kind("plants") is .None
+        assert said_restore(mut s, .Sections, "nope") == store.NOT_IN_TRASH
+        assert said_restore(mut s, .Subjects, "nope") == store.NOT_IN_TRASH
+        assert said_restore(mut s, .Rules, "nope") == store.NOT_IN_TRASH
+    }
+}
+
+test "the trash lists the last removed first" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = section(mut s, "A")?
+        let b = section(mut s, "B")?
+        let x = add(mut s, "X", "")?
+        let y = add(mut s, "Y", "")?
+        delete_section(mut s, b, T0 + 5)?
+        delete_section(mut s, a, T0 + 9)?
+        delete_subject(mut s, x, T0 + 2)?
+        delete_subject(mut s, y, T0 + 7)?
+        let t = list_trash(mut s, T0)?
+        assert t.sections[0].row.id == a && t.sections[1].row.id == b
+        assert t.subjects[0].row.id == y && t.subjects[1].row.id == x
+        assert t.rules.len() == 0
+        // A restored section goes after the live ones.
+        let c = section(mut s, "C")?
+        restore(mut s, .Sections, a, T0 + 10)?
+        assert section_sorts(mut s)? == "${c}@0 ${a}@1 "
+    }
+}
+
+// ---- rules in the trash ----
+
+priv fn rule_id(mut s: store.Store, label: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.rows("SELECT id FROM rules WHERE label = ?1", [store.text(label)])?.text(0, 0)?
+}
+
+// Removes a rule as Delete does.
+priv fn drop_rule(mut s: store.Store, id: str, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.run("UPDATE rules SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1", [store.text(id), store.int(at)])?
+}
+
+// The live rules' ids in order.
+priv fn rule_order(mut s: store.Store) -> Vec<str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT id FROM rules WHERE deleted_at IS NULL ORDER BY sort, id", [])?
+    let out: Vec<str> = []
+    for i in 0..rows.len() { out.push(rows.text(i, 0)?) }
+    out
+}
+
+test "a deleted rule is listed in the trash, comes back last, and rules are sorted" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let seeded = rule_order(mut s)?.len()
+        let docs = rule_id(mut s, "Google Docs")?
+        let youtube = rule_id(mut s, "YouTube")?
+        drop_rule(mut s, docs, T0 + 2)?
+        drop_rule(mut s, youtube, T0 + 1)?
+        let t = list_trash(mut s, T0)?
+        assert t.rules.len() == 2 && t.rules[0].row.id == docs && t.rules[0].deleted_at == T0 + 2
+        let rule = t.rules[1].row.clone()
+        assert rule.label == "YouTube" && rule.kind == .Block && rule.match_on == .Title && rule.flag == .Some(.Mapped) && rule.enabled
+        assert rule.subject_id is .None
+        restore(mut s, .Rules, docs, T0 + 3)?
+        let order = rule_order(mut s)?
+        assert order.len() == seeded - 1 && order[order.len() - 1] == docs
+        assert said_restore(mut s, .Rules, docs) == "That is not in the trash."
+
+        let first = order[0].clone()
+        sort_to(mut s, .Rules, [docs.clone(), first.clone()], "")?
+        let after = rule_order(mut s)?
+        assert after.len() == order.len() && after[0] == docs && after[1] == first && after[2] == order[1]
+        assert s.number("SELECT COUNT(DISTINCT sort) FROM rules WHERE deleted_at IS NULL", [])? == order.len().to_i64()
+        assert s.number("SELECT MAX(sort) FROM rules WHERE deleted_at IS NULL", [])? == order.len().to_i64() - 1
+        assert reorder_said(mut s, .Rules, [first.clone(), youtube.clone()], "") == rules.engine.RULE_GONE
+        assert reorder_said(mut s, .Rules, [first.clone(), first.clone()], "") == REPEATS
+        assert rule_order(mut s)? == after
+    }
+}
+
+test "deleting a section keeps its subjects in order" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let ib = section(mut s, "IB")?
+        let loose = add(mut s, "Piano", "")?
+        let a = add(mut s, "A", ib)?
+        let b = add(mut s, "B", ib)?
+        let c = add(mut s, "C", ib)?
+        sort_to(mut s, .Subjects, [c.clone(), a.clone(), b.clone()], ib)?
+        delete_section(mut s, ib, T0)?
+        assert tree(mut s)? == "${loose} ${c} ${a} ${b} "
+        assert sorts(mut s, "")? == "${loose}@0 ${c}@1 ${a}@2 ${b}@3 "
+        for x in store.rows.subjects(mut s, T0)? { assert x.section_id is .None }
+        assert said_delete_section(mut s, ib) == store.GONE_SECTION
+    }
+}
+
+// ---- order ----
+
+test "sections and subjects are sorted and dragged between sections" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = section(mut s, "A")?
+        let b = section(mut s, "B")?
+        let c = section(mut s, "C")?
+        sort_to(mut s, .Sections, [c.clone(), a.clone(), b.clone()], "")?
+        assert section_sorts(mut s)? == "${c}@0 ${a}@1 ${b}@2 "
+        assert reorder_said(mut s, .Sections, [a.clone(), a.clone()], "") == REPEATS
+        assert reorder_said(mut s, .Sections, ["nope"], "") == store.GONE_SECTION
+
+        let x = add(mut s, "X", a)?
+        let y = add(mut s, "Y", a)?
+        let z = add(mut s, "Z", b)?
+        // Drag X from A into B, ahead of Z.
+        sort_to(mut s, .Subjects, [x.clone(), z.clone()], b)?
+        assert place(mut s, x)? == "${b}@0"
+        assert place(mut s, z)? == "${b}@1"
+        sort_to(mut s, .Subjects, [y.clone()], a)?
+        // Sections C, A, B: so Y (in A) leads, then X and Z (in B).
+        assert tree(mut s)? == "${y} ${x} ${z} "
+        // No section given: they move out of every section.
+        sort_to(mut s, .Subjects, [z.clone()], "")?
+        assert subject(mut s, z)?.section_id is .None
+        assert reorder_said(mut s, .Subjects, [z.clone()], "nope") == store.GONE_SECTION
+        // A failed reorder changes nothing.
+        assert reorder_said(mut s, .Subjects, [x.clone(), "nope"], a) == store.GONE_SUBJECT
+        assert subject(mut s, x)?.section_id == .Some(b.clone())
+    }
+}
+
+test "a partial list keeps the rest in order" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let sec = section(mut s, "S")?
+        let tec = section(mut s, "T")?
+        let a = add(mut s, "A", sec)?
+        let b = add(mut s, "B", sec)?
+        let c = add(mut s, "C", tec)?
+        let d = add(mut s, "D", tec)?
+        let loose = add(mut s, "L", "")?
+        // Drag C alone into S, to the top: C0, A1, B2; T closes up to D0.
+        sort_to(mut s, .Subjects, [c.clone()], sec)?
+        assert sorts(mut s, sec)? == "${c}@0 ${a}@1 ${b}@2 "
+        assert sorts(mut s, tec)? == "${d}@0 "
+        // From two lists at once, into no section: both sources close up.
+        sort_to(mut s, .Subjects, [a.clone(), d.clone()], "")?
+        assert sorts(mut s, "")? == "${a}@0 ${d}@1 ${loose}@2 "
+        assert sorts(mut s, sec)? == "${c}@0 ${b}@1 "
+        assert sorts(mut s, tec)? == ""
+        // Within one list: B to the top.
+        sort_to(mut s, .Subjects, [b.clone()], sec)?
+        assert sorts(mut s, sec)? == "${b}@0 ${c}@1 "
+        // A deleted subject is never numbered again or moved, and naming it fails the call.
+        delete_subject(mut s, c, T0)?
+        let before = sorts(mut s, "")?
+        assert reorder_said(mut s, .Subjects, [loose.clone(), c.clone()], "") == store.GONE_SUBJECT
+        assert reorder_said(mut s, .Subjects, [loose.clone(), loose.clone()], "") == REPEATS
+        assert sorts(mut s, "")? == before
+        assert place(mut s, c)? == "${sec}@1"
+    }
+}
+
+test "a partial list of sections" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = section(mut s, "A")?
+        let b = section(mut s, "B")?
+        let c = section(mut s, "C")?
+        let d = section(mut s, "D")?
+        sort_to(mut s, .Sections, [c.clone()], "")?
+        assert section_sorts(mut s)? == "${c}@0 ${a}@1 ${b}@2 ${d}@3 "
+        // A deleted section leaves a gap that the next sort closes, and cannot be named.
+        delete_section(mut s, a, T0)?
+        sort_to(mut s, .Sections, [d.clone(), b.clone()], "")?
+        assert section_sorts(mut s)? == "${d}@0 ${b}@1 ${c}@2 "
+        assert reorder_said(mut s, .Sections, [c.clone(), a.clone()], "") == store.GONE_SECTION
+        assert store.rows.sections(mut s)?[0].id == d
+    }
+}
+
+test "sections are sorted, and deleting one moves its subjects after those in none" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let ib = section(mut s, "IB")?
+        let sat = section(mut s, "SAT")?
+        let hob = section(mut s, "Hobbies")?
+        let econ = add(mut s, "Econ", ib)?
+        let math = add(mut s, "Math", ib)?
+        let chem = add(mut s, "Chem", ib)?
+        let verbal = add(mut s, "Verbal", sat)?
+        let loose = add(mut s, "Guitar", "")?
+        assert names_in_tree_order(mut s)? == "Econ,Math,Chem,Verbal,Guitar,"
+        sort_to(mut s, .Sections, [sat.clone(), hob.clone(), ib.clone()], "")?
+        assert names_in_tree_order(mut s)? == "Verbal,Econ,Math,Chem,Guitar,"
+        sort_to(mut s, .Subjects, [chem.clone(), econ.clone(), math.clone()], ib)?
+        assert names_in_tree_order(mut s)? == "Verbal,Chem,Econ,Math,Guitar,"
+        sort_to(mut s, .Subjects, [math.clone(), verbal.clone()], sat)?
+        assert names_in_tree_order(mut s)? == "Math,Verbal,Chem,Econ,Guitar,"
+        sort_to(mut s, .Subjects, [verbal.clone(), loose.clone()], "")?
+        assert names_in_tree_order(mut s)? == "Math,Chem,Econ,Verbal,Guitar,"
+
+        let patch = rules.SubjectPatch { name: .Some(" Economics "), color: .Some("#1F6B52"), section_id: .Some(.Some(hob.clone())) }
+        let updated = update_subject(mut s, econ, patch, T0)?
+        let moved = subject(mut s, econ)?
+        assert updated == moved && moved.name == "Economics" && moved.color == "#1F6B52" && moved.section_id == .Some(hob.clone())
+        rename_section(mut s, hob, "Fun", T0)?
+
+        sort_to(mut s, .Subjects, [loose.clone(), verbal.clone()], "")?
+        delete_section(mut s, ib, T0)?
+        assert names_in_tree_order(mut s)? == "Math,Economics,Guitar,Verbal,Chem,"
+        assert store.rows.sections(mut s)?.len() == 2
+        assert s.number("SELECT COUNT(*) FROM sections", [])? == 3
+        let t = list_trash(mut s, T0)?
+        assert t.sections.len() == 1 && t.sections[0].row.id == ib
+        assert said_new(mut s, "x", .Some(ib.clone()), .None) == store.GONE_SECTION
+        restore(mut s, .Sections, ib, T0)?
+        assert store.rows.sections(mut s)?.len() == 3
+        assert subject(mut s, chem)?.section_id is .None
+
+        delete_subject(mut s, math, T0)?
+        delete_section(mut s, sat, T0)?
+        restore(mut s, .Subjects, math, T0)?
+        assert subject(mut s, math)?.section_id is .None
+    }
+}
+
+// ---- the running session, points and merging ----
+
+test "the subject of the running session cannot be archived, deleted or merged away" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = add(mut s, "A", "")?
+        archive_subject(mut s, a, true, T0)?
+        assert subject(mut s, a)?.archived
+        archive_subject(mut s, a, false, T0)?
+        assert !subject(mut s, a)?.archived
+        let b = add(mut s, "B", "")?
+        begin(mut s, a, "open", T0)?
+        assert said_archive(mut s, a) == store.BUSY
+        assert said_delete(mut s, a) == store.BUSY
+        assert said_merge(mut s, a, b) == store.BUSY
+        // Taking it out of the archive changes nothing and is allowed.
+        archive_subject(mut s, a, false, T0)?
+        stop(mut s, T0)?
+        delete_subject(mut s, b, T0)?
+        assert said_archive(mut s, b) == store.GONE_SUBJECT
+    }
+}
+
+test "the total never drops" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = add(mut s, "A", "")?
+        let b = add(mut s, "B", "")?
+        // 30 minutes: 25 plain and 5 with the run bonus, 31.25 points, so 31.
+        study(mut s, a, 30, T0)?
+        study(mut s, b, 20, T0 + DAY_MS)?
+        assert total(mut s)? == 51
+        archive_subject(mut s, a, true, T0)?
+        assert total(mut s)? == 51
+        delete_subject(mut s, a, T0)?
+        assert total(mut s)? == 51
+        assert list_trash(mut s, T0)?.subjects[0].row.points == 31
+        delete_subject(mut s, b, T0)?
+        assert store.read.get_garden(mut s, .None, T0)?.total_points == 51
+        restore(mut s, .Subjects, a, T0)?
+        assert total(mut s)? == 51
+    }
+}
+
+test "merging moves sessions, rules and points" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let from = add(mut s, "Mandarin", "")?
+        let into = add(mut s, "Chinese B", "")?
+        study(mut s, from, 15, T0)?
+        study(mut s, into, 20, T0 + DAY_MS)?
+        s.run("UPDATE rules SET kind = 'map', subject_id = ?1 WHERE label = 'YouTube'", [store.text(from)])?
+        let merged = merge_subjects(mut s, from, into, T0 + 2 * DAY_MS)?
+        assert merged.id == into && merged.points == 35
+        assert total(mut s)? == 35
+        assert s.number("SELECT COUNT(*) FROM sessions WHERE subject_id = ?1", [store.text(into)])? == 2
+        assert s.number("SELECT COUNT(*) FROM rules WHERE subject_id = ?1", [store.text(into)])? == 1
+        assert s.number("SELECT COUNT(*) FROM rules WHERE subject_id = ?1", [store.text(from)])? == 0
+        for x in store.rows.subjects(mut s, T0)? { assert x.id != from }
+        let t = list_trash(mut s, T0)?
+        assert t.subjects[0].row.id == from && t.subjects[0].row.points == 0 && t.subjects[0].deleted_at == T0 + 2 * DAY_MS
+        assert said_merge(mut s, into, into) == MERGE_ITSELF
+        assert said_merge(mut s, from, into) == store.GONE_SUBJECT
+        assert said_merge(mut s, into, from) == store.GONE_SUBJECT
+    }
+}
+
+// The running subject cannot be merged away, but another subject can merge into it; the session keeps running.
+test "merging into the running subject keeps the session" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = add(mut s, "A", "")?
+        let b = add(mut s, "B", "")?
+        study(mut s, a, 12, T0)?
+        begin(mut s, b, "open", T0 + DAY_MS)?
+        ticks(mut s, T0 + DAY_MS, 1, 1)?
+        assert said_merge(mut s, b, a) == "Stop the session first."
+        let merged = merge_subjects(mut s, a, b, T0 + DAY_MS + MIN_MS)?
+        assert merged.points == 12
+        assert store.live.open_session(mut s)?.is_some()
+        assert s.rows("SELECT id FROM sessions WHERE status = 'open'", [])?.text(0, 0)? == "open"
+        // The open session keeps ticking for B and is credited at 10 minutes.
+        ticks(mut s, T0 + DAY_MS, 2, 10)?
+        assert subject(mut s, b)?.points == 22
+        // The merged sessions count toward the week of the subject kept.
+        assert store.rows.subject(mut s, b, T0 + DAY_MS + 10 * MIN_MS)?.minutes7d == 22
+        assert total(mut s)? == 22
+        assert said_merge(mut s, b, b) == "A subject cannot merge into itself."
+        assert said_merge(mut s, a, b) == store.GONE_SUBJECT
+    }
+}
+
+// Every plant with where it stands, and every unlock, as words.
+priv fn grown(mut s: store.Store) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let out = ""
+    let rows = s.rows("SELECT session_id, species, rarity, slot, planted_at, deleted_at IS NOT NULL FROM plants ORDER BY slot", [])?
+    for i in 0..rows.len() { out = "${out}${rows.text(i, 0)?} ${rows.text(i, 1)?} ${rows.text(i, 2)?} ${rows.int(i, 3)?} ${rows.int(i, 4)?} ${rows.int(i, 5)?}; " }
+    for u in store.rows.unlocks(mut s)? { out = "${out}${u.ref_id}@${u.at}; " }
+    out
+}
+
+test "changing subjects never touches plants or unlocks" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = add(mut s, "Econ", "")?
+        let b = add(mut s, "Maths", "")?
+        let c = add(mut s, "Chinese", "")?
+        s.run("INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at) VALUES ('2027-01-13', 7200, 0, 0, 0, 0)", [])?
+        begin(mut s, a, "pa", T0)?
+        ticks(mut s, T0, 1, 10)?
+        stop(mut s, T0 + 10 * MIN_MS)?
+        begin(mut s, b, "pb", T0 + HOUR_MS)?
+        ticks(mut s, T0 + HOUR_MS, 1, 10)?
+        stop(mut s, T0 + HOUR_MS + 10 * MIN_MS)?
+        begin(mut s, c, "pc", T0 + 2 * HOUR_MS)?
+        ticks(mut s, T0 + 2 * HOUR_MS, 1, 10)?
+        stop(mut s, T0 + 2 * HOUR_MS + 10 * MIN_MS)?
+        let before = grown(mut s)?
+        assert s.number("SELECT COUNT(*) FROM plants", [])? == 3
+        let _ = merge_subjects(mut s, a, b, T0 + 3 * HOUR_MS)?
+        archive_subject(mut s, b, true, T0 + 3 * HOUR_MS)?
+        delete_subject(mut s, c, T0 + 3 * HOUR_MS)?
+        let _ = store.read.get_garden(mut s, .None, T0 + 4 * HOUR_MS)?
+        assert grown(mut s)? == before
+    }
+}
+
+test "rows carry an id that sorts by time and this install's device id" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let sec = section(mut s, "IB")?
+        let sub = add(mut s, "Econ", sec)?
+        study(mut s, sub, 10, T0)?
+        let _ = store.read.get_garden(mut s, .None, T0)?
+        for table: str in ["sections", "subjects", "sessions", "tree", "session_days"] {
+            let rows = s.rows("SELECT id, device_id FROM ${table} LIMIT 1", [])?
+            let id: [u8] = rows.text(0, 0)?
+            assert id.len() == 36 && id[14] == '7'
+            assert rows.text(0, 1)? == s.device_id
+        }
+        assert s.number("SELECT updated_at FROM subjects", [])? >= T0
+    }
+}
+
+test "archived or deleted subjects cannot start, and a running one cannot be removed" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let a = add(mut s, "A", "")?
+        archive_subject(mut s, a, true, T0)?
+        // An archived subject keeps its branch.
+        assert subject(mut s, a)?.archived
+        assert said_start(mut s, a) == "That subject is archived."
+        archive_subject(mut s, a, false, T0)?
+        assert said_start(mut s, a) == ""
+        let b = add(mut s, "B", "")?
+        assert said_archive(mut s, a) == store.BUSY
+        assert said_delete(mut s, a) == store.BUSY
+        assert said_merge(mut s, a, b) == store.BUSY
+        let _ = store.sessions.stop_session(mut s, 0, T0)?
+        delete_subject(mut s, b, T0)?
+        assert said_start(mut s, b) == store.GONE_SUBJECT
+        assert said_start(mut s, "nope") == store.GONE_SUBJECT
+    }
+}
+
+// Why Start is refused on a subject, or "" when a session began.
+priv fn said_start(mut s: store.Store, subject_id: str) -> str needs { std.sys.Fs } {
+    let _ = store.sessions.start_session(mut s, subject_id, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+// ---- the cost of reading the trash ----
+
+// The quickest of five reads of the trash, in microseconds.
+priv fn trash_us(mut s: store.Store, now: i64) -> i64 needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { rules.names.Refused } {
+    let best: i64 = 1000000000
+    for k: i64 in 0..5 {
+        let timer = std.time.Timer.start()
+        let t = list_trash(mut s, now)?
+        assert t.subjects.len() > 0
+        let took = (timer.elapsed_ns().to_f64() / 1000.0).to_i64()
+        if took < best { best = took }
+    }
+    best
+}
+
+test "reading the trash looks the history over once, however many subjects are in it" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ", "")?
+        s.write(|mut w| {
+            for i: i64 in 0..600 {
+                let at = T0 - (600 - i) * 3600000
+                let args = [store.text("s$i"), store.text(econ), store.int(at)]
+                w.run("INSERT INTO sessions (id, subject_id, source, started_at, ended_at, focused_s, points, status, updated_at, device_id)
+                       VALUES (?1, ?2, 'manual', ?3, ?3 + 1800000, 1800, 30, 'planted', ?3, 'd')", args)?
+                w.run("INSERT INTO session_days (id, session_id, date, focused_s, updated_at, device_id) VALUES (?1, ?2, ?3, 1800, ?4, 'd')",
+                      [store.text("d$i"), store.text("s$i"), store.text(w.zone.day(at)), store.int(at)])?
+            }
+        })?
+        delete_subject(mut s, add(mut s, "Gone", "")?, T0)?
+        let one = trash_us(mut s, T0)?
+        for i: i64 in 0..30 { delete_subject(mut s, add(mut s, "Gone $i", "")?, T0)? }
+        let many = trash_us(mut s, T0)?
+        dbg("1 in the trash: ${one}us, 31: ${many}us")
+        assert many < 6 * one
+    }
+}

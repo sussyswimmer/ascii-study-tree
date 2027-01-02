@@ -1,0 +1,326 @@
+/// The open session: its row, the rows of its runs, and the crediting of its time. Its engine and its credit are in `s.memory`, and a transaction that fails puts
+/// them back. What changes them takes the open session's state out of the memory and puts it back changed.
+namespace store.live
+
+const SESSION_COLUMNS: str = "id, subject_id, started_at, focused_s, points, source, idle_s, distracted_s"
+
+priv fn session_at(rows: store.Rows, i: u64) -> rules.Session fails { rules.names.Refused } {
+    rules.Session {
+        id: rows.text(i, 0)?,
+        subject_id: rows.opt_text(i, 1)?,
+        started_at: rows.int(i, 2)?,
+        focused_s: rows.int(i, 3)?,
+        points: rows.int(i, 4)?,
+        source: rules.parse_source(rows.opt_text(i, 5)? ?? "") ?? .Manual,
+        idle_s: rows.int(i, 6)?,
+        distracted_s: rows.int(i, 7)?,
+        state: .None,
+    }
+}
+
+/// The open session as its row has it.
+pub fn open_session_row(mut s: store.Store) -> Option<rules.Session> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT ${SESSION_COLUMNS} FROM sessions WHERE status = 'open' AND deleted_at IS NULL ORDER BY started_at LIMIT 1", [])?
+    if rows.is_empty() { .None } else { .Some(session_at(rows, 0)?) }
+}
+
+/// One session as its row has it, whatever its status.
+pub fn session_row(mut s: store.Store, id: str) -> Option<rules.Session> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT ${SESSION_COLUMNS} FROM sessions WHERE id = ?1", [store.text(id)])?
+    if rows.is_empty() { .None } else { .Some(session_at(rows, 0)?) }
+}
+
+/// The open session with what its memory knows beyond its row: the time up to the last sample, a detected one's subject so far, and the last sample's class.
+pub fn open_session(mut s: store.Store) -> Option<rules.Session> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(found) = open_session_row(mut s)? else { return .None }
+    let row = found.clone()
+    if s.memory.live is .Some(live) {
+        if live.id == row.id {
+            let e = live.engine
+            row.focused_s = std.num.max(row.focused_s, e.focus_s())
+            row.idle_s = std.num.max(row.idle_s, e.kept_idle_ms() / 1000)
+            row.distracted_s = std.num.max(row.distracted_s, e.kept_distract_ms() / 1000)
+            if row.source == .Auto {
+                if e.subject() is .Some(id) { row.subject_id = .Some(id.clone()) }
+            }
+            row.state = e.state
+        }
+    }
+    .Some(row)
+}
+
+/// Whether a manual session is open on this subject.
+pub fn running_on(mut s: store.Store, subject_id: str) -> bool needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(row) = open_session_row(mut s)? else { return false }
+    row.source == .Manual && (row.subject_id.clone() ?? "") == subject_id
+}
+
+// ---- the memory of it ----
+
+/// The memory of a session that starts now.
+pub fn begun(id: str, source: rules.Source, started_at: i64, sampled: bool) -> store.LiveSession {
+    store.LiveSession { id: id.clone(), engine: rules.engine.Live.new(source, started_at), sampled, run_ids: [] }
+}
+
+/// The memory of a manual session picked up from its row: driven by the clock, its focus so far one run from its start that has no row of its own.
+pub fn resumed(row: rules.Session) -> store.LiveSession {
+    let engine = rules.engine.Live.resume_manual(row.started_at, row.focused_s, row.idle_s, row.distracted_s)
+    let run_ids: Vec<Option<str>> = []
+    for _ in 0..engine.runs.len() { run_ids.push(.None) }
+    store.LiveSession { id: row.id.clone(), engine, sampled: false, run_ids }
+}
+
+/// The open session's row, with its memory made sure of: one that is missing is picked up from the row (`resumed`), and with no session open there is none. A
+/// detected session cannot be picked up: `s.memory.live` is then none, and the caller closes the session where its row stands, as a launch would.
+pub fn pick_up(mut s: store.Store) -> Option<rules.Session> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let open = open_session_row(mut s)?
+    let .Some(row) = open else {
+        s.memory.live = .None
+        return .None
+    }
+    if s.memory.live is .Some(live) {
+        if live.id == row.id { return .Some(row.clone()) }
+    }
+    s.memory.live = if row.source == .Manual { .Some(resumed(row)) } else { .None }
+    .Some(row.clone())
+}
+
+/// Takes the open session's state out of the memory, to change it. Fails when there is none. Put it back with `s.memory.live = .Some(live)`.
+pub fn take_live(mut s: store.Store) -> store.LiveSession fails { rules.names.Refused } {
+    let .Some(live) = std.mem.replace(mut s.memory.live, .None) else { fail store.refused(store.NO_SESSION) }
+    live
+}
+
+// ---- its runs ----
+
+priv fn word_of(by: Option<rules.engine.RunEnd>) -> bsqlite.OwnedVal { if by is .Some(e) { store.text(e.word()) } else { .Null } }
+
+/// Writes a run's row and gives its id.
+pub fn insert_run_tx(mut s: store.Store, session_id: str, started_at: i64, ended_at: i64, ended_by: Option<rules.engine.RunEnd>) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let id = s.new_id(started_at)
+    s.run(
+        "INSERT INTO runs (id, session_id, started_at, ended_at, ended_by) VALUES (?1, ?2, ?3, ?4, ?5)",
+        [store.text(id), store.text(session_id), store.int(started_at), store.int(ended_at), word_of(ended_by)],
+    )?
+    id
+}
+
+/// Writes what a sample or a tick did to the runs: a row for each that started, the end of each that ended.
+pub fn write_runs_tx(mut s: store.Store, mut live: store.LiveSession, changes: [rules.engine.Change]) needs { std.sys.Fs } fails { rules.names.Refused } {
+    while live.run_ids.len() < live.engine.runs.len() { live.run_ids.push(.None) }
+    for change in changes {
+        match change {
+            .Started(i) => {
+                let run = live.engine.runs[i]
+                live.run_ids[i] = .Some(insert_run_tx(mut s, live.id, run.started_at, run.ended_at(), run.ended_by)?)
+            }
+            .Ended(i) => {
+                if live.run_ids[i] is .Some(id) {
+                    let run = live.engine.runs[i]
+                    s.run("UPDATE runs SET ended_at = ?2, ended_by = ?3 WHERE id = ?1", [store.text(id), store.int(run.ended_at()), word_of(run.ended_by)])?
+                }
+            }
+        }
+    }
+}
+
+/// The open run's row takes the run's end as it stands, at each save, so that a crash keeps it.
+pub fn touch_run_tx(mut s: store.Store, live: store.LiveSession) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(i) = live.engine.open_run() else { return }
+    if i >= live.run_ids.len() { return }
+    if live.run_ids[i] is .Some(id) { s.run("UPDATE runs SET ended_at = ?2 WHERE id = ?1", [store.text(id), store.int(live.engine.runs[i].ended_at())])? }
+}
+
+/// Ends the runs of a session that is closing, and gives its longest one in whole seconds. With its memory (`s.memory.live`) the open run ends where it stands,
+/// and a row left open without it ends at its last saved end. A session with no run's row gets one, from its start and as long as its focused time.
+pub fn finish_runs_tx(mut s: store.Store, session: rules.Session, by: rules.engine.RunEnd) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    let ours = if s.memory.live is .Some(l) { l.id == session.id } else { false }
+    if ours {
+        let live = take_live(mut s)?
+        if live.engine.end_run(by) is .Some(change) { write_runs_tx(mut s, mut live, [change])? }
+        s.memory.live = .Some(live)
+    }
+    s.run("UPDATE runs SET ended_by = ?2 WHERE session_id = ?1 AND ended_by IS NULL", [store.text(session.id), store.text(by.word())])?
+    let extent = runs_extent(mut s, session.id)?
+    if extent.rows == 0 {
+        let _ = insert_run_tx(mut s, session.id, session.started_at, session.started_at + session.focused_s * 1000, .Some(by))?
+        return session.focused_s
+    }
+    std.num.max(0, extent.longest_ms) / 1000
+}
+
+pub struct Extent { rows: i64, longest_ms: i64 }
+
+/// How many runs a session has, and the longest one's length.
+pub fn runs_extent(mut s: store.Store, session_id: str) -> store.live.Extent needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT COUNT(*), COALESCE(MAX(ended_at - started_at), 0) FROM runs WHERE session_id = ?1", [store.text(session_id)])?
+    Extent { rows: rows.int(0, 0)?, longest_ms: rows.int(0, 1)? }
+}
+
+// ---- crediting ----
+
+/// Where the open manual session's new focus comes from.
+@derive(Copy, Eq, Show)
+pub enum Feed {
+    /// The clock's seconds since the last tick, with the tracker off.
+    Clock(i64)
+    /// What its samples have focused since the last save.
+    Samples
+}
+
+/// What a tick did: the session as it now stands, and what to tell of it (`tell_credited`).
+pub struct Credited { session: rules.Session, tick: rules.Tick, goal: Option<rules.Goal> }
+
+/// Tells of a tick, then of the goal it reached.
+pub fn tell_credited(mut s: store.Store, done: store.live.Credited) {
+    s.tell(.Tick(done.tick.clone()))
+    if done.goal is .Some(g) { s.tell(.Goal(g.clone())) }
+}
+
+/// Credits the open manual session from `feed` as a tick, in a transaction of its own. Tells of nothing. Its memory must be there (`pick_up`).
+pub fn credit(mut s: store.Store, feed: store.live.Feed, now: i64) -> store.live.Credited needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| credit_tx(mut w, feed, now)?)?
+}
+
+/// Credits the open manual session from `feed`: the clock's seconds extend its run, or its samples' focus since the last save is counted. Each newly credited
+/// minute gets its run's bonus. Its idle and distracted time, its longest run and its open run's end are saved with it.
+pub fn credit_tx(mut s: store.Store, feed: store.live.Feed, now: i64) -> store.live.Credited needs { std.sys.Fs } fails { rules.names.Refused } {
+    let live = take_live(mut s)?
+    let .Some(row) = open_session_row(mut s)? else { fail store.refused(store.NO_SESSION) }
+    if row.id != live.id { fail store.refused(store.NO_SESSION) }
+    let secs: i64 = 0
+    match feed {
+        .Clock(given) => {
+            let changes = live.engine.add_clock(given * 1000, now)
+            write_runs_tx(mut s, mut live, changes)?
+            // Counted from the row, so a tick that reached the file though its save was reported as failed is not counted again with the next one.
+            secs = std.num.max(0, live.engine.focus_s() - row.focused_s)
+        }
+        .Samples => { secs = std.num.max(0, live.engine.focus_s() - row.focused_s) }
+    }
+    let done = add_focus_tx(mut s, row, live.engine, secs, now)?
+    done.session.idle_s = live.engine.kept_idle_ms() / 1000
+    done.session.distracted_s = live.engine.kept_distract_ms() / 1000
+    done.session.state = live.engine.state
+    s.run(
+        "UPDATE sessions SET idle_s = ?2, distracted_s = ?3, longest_run_s = ?4 WHERE id = ?1",
+        [store.text(live.id), store.int(done.session.idle_s), store.int(done.session.distracted_s), store.int(live.engine.longest_run_ms() / 1000)],
+    )?
+    touch_run_tx(mut s, live)?
+    s.memory.live = .Some(live)
+    done
+}
+
+// Adds focused seconds to the open session's row, weighs the minutes now credited, and credits the points now earned to the session, its subject and the tree,
+// and the counted seconds to the day of the tick. Keeps what the next tick needs in `s.memory.credit` and `s.memory.last_tick_day`.
+priv fn add_focus_tx(mut s: store.Store, row: rules.Session, engine: rules.engine.Live, secs: i64, now: i64) -> Credited needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(subject_id) = row.subject_id else { fail store.refused(store.NO_SESSION) }
+    if row.source != .Manual { fail store.refused(store.NO_SESSION) }
+    let session = row.clone()
+    let credit = store.Credit { session_id: row.id.clone(), milli: row.points * 1000, days: Map.new() }
+    if s.memory.credit is .Some(c) {
+        if c.session_id == row.id { credit = c.clone() }
+    }
+    let day = s.zone.day(now)
+    if (s.memory.last_tick_day.clone() ?? "") != day { let _ = store.days.apply_freezes_tx(mut s, day, now)? }
+    session.focused_s = row.focused_s + secs
+    let goal_s = store.days.goal_s_on(mut s, day)?
+    let before: i64 = 0
+    if store.days.day_row(mut s, day)? is .Some(d) { before = d.focused_s }
+    let share = credit.days.get_cloned_str(day) ?? rules.growth.DayShare { other_s: before, minutes: 0 }
+    let weighed = rules.growth.weigh_by(row.focused_s, session.focused_s, credit.milli, share, goal_s, { m => engine.run_bonus(m) })
+    credit.milli = weighed.milli
+    // Until the session counts it put nothing on any day.
+    if rules.growth.counted(session.focused_s) { credit.days.insert(day.clone(), weighed.share) }
+    let delta = rules.growth.credit_delta(credit.milli, session.points)
+    session.points = session.points + delta
+    s.run(
+        "UPDATE sessions SET focused_s = ?2, points = ?3, updated_at = ?4, device_id = ?5 WHERE id = ?1",
+        [store.text(session.id), store.int(session.focused_s), store.int(session.points), store.int(now), store.text(s.device_id)],
+    )?
+    let total = ensure_tree_tx(mut s, .None, now)?.total_points
+    if delta > 0 {
+        add_points_tx(mut s, subject_id, delta, now)?
+        total = total + delta
+    }
+    let goal: Option<rules.Goal> = .None
+    if weighed.day_add_s > 0 {
+        add_session_day_tx(mut s, session.id, day, weighed.day_add_s, now)?
+        goal = store.days.add_to_day_tx(mut s, day, goal_s, weighed.day_add_s, now, true)?
+        store.days.unlock_by_hours_tx(mut s, now)?
+    }
+    let tick = rules.Tick { subject_id: subject_id.clone(), points_delta: delta, total_points: total, focused_s: session.focused_s }
+    s.memory.credit = .Some(credit)
+    s.memory.last_tick_day = .Some(day)
+    Credited { session, tick, goal }
+}
+
+/// Adds points to a subject and to the tree, which always change together.
+pub fn add_points_tx(mut s: store.Store, subject_id: str, points: i64, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.run(
+        "UPDATE subjects SET points = points + ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+        [store.text(subject_id), store.int(points), store.int(now), store.text(s.device_id)],
+    )?
+    s.run("UPDATE tree SET total_points = total_points + ?1, updated_at = ?2, device_id = ?3", [store.int(points), store.int(now), store.text(s.device_id)])?
+}
+
+/// Adds counted seconds to what a session put on a local day.
+pub fn add_session_day_tx(mut s: store.Store, session_id: str, date: str, add_s: i64, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let id = s.new_id(now)
+    s.run(
+        "INSERT INTO session_days (id, session_id, date, focused_s, updated_at, device_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(session_id, date) DO UPDATE SET focused_s = focused_s + excluded.focused_s, updated_at = excluded.updated_at, device_id = excluded.device_id",
+        [store.text(id), store.text(session_id), store.text(date), store.int(add_s), store.int(now), store.text(s.device_id)],
+    )?
+}
+
+/// A session as it stands, as a tick that credits nothing: how one that closed underneath the clock is told of. None when there is no such session.
+pub fn session_tick(mut s: store.Store, id: str) -> Option<rules.Tick> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(row) = session_row(mut s, id)? else { return .None }
+    let trees = s.rows("SELECT total_points FROM tree ORDER BY id LIMIT 1", [])?
+    let total: i64 = if trees.is_empty() { 0 } else { trees.int(0, 0)? }
+    .Some(rules.Tick { subject_id: row.subject_id.clone() ?? "", points_delta: 0, total_points: total, focused_s: row.focused_s })
+}
+
+// ---- telling of samples and of lock-in ----
+
+/// Tells how a sample was classed. Nothing of the window it was of goes with it.
+pub fn tell_sample(mut s: store.Store, class: rules.classify.Class, source: rules.Source) {
+    s.tell(.Sample(rules.SampleEvent { state: class.state, subject_id: class.subject_id.clone(), rule_id: class.rule_id.clone(), source }))
+}
+
+/// Tells that the lock-in overlay shows or goes, with the name its rule had when it appeared and what is left of the day's goal.
+pub fn tell_lockin(mut s: store.Store, show: bool, showing: rules.engine.Showing, at: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let today = store.days.today(mut s, at)?
+    s.tell(.Lockin(rules.LockinEvent { show, block_id: showing.block_id.clone(), label: showing.label.clone(), goal_left_s: rules.engine.goal_left_s(today.goal_s, today.focused_s) }))
+}
+
+// ---- the tree ----
+
+pub struct Tree { seed: i64, total_points: i64 }
+
+/// The tree's seed and points, with its row made the first time: from `legacy`, the seed a garden had before it had a database, when that is a whole number that
+/// fits, else at random.
+pub fn ensure_tree_tx(mut s: store.Store, legacy: Option<f64>, now: i64) -> store.live.Tree needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT seed, total_points FROM tree ORDER BY id LIMIT 1", [])?
+    if !rows.is_empty() { return Tree { seed: rows.int(0, 0)?, total_points: rows.int(0, 1)? } }
+    let seed: i64 = 0
+    if legacy_seed(legacy) is .Some(n) { seed = n } else {
+        let random: Vec<u8> = []
+        for _ in 0..4 { random.push(s.rng.below(256).to_u8()) }
+        seed = rules.names.seed_from(random).to_i64()
+    }
+    let id = s.new_id(now)
+    s.run(
+        "INSERT INTO tree (id, seed, total_points, updated_at, device_id) VALUES (?1, ?2, 0, ?3, ?4)",
+        [store.text(id), store.int(seed), store.int(now), store.text(s.device_id)],
+    )?
+    Tree { seed, total_points: 0 }
+}
+
+priv fn legacy_seed(given: Option<f64>) -> Option<i64> {
+    let .Some(x) = given else { return .None }
+    if !(x >= 0.0 && x <= 4294967295.0) { return .None }
+    let n = x.to_i64()
+    if n.to_f64() == x { .Some(n) } else { .None }
+}

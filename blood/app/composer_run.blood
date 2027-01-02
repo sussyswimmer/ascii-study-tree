@@ -1,0 +1,200 @@
+/// The composer while a session the user started runs: the tracker's state in a word with its mark, the subject, the bar of focused, idle
+/// and distracted cells with its minutes under it, the live timer, the hotkey and Stop (spec 2.11 Focus overlay, 2.7 Composer).
+namespace app.composer_run
+
+/// The bar has as many cells as its room holds, so no part of it is ever cut off.
+pub const BAR_MOST: i64 = 20
+pub const BAR_LEAST: i64 = 8
+/// One glyph a cell, each part its own glyph, so colour is never the only cue.
+pub const GLYPH_FOCUSED: str = "\u{2501}"
+pub const GLYPH_IDLE: str = "\u{2504}"
+pub const GLYPH_DISTRACTED: str = "\u{2573}"
+/// The room the subject's name has with its dot, and the least the bar is ever given.
+pub const NAME_MOST: f32 = 220.0
+pub const BAR_ROOM_LEAST: f32 = 54.0
+pub const GAP: f32 = 12.0
+/// Up to this width of the window the bar's parts close up while the sidebar is out.
+priv const CLOSE_TO_W: f32 = 900.0
+
+/// The bar's cells stand a hair closer than the face sets them, so its strokes join from cell to cell.
+pub const BAR_PITCH: f32 = 6.6
+
+pub fn bar_font() -> ui.Font { ui.Font { line_height: BAR_STROKE_LINE, trim_line_height: false, ..app.theme.mono(12.0) } }
+/// How long the focused mark takes to dim and come back, and how much of its light it keeps at its dimmest.
+pub const LIVE_MS: i64 = 2400
+pub const LIVE_LOW: f32 = 0.35
+
+/// The focused mark's light at a moment: full, down to `LIVE_LOW` half way through its `LIVE_MS`, and back, easing in and out of each turn.
+pub fn live_light(wall_ms: i64) -> f32 {
+    let at = std.i64.rem_floor(wall_ms, LIVE_MS).to_f32() / LIVE_MS.to_f32()
+    let x = if at < 0.5 { at * 2.0 } else { (1.0 - at) * 2.0 }
+    1.0 - (1.0 - LIVE_LOW) * x * x * (3.0 - 2.0 * x)
+}
+
+/// The bar's line is 12 tall. Set on a line of 7, its strokes stand a point higher, where a page's line of 12 has them.
+pub const BAR_H: f32 = 12.0
+priv const BAR_STROKE_LINE: f32 = 7.0
+pub fn aside_font() -> ui.Font { ui.Font { line_height: 14.0, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) } }
+pub fn state_font() -> ui.Font { app.theme.medium(app.theme.T_SMALL) }
+pub fn name_font() -> ui.Font { app.theme.medium(app.theme.T_ROW) }
+pub fn clock_font() -> ui.Font { app.theme.mono(app.theme.T_CLOCK) }
+
+/// How the bar fits its room: its cells, whether its figures stand under it, and whether the hotkey stands before Stop.
+@derive(Copy, Eq, Show)
+pub struct Fit { cells: i64, aside: bool, key: bool }
+
+/// `open` is the bar's room with the hotkey out, `cell` one cell's width, `figures` the width of the minutes under the bar, and `key` the
+/// hotkey's width with the gap beside it (0 when it is not to show at all). The hotkey shows only where it costs the bar nothing, and the
+/// figures only when they fit whole: a figure cut mid-word says less than none.
+pub fn fit(open: f64, cell: f64, figures: f64, key: f64) -> Fit {
+    let key_fits = rules.settings_ui.run_key_fits(open, key, std.num.max<f64>(BAR_MOST.to_f64() * cell, figures))
+    let width = if key_fits { open - key } else { open }
+    Fit { cells: rules.shell_detect.fit_cells(width, cell, BAR_LEAST, BAR_MOST), aside: figures <= width, key: key_fits }
+}
+
+/// Everything the bar's row is laid out from, measured once.
+pub struct Plan {
+    pub word: Option<str>
+    pub name: str
+    pub name_w: f32
+    pub secs: i64
+    pub clock: str
+    pub legend: str
+    pub aside: str
+    pub keys: str
+    pub fit: Fit
+    pub state_w: f32
+    pub stop_w: f32
+    /// Between the row's parts.
+    pub gap: f32
+}
+
+/// The session's state on the bar: what it says, and how its parts fit a composer `w` wide.
+pub fn plan(s: app.State, g: rules.Garden, o: rules.Session, mut v: ui.View<app.composer.Msg>, w: f32) -> Plan {
+    let sub = app.composer.subject_at(g, o.subject_id)
+    let whole: str = if sub is .Some(i) { g.subjects[i].name.clone() } else { app.composer.NO_NAME }
+    let word = app.composer.state_word(g, o)
+    let secs = app.composer.live_secs(s, g, o)
+    let counting = secs >= rules.shell.COUNTS_FROM_S
+    let aside: str = if counting { rules.shell_detect.bar_aside(o.idle_s, o.distracted_s) } else { rules.widget.EARLY_TEXT }
+    let clock = rules.shell.clock_text(secs)
+    let keys = app.composer.hotkey(s)
+    let dot: f32 = if sub is .Some(_) { 18.0 } else { 0.0 }
+    // The sidebar out in a narrow window leaves the composer little: its parts close up, so the name and the bar keep what there is.
+    let close = s.sidebar.is_open() && v.vp().w <= CLOSE_TO_W
+    let gap: f32 = if close { 8.0 } else { GAP }
+    // Widths are as they are measured: rounded up, they cost the narrowest window the hotkey, which fits there by half a point.
+    let state_w: f32 = if word is .Some(t) { 7.0 + 7.0 + v.measure_text(t, state_font()) + (if close { 8.0 } else { 14.0 }) + 1.0 } else { 0.0 }
+    let time_w = v.measure_text(clock, clock_font())
+    // Stop with the rule at its left: its word with 24 on each side, 14 where the parts close up, and never under 92 otherwise.
+    let stop_word = v.measure_text(app.composer.STOP, app.theme.semi(15.0))
+    let stop_w = if close { stop_word + 28.0 + 1.0 } else { std.num.max<f32>(92.0, stop_word + 48.0 + 1.0) }
+    let parts: f32 = if word is .Some(_) { 5.0 } else { 4.0 }
+    // What the state, the timer and Stop leave, with the gaps between the row's parts, inside the bar's edge and its room at the left.
+    let rest = w - 14.0 - state_w - time_w - stop_w - gap * (parts - 1.0)
+    // The name keeps its room: it gives way only once the bar is down to its least.
+    let name_room = std.num.max<f32>(0.0, std.num.min<f32>(NAME_MOST, rest - BAR_ROOM_LEAST) - dot)
+    let name = app.kit.clipped(mut v, whole, name_font(), name_room)
+    // A name that was cut keeps all the room it had, as on a page, so the bar stands in the same place wherever the cut falls.
+    let name_w = if name != whole { name_room } else { app.faces.width(mut v, name, name_font()) }
+    let open = rest - name_w - dot
+    let cell = BAR_PITCH
+    let figures = v.measure_text(aside, aside_font()).round()
+    let key: f32 = if keys != "" && app.composer_pick.cap_fits(s, v.vp().w) { app.composer_pick.key_cap_w(mut v, keys) + gap } else { 0.0 }
+    Plan {
+        word,
+        name,
+        name_w,
+        secs,
+        clock,
+        legend: rules.shell_detect.bar_legend(secs, o.idle_s, o.distracted_s),
+        aside,
+        keys,
+        fit: fit(open.to_f64(), cell.to_f64(), figures.to_f64(), key.to_f64()),
+        state_w,
+        stop_w,
+        gap,
+    }
+}
+
+/// The timer's words for a screen reader: its minutes, and until the session counts, from when it does.
+pub fn timer_said(secs: i64) -> str {
+    let mins = secs / 60
+    if secs >= rules.shell.COUNTS_FROM_S { app.composer.timer_label(mins) } else { "${app.composer.timer_label(mins)}. ${app.composer.COUNTS_SAID}" }
+}
+
+/// The bar while a session runs.
+pub fn draw(s: app.State, g: rules.Garden, o: rules.Session, mut v: ui.View<app.composer.Msg>, w: f32) {
+    let p = plan(s, g, o, mut v, w)
+    let sub = app.composer.subject_at(g, o.subject_id)
+    let color: str = if sub is .Some(i) { g.subjects[i].color.clone() } else { "" }
+    let cells = rules.shell_detect.bar_cells(p.secs, o.idle_s, o.distracted_s, p.fit.cells)
+    let st = v.style(ui.Style { pad: ui.Insets { left: 14.0 + app.theme.HAIR, top: app.theme.HAIR, right: app.theme.HAIR, bottom: app.theme.HAIR }, ..app.theme.haired(s.composer.bar_ring) })
+    v.row("bar", ui.Box { style: st, w: .Fixed(w + 2.0 * app.theme.HAIR), h: .Fixed(app.theme.COMPOSER_H + 2.0 * app.theme.HAIR), align: .Center }) { mut v =>
+        v.describe_label(app.composer.RUN_LABEL)
+        // The bar itself can hold the keyboard, which is where it waits when a session starts: not on Stop, because the keys of the
+        // hotkey that started it may still be down. A press on it does nothing.
+        v.on_click(.Held)
+        v.row("row", ui.Box { w: .Fill, h: .Fill, gap: p.gap, align: .Center }) { mut v =>
+            if p.word is .Some(word) {
+                // Focused, idle or distracted, as the tracker last saw: a word and a square mark. Focused, the mark is in the subject's colour.
+                let focused = word == "Focused"
+                let ink = if focused { app.theme.ink() } else if word == "Distracted" { app.theme.warn() } else { app.theme.ink2() }
+                let mark = if focused { if color == "" { app.theme.ink() } else { app.theme.tint(color).fill() } } else if word == "Distracted" { app.theme.warn() } else { app.theme.ink3() }
+                v.row("state", ui.Box { w: .Fixed(p.state_w), h: .Fill }) { mut v =>
+                    v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center }) { mut v =>
+                        // The square stands on the half point a page rounds down the screen.
+                        // Focused, it breathes, as the page's does; with motion held it stands.
+                        let light = if focused && !s.held_still() { live_light(s.wall_ms) } else { 1.0 }
+                        let live = v.style(ui.Style { bg: .Some(mark), opacity: light })
+                        v.col("live-at", ui.Box { w: .Fixed(7.0), h: .Fixed(8.0), justify: .End }) { mut v =>
+                            v.rect("live", ui.Box { style: live, w: .Fixed(7.0), h: .Fixed(7.0) })
+                            v.decorative()
+                        }
+                        app.kit.text(mut v, "word", word, app.theme.text(state_font(), ink))
+                    }
+                    let rule = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+                    v.rect("rule", ui.Box { style: rule, w: .Fixed(1.0), h: .Fill })
+                    v.decorative()
+                }
+            }
+            v.row("what", ui.Box { w: .Fixed(p.name_w + if sub is .Some(_) { 18.0 } else { 0.0 }), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                if sub is .Some(_) { app.kit.dot(mut v, "dot", color) }
+                app.kit.text(mut v, "name", p.name, app.theme.text(name_font(), app.theme.ink()))
+            }
+            v.col("meter", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+                v.row("bar", ui.Box { w: .Hug, h: .Fixed(BAR_H), align: .Start }) { mut v =>
+                    v.describe_image(p.legend)
+                    let lit = if color == "" { app.theme.ink2() } else { app.theme.tint(color).fill() }
+                    if cells[0] > 0 { app.kit.cells(mut v, "focused", GLYPH_FOCUSED.repeat(cells[0].to_u64()), bar_font(), BAR_PITCH, lit) }
+                    if cells[1] > 0 { app.kit.cells(mut v, "idle", GLYPH_IDLE.repeat(cells[1].to_u64()), bar_font(), BAR_PITCH, app.theme.ink3()) }
+                    if cells[2] > 0 { app.kit.cells(mut v, "distracted", GLYPH_DISTRACTED.repeat(cells[2].to_u64()), bar_font(), BAR_PITCH, app.theme.warn()) }
+                }
+                if p.fit.aside {
+                    v.spacer("gap", .Fixed(0.0), .Fixed(3.0))
+                    app.kit.text(mut v, "aside", p.aside, app.theme.text(aside_font(), app.theme.ink3()))
+                    v.decorative()
+                }
+            }
+            // Idle or distracted, the timer stands still, and looks it.
+            let held = if p.word is .Some(word) { word != "Focused" } else { false }
+            // The figures stand a point higher than the middle of the bar, where a page sets a line of their size.
+            app.kit.text(mut v, "time", p.clock, ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 }, ..app.theme.text(clock_font(), if held { app.theme.ink3() } else { app.theme.ink() }) })
+            v.describe_label(timer_said(p.secs))
+            if p.fit.key { app.composer_pick.key_cap(mut v, "key", p.keys) }
+            app.composer_pick.block(mut v, "stop", app.composer_pick.Block {
+                word: app.composer.STOP,
+                label: app.composer_pick.with_keys(app.composer.STOP, p.keys),
+                w: p.stop_w,
+                fill: ui.Color.clear(),
+                over: app.theme.hover(),
+                down: app.theme.over(app.theme.hover(), app.theme.PRESS),
+                ink: app.theme.ink(),
+                ruled: true,
+                dead: s.composer.busy,
+                ringed: s.composer.block_ring,
+            }, .Stop)
+        }
+    }
+    app.kit.solid(mut v)
+}

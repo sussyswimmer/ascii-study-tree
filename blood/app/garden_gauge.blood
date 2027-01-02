@@ -1,0 +1,54 @@
+/// What a frame costs, for --fps: averages over the last frames, in words for the picture's corner.
+namespace app.garden_gauge
+
+/// Frames between two readings.
+pub const WINDOW: u64 = 90
+
+/// What one frame took, in ms.
+@derive(Copy)
+pub struct Cost { pub work: f64, pub mesh: f64, pub pick: f64, pub gap: f64 }
+
+@derive(Copy)
+pub struct Gauge {
+    priv n: u64 = 0
+    priv work: f64 = 0.0
+    priv worst: f64 = 0.0
+    priv mesh: f64 = 0.0
+    priv pick: f64 = 0.0
+    priv pick_worst: f64 = 0.0
+    priv gap: f64 = 0.0
+    priv gap_worst: f64 = 0.0
+}
+
+/// One that has counted nothing.
+pub fn none() -> Gauge { Gauge {} }
+
+pub fn Gauge.add(mut g: Gauge, c: Cost) {
+    g.n += 1
+    g.work += c.work
+    g.worst = g.worst.max(c.work)
+    g.mesh += c.mesh
+    g.pick += c.pick
+    g.pick_worst = g.pick_worst.max(c.pick)
+    g.gap += c.gap
+    g.gap_worst = g.gap_worst.max(c.gap)
+}
+
+pub fn Gauge.full(g: Gauge) -> bool { g.n >= WINDOW }
+
+/// The averages in words. The next reading starts from nothing.
+pub fn Gauge.take(mut g: Gauge) -> str {
+    let n = std.num.max(g.n, 1).to_f64()
+    let per = g.gap / n
+    let fps = if per > 0.0 { 1000.0 / per } else { 0.0 }
+    let said = "${fixed(g.work / n)} ms work (worst ${fixed(g.worst)}, mesh ${fixed(g.mesh / n)}, pick ${fixed(g.pick / n)}, worst pick ${fixed(g.pick_worst)}), ${fixed(per)} ms per frame (${fixed(fps)} fps, slowest ${base.round_up(g.gap_worst).to_i64()} ms)"
+    g = Gauge {}
+    said
+}
+
+/// A number with one figure after the point.
+pub fn fixed(v: f64) -> str {
+    let tenths = base.round_up(v.abs() * 10.0).to_i64()
+    let sign = if v < 0.0 && tenths > 0 { "-" } else { "" }
+    "${sign}${tenths / 10}.${tenths % 10}"
+}

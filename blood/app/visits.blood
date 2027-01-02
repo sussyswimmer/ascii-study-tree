@@ -1,0 +1,613 @@
+/// The first and returning visits (spec 2.11): the what's-new card, the tour and the recovery page, and the order they and onboarding
+/// come in. The recovery page stands in the shell's place while the garden cannot be opened. Onboarding has the window to itself. The
+/// tour comes once the garden has opened and onboarding is done, and closes any card first. The what's-new card waits for all three, and
+/// for a corner the tree does not reach. Their words, order and places are rules.visits's; how each is drawn is in visits_news.blood,
+/// visits_tour.blood and visits_recovery.blood.
+namespace app.visits
+
+/// Clear space kept between the what's-new card and the tree, and between it and the window's furniture.
+pub const NEWS_GAP: f64 = 10.0
+pub const EDGE: f64 = 14.0
+/// Under the top line there is room for its note, so a card in an upper corner starts below both.
+pub const UNDER_TOP: f64 = 78.0
+/// Space between a tour card and what it points at, and between the card and the window's edge.
+pub const TIP_GAP: f64 = 16.0
+pub const TIP_EDGE: f64 = 12.0
+/// A thing pointed at is framed this far outside its own edge; the tree, drawn in loose glyphs, a little further.
+pub const FRAME_PAD: f64 = 6.0
+pub const TREE_PAD: f64 = 14.0
+/// The least a frame is across, so a new garden's sprout still reads as something pointed at.
+pub const FRAME_MIN: f64 = 72.0
+/// How often the bar that shows the store is working moves on.
+pub const WORKING_MS: i64 = 110
+pub const WORKING_CELLS: i64 = 14
+pub const WORKING_RUN: i64 = 4
+/// How long the recovery page waits on Quit before it offers its choices again.
+pub const QUIT_WAIT_MS: i64 = 4000
+/// How often the what's-new card looks whether its place is still clear.
+pub const LOOK_MS: i64 = 1000
+
+/// How the first search for the card's place ended: it could show as the news came, or must wait.
+@derive(Copy, Eq, Show)
+pub enum Arrival { Searching, Clear, Waiting }
+
+/// Whether the card has made itself known: not yet, by the line that says it waits, or for good.
+@derive(Copy, Eq, Show)
+pub enum Entered { No, Waited, Made }
+
+/// What changed while the garden was out of sight, until its card is closed.
+pub struct NewsState {
+    /// When the garden was last seen: news with the same moment is the same news.
+    pub since: i64
+    /// What the card lists at each number of lines a shape may have, as the news came, so a line never changes under its reader.
+    pub caps: Vec<i64>
+    pub views: Vec<rules.visits.News>
+    /// Which of the card's shapes it has, and where it stands. No place: it waits out of sight.
+    pub shape: u64 = 0
+    pub at: Option<rules.visits.At> = .None
+    pub arrival: Arrival = .Searching
+    pub entered: Entered = .No
+    /// Whether it took the keyboard as it came, and where the keyboard was.
+    pub took: bool = false
+    pub before: ui.Id = ui.Id.none()
+}
+
+/// The recovery page's own state.
+pub struct Rec {
+    /// What the store is doing now.
+    pub busy: Option<rules.Recover> = .None
+    pub error: str = ""
+    /// The choice that is being asked about first.
+    pub asking: Option<u64> = .None
+    pub quitting: bool = false
+    /// Counts up while the store works, for the bar.
+    pub tick: u64 = 0
+    /// The choice last made: the keyboard goes back to it when the choices stand again.
+    pub chosen: Option<u64> = .None
+    /// Which try this is. A timer or an answer of an earlier one is let go.
+    pub round: u64 = 0
+    /// The fault the garden was opened from.
+    pub was: Option<rules.Recovery> = .None
+    /// Whether the page has taken the keyboard since it came.
+    pub met: bool = false
+}
+
+pub struct State {
+    /// Whether the tour or the recovery page covers the shell: nothing under it takes the keyboard, the composer and Settings asked
+    /// for from outside wait.
+    pub up: bool = false
+    pub news: Option<NewsState> = .None
+    /// Whether the card's look every second is running, and which run it is.
+    pub looking: bool = false
+    pub look_n: u64 = 0
+    /// The tour's step, from 0, while it shows.
+    pub tour: Option<i64> = .None
+    /// Where the keyboard was when the tour began.
+    pub tour_before: ui.Id = ui.Id.none()
+    /// Whether the tour has been shown in this garden since it was opened: however it ended, it is not owed again here.
+    pub toured: bool = false
+    /// Whether Settings asked for the tour.
+    pub tour_asked: bool = false
+    pub rec: Rec = Rec {}
+    /// Whether the garden was in sight at the last look, and which run of marking it seen this is.
+    pub seeing: bool = false
+    pub mark_n: u64 = 0
+    /// The garden came into sight by being opened on the recovery page, which is no return from time away.
+    pub quiet: bool = false
+}
+
+pub fn State.new() -> State { State {} }
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// The what's-new card: Close and Escape, the line that opens the inbox, its look every second, and its waiting line's end.
+    CloseNews
+    Inbox
+    Look(u64)
+    /// Time to mark the garden seen again.
+    Mark(u64)
+    /// Settings asks for the tour: "Show the tour again".
+    ShowTour
+    Next
+    Back
+    /// Skip, and Escape.
+    Skip
+    /// The garden's own keys, which go on under the tour: an arrow key's step, and Home.
+    Pan { right: f32, ahead: f32 }
+    Home
+    /// A choice of the recovery page, by its place among them.
+    Choose(u64)
+    /// The answers to what it asks first.
+    Yes
+    No
+    Working(u64)
+    QuitWait(u64)
+}
+
+// ---- where things stand ----
+
+priv fn boxed(x: f64, y: f64, w: f64, h: f64) -> rules.visits.Box { rules.visits.Box { x, y, w, h } }
+
+/// The rail, at the window's left, or the sidebar while it is out over it.
+pub fn rail_box(s: app.State, win_w: f64, win_h: f64) -> rules.visits.Box {
+    boxed(0.0, 0.0, (if s.sidebar.is_open() { app.sidebar.side_w(win_w.to_f32()) } else { app.theme.RAIL }).to_f64(), win_h)
+}
+
+/// The composer's bar, at the window's foot, aside when the sidebar is out.
+pub fn composer_box(s: app.State, win_w: f64, win_h: f64) -> rules.visits.Box {
+    let open = s.sidebar.is_open()
+    let w = (if open { app.sidebar.composer_room(win_w.to_f32()) } else { app.composer.composer_w(win_w.to_f32()) }).to_f64()
+    let h = app.theme.COMPOSER_H.to_f64()
+    boxed((win_w - w) / 2.0 + app.sidebar.side_shift(open, win_w.to_f32()).to_f64(), win_h - app.theme.COMPOSER_GAP.to_f64() - h, w, h)
+}
+
+/// The Inbox's entry, the second under the opener, on the rail or in the sidebar.
+pub fn inbox_box(s: app.State, win_w: f64, win_h: f64) -> rules.visits.Box {
+    let h = app.theme.nav_h(win_h.to_f32()).to_f64()
+    boxed(4.0, 80.0 + h, rail_box(s, win_w, win_h).w - 8.0, h)
+}
+
+/// The room a card at the top right may take: its width, from its top down to what is kept free over the composer.
+pub fn panel_box(s: app.State, win_w: f64, win_h: f64) -> Option<rules.visits.Box> {
+    if !s.card_open() { return .None }
+    let w = app.beside_w(s.beside(), win_w.to_f32()).to_f64().min(win_w - 32.0)
+    let top = s.card_top().to_f64()
+    .Some(boxed(win_w - 16.0 - w, top, w, (win_h - top - s.card_foot().to_f64()).max(0.0)))
+}
+
+/// The part of the window the garden leaves free for a card: right of the rail (or of a pinned sidebar), under the top line, above the composer.
+pub fn free_room(s: app.State, win_w: f64, win_h: f64) -> rules.visits.Box {
+    let left = (if s.sidebar.pinned { app.sidebar.side_w(win_w.to_f32()) } else { app.theme.RAIL }).to_f64() + EDGE - 4.0
+    let top = if app.notes.showing(s) { UNDER_TOP } else { EDGE }
+    let bottom = composer_box(s, win_w, win_h).y - EDGE + 2.0
+    boxed(left, top, win_w - EDGE - left, bottom - top)
+}
+
+// ---- the what's-new card ----
+
+/// Whether the card may show at all: it waits for the garden's opening, for onboarding and for the tour.
+pub fn news_may_show(s: app.State) -> bool {
+    s.visits.news is .Some(_) && s.visits.tour is .None && s.opening is .Done && !s.onboarding.wanted && s.recovery is .None
+}
+
+/// What the card lists in its shape `shape`.
+pub fn view_at(n: NewsState, shape: u64) -> u64 {
+    let cap = rules.visits.news_shapes()[shape].cap
+    for i in 0..n.caps.len() { if n.caps[i] == cap { return i } }
+    0
+}
+
+/// A shape the card stands in and where.
+@derive(Copy, Eq, Show)
+pub struct Found { shape: u64, x: f64, y: f64 }
+
+/// Where the card stands in a window of this size: where it stood while that is still clear of the tree and of an open card, else its
+/// first shape that stands clear in a corner, its widest with every line first. None while no corner is free.
+pub fn find(s: app.State, win_w: f64, win_h: f64) -> Option<Found> {
+    let .Some(n) = s.visits.news else { return .None }
+    if !news_may_show(s) { return .None }
+    let room = free_room(s, win_w, win_h)
+    let keep = s.garden.tree_boxes(true)
+    if panel_box(s, win_w, win_h) is .Some(b) { keep.push(b) }
+    let shapes = rules.visits.news_shapes()
+    if n.at is .Some(held) {
+        let size = app.visits_news.size(n.views[view_at(n, n.shape)], shapes[n.shape].size)
+        if rules.visits.place_card(size, rules.visits.corner_places(room, size), keep, NEWS_GAP, .Some(held)) is .Some(p) {
+            if p.clear && p.x == held.x && p.y == held.y { return .Some(Found { shape: n.shape, x: p.x, y: p.y }) }
+        }
+    }
+    for i in 0..shapes.len() {
+        let size = app.visits_news.size(n.views[view_at(n, i)], shapes[i].size)
+        if rules.visits.place_card(size, rules.visits.corner_places(room, size), keep, NEWS_GAP, n.at) is .Some(p) {
+            if p.clear { return .Some(Found { shape: i, x: p.x, y: p.y }) }
+        }
+    }
+    .None
+}
+
+/// Whether the card is in sight, so Escape is its.
+pub fn news_clear(s: app.State) -> bool { if s.visits.news is .Some(n) { n.at is .Some(_) && news_may_show(s) } else { false } }
+
+/// Whether the keyboard is in the card.
+priv fn in_news(at: ui.Id) -> bool {
+    !at.is_none() && (at == app.visits_news.card_id() || at == app.visits_news.close_id() || at == app.visits_news.inbox_id())
+}
+
+priv fn in_tour(at: ui.Id) -> bool {
+    !at.is_none() && (at == app.visits_tour.next_id() || at == app.visits_tour.back_id() || at == app.visits_tour.skip_id())
+}
+
+/// Whether the control at `at` is typed in, or is in the open card `card`: news that comes then leaves the keyboard where it is.
+pub fn busy_at<M>(w: ui.Scene<M>, at: ui.Id, card: Option<ui.Id>) -> bool {
+    if at.is_none() { return false }
+    if w.a11y.node(at) is .Some(n) { if n.role is .TextField { return true } }
+    if card is .Some(id) { return app.kit.inside(w, at, id) }
+    false
+}
+
+/// Where the keyboard goes when a card that held it closes: back where it came from, else to the composer.
+priv fn give_back(mut s: app.State, before: ui.Id, mut cmds: ui.Cmds<app.Msg>) {
+    if before.is_none() { cmds.send(app.Msg.Composer(.Ready)) } else { app.card_focus.pass(mut s, before, mut cmds) }
+}
+
+/// News has come: its card is looked for a place, and waits out of sight while there is none.
+priv fn arrive(mut s: app.State, what: rules.WhatsNew, mut cmds: ui.Cmds<app.Msg>) {
+    if s.visits.news is .Some(n) { if n.since == what.since { return } }
+    let names = rules.visits.catalogs()
+    let subjects: Vec<rules.Subject> = []
+    if s.read is .Some(g) { subjects = g.subjects.clone() }
+    let caps: Vec<i64> = []
+    let views: Vec<rules.visits.News> = []
+    for shape in rules.visits.news_shapes() {
+        if caps.contains(shape.cap) { continue }
+        caps.push(shape.cap)
+        views.push(rules.visits.news_of(what, s.garden.cell_units(), s.wall_ms, s.zone, shape.cap, subjects, names, { p => scene.tree.bough_length(p) }))
+    }
+    s.visits.news = .Some(NewsState { since: what.since, caps, views })
+    app.notes.waiting(mut s, .None, mut cmds)
+    seek(mut s, mut cmds)
+}
+
+/// Looks for the card's place and, the first time it is known whether there is one, makes the card known: able to show as the news
+/// comes, it takes the keyboard; someone typing keeps their place and is told; news that must wait for room is told at once, in a line
+/// under the top line, and told again when its card shows.
+priv fn seek(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if !news_may_show(s) { return }
+    if !s.visits.looking && s.shown {
+        s.visits.looking = true
+        s.visits.look_n += 1
+        cmds.after(std.time.millis(LOOK_MS), app.Msg.Visits(.Look(s.visits.look_n)))
+    }
+    let found = find(s, s.room.w.to_f64(), s.room.h.to_f64())
+    let typing = s.focus_busy
+    let focus = s.focus_seen
+    let from = if in_tour(focus) { s.visits.tour_before } else { focus }
+    let taken = std.mem.take(mut s.visits.news)
+    let .Some(n) = move taken else { return }
+    let was = n.at is .Some(_)
+    match found {
+        .Some(f) => {
+            n.shape = f.shape
+            n.at = .Some(rules.visits.At { x: f.x, y: f.y })
+        }
+        .None => {
+            n.at = .None
+            n.shape = 0
+        }
+    }
+    let clear = n.at is .Some(_)
+    if n.arrival is .Searching { n.arrival = if clear { .Clear } else { .Waiting } }
+    // Hidden with the keyboard in it (the window shrank, a card opened over it): the keyboard goes back where it was.
+    if was && !clear && in_news(focus) { give_back(mut s, n.before, mut cmds) }
+    let view = n.views[view_at(n, n.shape)]
+    if !(n.entered is .Made) {
+        let how = rules.visits.news_entrance(n.arrival is .Clear, n.entered is .Waited, typing)
+        if how is .Wait {
+            n.entered = .Waited
+            app.notes.waiting(mut s, .Some(rules.visits.news_waiting(view)), mut cmds)
+        } else if clear {
+            app.notes.waiting(mut s, .None, mut cmds)
+            n.entered = .Made
+            if how is .Say { app.notes.say(mut s, rules.visits.news_said(view)) } else {
+                // The card itself takes the keyboard, so it is read out and no button is under a stray Enter: Tab goes to its
+                // buttons, and Escape closes it.
+                n.took = true
+                n.before = from
+                cmds.focus(app.visits_news.card_id())
+            }
+        }
+    }
+    s.visits.news = .Some(move n)
+}
+
+priv fn close_news(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    let taken = std.mem.take(mut s.visits.news)
+    let .Some(n) = move taken else { return }
+    app.notes.waiting(mut s, .None, mut cmds)
+    s.visits.looking = false
+    if in_news(s.focus_seen) { give_back(mut s, n.before, mut cmds) }
+}
+
+// ---- the tour ----
+
+/// The tour's steps as they are said now: with a session of the user's own running, the second is about the timer on screen; with the sidebar pinned, the third is about it.
+pub fn tour_steps(s: app.State) -> Vec<rules.visits.TourStep> {
+    let running = false
+    if s.read is .Some(g) { if g.open_session is .Some(x) { running = x.source is .Manual } }
+    rules.visits.tour_steps(running, s.sidebar.pinned)
+}
+
+priv fn start_tour(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    // It points at the garden itself, so any card closes first, and the view goes back to the tree and the ground at its foot.
+    // What had the keyboard gets it back at the end, unless it goes with the card that closes here.
+    s.visits.tour_before = if in_news(s.focus_seen) || s.card_open() { ui.Id.none() } else { s.focus_seen }
+    s.panel = app.Panel.None
+    s.garden.frame_tree()
+    s.owed = true
+    s.visits.tour = .Some(0)
+    s.visits.tour_asked = false
+    s.visits.up = true
+    // The keyboard starts on the way forward, so Enter walks the tour.
+    app.card_focus.arrive(mut s, app.visits_tour.next_id(), mut cmds)
+}
+
+/// Finished or skipped, it is done: it does not come back unasked.
+priv fn end_tour(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.visits.tour is .None { return }
+    s.visits.tour = .None
+    s.visits.toured = true
+    s.visits.up = s.recovery is .Some(_)
+    s.ask(.Visits, "toured", .Set { key: rules.visits.TOUR_DONE, value: "1" })
+    give_back(mut s, s.visits.tour_before, mut cmds)
+    seek(mut s, mut cmds)
+}
+
+priv fn turn(mut s: app.State, how: rules.visits.TourTurn, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(at) = s.visits.tour else { return }
+    let steps = tour_steps(s)
+    match rules.visits.tour_move(at, how, steps.len().to_i64()) {
+        .None => end_tour(mut s, mut cmds)
+        .Some(next) => {
+            s.visits.tour = .Some(next)
+            // Each step is read out as it shows. The first is read as the card takes the keyboard.
+            if next > 0 { app.notes.say(mut s, rules.visits.tour_said(next, steps)) }
+            // Back is not there on the first step: the keyboard goes to the way forward.
+            if next == 0 { app.card_focus.hand(mut s, app.visits_tour.back_id(), app.visits_tour.next_id(), mut cmds) }
+        }
+    }
+}
+
+// ---- the recovery page ----
+
+priv fn copy_of(r: rules.Recovery) -> rules.Recovery { rules.Recovery { kind: r.kind, reason: r.reason.clone(), backup: r.backup.clone() } }
+
+priv fn choose(mut s: app.State, i: u64, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(r) = s.recovery else { return }
+    if s.visits.rec.busy is .Some(_) || s.visits.rec.quitting { return }
+    let view = rules.visits.recovery_view(r)
+    if i >= view.choices.len() { return }
+    s.visits.rec.chosen = .Some(i)
+    let .Some(action) = view.choices[i].action else {
+        app.card_focus.note(mut s, app.visits_recovery.choice_id(i), [])
+        quit(mut s, mut cmds)
+        return
+    }
+    if view.choices[i].confirm is .Some(_) {
+        // A question puts the keyboard on the safe answer.
+        s.visits.rec.asking = .Some(i)
+        app.card_focus.hand(mut s, app.visits_recovery.choice_id(i), app.visits_recovery.no_id(), mut cmds)
+        return
+    }
+    app.card_focus.note(mut s, app.visits_recovery.choice_id(i), [])
+    run(mut s, action, mut cmds)
+}
+
+priv fn run(mut s: app.State, action: rules.Recover, mut cmds: ui.Cmds<app.Msg>) {
+    if s.visits.rec.busy is .Some(_) { return }
+    let .Some(r) = s.recovery else { return }
+    s.visits.rec.was = .Some(copy_of(r))
+    s.visits.rec.busy = .Some(action)
+    s.visits.rec.error = ""
+    s.visits.rec.asking = .None
+    s.visits.rec.round += 1
+    s.visits.rec.tick = 0
+    s.ask(.Visits, "recover:${s.visits.rec.round}", .Recover { action })
+    // Its buttons wait meanwhile, so the keyboard waits on the card.
+    cmds.focus(app.visits_recovery.card_id())
+    // The bar goes round while the store works; it stands still with motion paused.
+    if !s.held_still() { cmds.after(std.time.millis(WORKING_MS), app.Msg.Visits(.Working(s.visits.rec.round))) }
+}
+
+priv fn quit(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    s.visits.rec.error = ""
+    s.visits.rec.quitting = true
+    s.visits.rec.round += 1
+    s.ask(.Visits, "quit:${s.visits.rec.round}", .Quit)
+    cmds.focus(app.visits_recovery.card_id())
+}
+
+/// The choices stand again: the keyboard is on the one that was chosen.
+priv fn stand_again(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.visits.rec.chosen is .Some(i) { app.card_focus.arrive(mut s, app.visits_recovery.choice_id(i), mut cmds) }
+}
+
+/// The page opened the garden. It goes without a word of its own and the keyboard with it, so which garden stands there is said, and
+/// the keyboard goes to the composer. A new garden says nothing here: its first question is read out as it shows.
+priv fn opened(mut s: app.State, action: rules.Recover, mut cmds: ui.Cmds<app.Msg>) {
+    let was = std.mem.take(mut s.visits.rec.was)
+    let round = s.visits.rec.round
+    s.visits.rec = Rec { round }
+    s.visits.quiet = true
+    if move was is .Some(r) {
+        let text = rules.visits.opened_text(action, r)
+        if text != "" { app.notes.say(mut s, text) }
+    }
+    if !(action is .New) { cmds.send(app.Msg.Composer(.Ready)) }
+}
+
+// ---- what each message does ----
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    match move m {
+        .CloseNews => close_news(mut s, mut cmds)
+        .Inbox => {
+            // The line about sessions to review opens the inbox, and the news has been read.
+            s.visits.news = .None
+            app.notes.waiting(mut s, .None, mut cmds)
+            s.visits.looking = false
+            if !(s.panel is .Inbox) { cmds.send(app.Msg.Open(app.Panel.Inbox)) }
+        }
+        .Look(n) => {
+            if n != s.visits.look_n || !s.visits.looking { return }
+            // Not while the window is hidden: nothing moves then, and the page rests as the garden does.
+            if s.visits.news is .None || !s.shown {
+                s.visits.looking = false
+                return
+            }
+            cmds.after(std.time.millis(LOOK_MS), app.Msg.Visits(.Look(n)))
+            seek(mut s, mut cmds)
+        }
+        .Mark(n) => {
+            if n != s.visits.mark_n || !s.visits.seeing { return }
+            s.ask(.Visits, "seen", .MarkSeen)
+            cmds.after(std.time.millis(rules.visits.SEEN_EVERY_MS), app.Msg.Visits(.Mark(n)))
+        }
+        .ShowTour => {
+            s.visits.tour_asked = true
+            stage(mut s, mut cmds)
+        }
+        .Next => turn(mut s, .Next, mut cmds)
+        .Back => turn(mut s, .Back, mut cmds)
+        .Skip => end_tour(mut s, mut cmds)
+        .Pan { right, ahead } => cmds.send(app.Msg.Hand(.Pan { right, ahead }))
+        .Home => cmds.send(app.Msg.Hand(.Home))
+        .Choose(i) => choose(mut s, i, mut cmds)
+        .Yes => {
+            let .Some(i) = s.visits.rec.asking else { return }
+            app.card_focus.note(mut s, app.visits_recovery.yes_id(), [])
+            let .Some(r) = s.recovery else { return }
+            let view = rules.visits.recovery_view(r)
+            if i < view.choices.len() { if view.choices[i].action is .Some(action) { run(mut s, action, mut cmds) } }
+        }
+        .No => {
+            if s.visits.rec.asking is .None || s.visits.rec.busy is .Some(_) { return }
+            s.visits.rec.asking = .None
+            app.card_focus.note(mut s, app.visits_recovery.no_id(), [app.visits_recovery.yes_id()])
+            stand_again(mut s, mut cmds)
+        }
+        .Working(n) => {
+            if n != s.visits.rec.round || s.visits.rec.busy is .None || s.held_still() { return }
+            s.visits.rec.tick += 1
+            cmds.after(std.time.millis(WORKING_MS), app.Msg.Visits(.Working(n)))
+        }
+        .QuitWait(n) => {
+            // The window goes with the app. Should it still be here after a while, the choices stand again.
+            if n != s.visits.rec.round || !s.visits.rec.quitting { return }
+            s.visits.rec.quitting = false
+            stand_again(mut s, mut cmds)
+        }
+    }
+}
+
+// ---- answers ----
+
+/// What came of an Ask made with `s.ask(.Visits, tag, …)`.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    if tag == "news" {
+        if move a is .Good(.WhatsNew(.Some(what))) { arrive(mut s, what, mut cmds) }
+        return
+    }
+    if (try tag.strip_prefix("recover:")).ok() is .Some(round) {
+        if round != "${s.visits.rec.round}" { return }
+        let .Some(action) = s.visits.rec.busy else { return }
+        match move a {
+            .Good(_) => opened(mut s, action, mut cmds)
+            .Bad(why) => {
+                // The store may have opened the garden after all, or found another fault: the page shows what is true now.
+                let .Some(now) = s.recovery else {
+                    opened(mut s, action, mut cmds)
+                    return
+                }
+                s.visits.rec.error = rules.visits.failure_text(why, now.reason)
+                s.visits.rec.busy = .None
+                stand_again(mut s, mut cmds)
+            }
+        }
+        return
+    }
+    if (try tag.strip_prefix("quit:")).ok() is .Some(round) {
+        if round != "${s.visits.rec.round}" || !s.visits.rec.quitting { return }
+        match move a {
+            .Good(_) => cmds.after(std.time.millis(QUIT_WAIT_MS), app.Msg.Visits(.QuitWait(s.visits.rec.round)))
+            .Bad(why) => {
+                s.visits.rec.quitting = false
+                s.visits.rec.error = why
+                stand_again(mut s, mut cmds)
+            }
+        }
+    }
+    // The garden marked seen, and the tour marked done: a write that fails changes nothing here.
+}
+
+// ---- news ----
+
+/// Whether the garden is in sight: the window up and the garden open.
+pub fn in_sight(s: app.State) -> bool { s.in_sight() && s.recovery is .None && s.read is .Some(_) }
+
+/// Coming into sight asks what is new and then marks the garden seen; going out of sight marks it once more; and while it stays in
+/// sight it is marked now and then, so a crash loses little.
+priv fn watch(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    let now = in_sight(s)
+    let steps = rules.visits.seen_steps(s.visits.seeing, now, s.visits.quiet)
+    s.visits.seeing = now
+    if steps.len() == 0 { return }
+    s.visits.quiet = false
+    s.visits.mark_n += 1
+    if now { cmds.after(std.time.millis(rules.visits.SEEN_EVERY_MS), app.Msg.Visits(.Mark(s.visits.mark_n))) }
+    for step in steps {
+        match step {
+            .Ask => s.ask(.Visits, "news", .WhatsNew)
+            .Mark => s.ask(.Visits, "seen", .MarkSeen)
+        }
+    }
+}
+
+/// What may show now, in its order: the recovery page before everything, then onboarding, then the tour, then the what's-new card.
+priv fn stage(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    s.visits.up = s.visits.tour is .Some(_) || s.recovery is .Some(_)
+    if s.recovery is .Some(_) {
+        // The page takes the keyboard as it comes, on the card itself: it is read out, and no button is under a stray Enter.
+        if !s.visits.rec.met {
+            s.visits.rec.met = true
+            cmds.focus(app.visits_recovery.card_id())
+        }
+        return
+    }
+    s.visits.rec.met = false
+    if s.visits.tour is .None && s.opening is .Done && !s.onboarding.wanted {
+        let owed = false
+        if s.read is .Some(g) { owed = s.visits.tour_asked || (!s.visits.toured && rules.visits.tour_wanted(g.settings.lookup(rules.visits.TOUR_DONE), false)) }
+        if owed { start_tour(mut s, mut cmds) }
+    }
+    seek(mut s, mut cmds)
+}
+
+/// Something happened of its own accord.
+pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
+    match n {
+        .Another => {
+            // Another garden stands here: nothing of the one before may linger, and its tour is its own.
+            s.visits.news = .None
+            s.visits.looking = false
+            s.visits.tour = .None
+            s.visits.toured = false
+            s.visits.tour_asked = false
+        }
+        .WhatsNew(what) => arrive(mut s, what, mut cmds)
+        _ => {}
+    }
+    watch(mut s, mut cmds)
+    stage(mut s, mut cmds)
+}
+
+/// Onboarding is over: the tour comes if it is owed. True when it took the keyboard.
+pub fn after_onboarding(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) -> bool {
+    stage(mut s, mut cmds)
+    // What had the keyboard was onboarding's own and is gone: after the tour it goes to the composer.
+    s.visits.tour_before = ui.Id.none()
+    s.visits.tour is .Some(_)
+}
+
+// ---- drawing ----
+
+/// The what's-new card and the line that says it waits, on the garden under the rest of the shell.
+pub fn draw(s: app.State, mut v: ui.View<Msg>) { app.visits_news.draw(s, mut v) }
+
+/// Over everything in the garden's window: the recovery page, or the tour.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
+    if s.recovery is .Some(r) {
+        app.visits_recovery.draw(s, r, mut v)
+        return
+    }
+    if s.visits.tour is .Some(at) { app.visits_tour.draw(s, at, mut v) }
+}

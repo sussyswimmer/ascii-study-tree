@@ -1,0 +1,63 @@
+/// What is worth a notice, and the streak at risk once a day.
+namespace app
+
+priv fn a_visit(at: i64) -> Option<rules.Visit> { .Some(rules.Visit { visitor: "gold-hare", arrived_at: at, leaves_at: at + 1000, plants_left: 3, luck: 2 }) }
+
+test "notes: a visitor is told once, and never one that was here when Tilth started" {
+    let n = Notices {}
+    assert !n.visitor_came(a_visit(50))
+    assert !n.visitor_came(a_visit(50)) && !n.visitor_came(.None)
+    assert n.visitor_came(a_visit(70))
+    assert !n.visitor_came(a_visit(70))
+    let empty = Notices {}
+    assert !empty.visitor_came(.None) && empty.visitor_came(a_visit(10))
+}
+
+test "notes: the news that is worth one, in the garden's own words" {
+    let s = State.new()
+    let g = sample(1, 0)
+    s.read = .Some(g.clone())
+    let n = Notices {}
+    let tick = News.Tick(rules.Tick { subject_id: "s0", points_delta: 1, total_points: 1, focused_s: 60 })
+    assert n.from_news(s, [tick.clone()]).is_empty()
+    g.visit = a_visit(90)
+    s.read = .Some(g)
+    let plant = rules.Planted { id: "p", session_id: "one", species: "clover", rarity: .Common, slot: 0, planted_at: 0, is_new: false, luck: 1 }
+    let told = n.from_news(s, [tick, .Read, .Planted(plant), .Desktop])
+    std.test.assert_eq("two", told.len(), 2)
+    std.test.assert_eq("the visitor", told[0].1, "A gold hare has come. Luck x2 for 3 plants.")
+    assert told[0].0 is .Visitor && told[1].0 is .Plant
+    std.test.assert_eq("the plant", told[1].1, "Planted a clover.")
+}
+
+priv fn risk_at(mut k: app.keeper.Keeper, g: rules.Garden, day: str, minute: i64) -> Option<str> needs { std.sys.Fs } {
+    try { streak_risk(mut k, g, prefs_of(g), day, minute, NOON)? } catch { e => .Some(e.message) }
+}
+
+priv fn spent_on(mut k: app.keeper.Keeper) -> Option<str> needs { std.sys.Fs } { try { store.settings.value(mut k.home.garden, RISK_KEY)? } catch { e => .Some(e.message) } }
+
+test "notes: a streak at risk is looked at once a day from 20:00, and quiet hours spend the day" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("risk")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let zone = base.zone.Zone.utc()
+        let k = app.keeper.open(temp.path(), zone, app.keeper.Now { ms: NOON, mono_ms: 0 })?
+        let g = sample(1, 0)
+        let day = "2026-12-24"
+        assert risk_at(mut k, g, day, 19 * 60 + 59) is .None
+        // Just past midnight the garden read is still yesterday's.
+        assert risk_at(mut k, g, "2026-12-25", 20 * 60) is .None
+        std.test.assert_eq("told", risk_at(mut k, g, day, 20 * 60), .Some("0:48 left today to keep your 6-day streak. Your weekly freeze will cover a miss."))
+        assert risk_at(mut k, g, day, 21 * 60) is .None
+        g.today.date = "2026-12-25"
+        // 22:30 is within the quiet hours: nothing is sent, and nothing is saved up.
+        assert risk_at(mut k, g, "2026-12-25", 22 * 60 + 30) is .None
+        std.test.assert_eq("spent", spent_on(mut k), .Some("2026-12-25"))
+        // A day that is not at risk is not spent.
+        g.today.date = "2026-12-26"
+        g.today.focused_s = g.today.goal_s
+        assert risk_at(mut k, g, "2026-12-26", 20 * 60) is .None
+        std.test.assert_eq("still that day", spent_on(mut k), .Some("2026-12-25"))
+        k.close()
+    }
+}

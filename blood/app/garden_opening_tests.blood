@@ -1,0 +1,42 @@
+namespace app.garden_opening
+
+fn size() -> scene.opening.OpeningIn { scene.opening.OpeningIn { height: 4.0, full: 0.9 } }
+
+fn at(o: Playing, now: f64) -> Playing {
+    let (next, _) = o.at(now)
+    next
+}
+
+test "its clock starts with the first frame drawn, and the shell comes in late" {
+    let o = Playing.new(false, .None, size())
+    assert o.state is .Wait && o.from is .None
+    let one = at(o, 5000.0)
+    assert one.from == .Some(5000.0) && one.state is .Wait
+    assert at(one, 7000.0).state is .Wait
+    assert at(one, 8900.0).state is .In
+    let (_, f) = one.at(9500.0)
+    assert f.done
+}
+
+test "asked to end: nothing begun is over at once, the rest settles within a moment, and asking twice changes nothing" {
+    let o = Playing.new(false, .None, size())
+    assert o.ended(100.0) is .None
+    let on = at(o, 100.0)
+    let .Some(cut) = on.ended(700.0) else { assert false; return }
+    assert cut.state is .In && cut.skip_at == .Some(0.6)
+    let .Some(again) = cut.ended(900.0) else { assert false; return }
+    assert again.skip_at == .Some(0.6)
+    let (_, f) = cut.at(950.0)
+    assert f.done
+    // One held still at a second is over at once too.
+    let held = at(Playing.new(false, .Some(1.5), size()), 100.0)
+    assert held.state is .Wait && held.ended(200.0) is .None
+    assert at(held, 90000.0).state is .Wait
+}
+
+test "Replay growth never hides the shell" {
+    let o = Playing.new(true, .None, size())
+    assert o.state is .Done && at(o, 0.0).state is .Done && at(at(o, 0.0), 2000.0).state is .Done
+    let .Some(cut) = at(o, 0.0).ended(500.0) else { assert false; return }
+    assert cut.state is .Done
+}

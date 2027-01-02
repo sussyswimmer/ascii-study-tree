@@ -1,0 +1,284 @@
+/// The seeded runs of mixed commands that the original contract kept in memory answered (tools/vectors/store.ts), replayed on a real garden with the same ids.
+/// After each command the garden and the trash must read the same.
+namespace store.replay
+
+@derive(std.Json)
+priv struct Run {
+    name: str
+    spans: Vec<Vec<i64>>
+    seed: i64
+    steps: Vec<std.json.Value>
+}
+
+priv struct Step {
+    op: str
+    now: i64
+    a: str
+    b: Option<str>
+    c: Option<str>
+    ids: Vec<str>
+    flag: bool
+    id: Option<str>
+    n: i64
+    secs: i64
+    err: str
+    out: str
+    events: Vec<str>
+    set: Vec<str>
+    del: Vec<str>
+    has_name: bool
+    has_color: bool
+    has_section: bool
+    name: str
+    color: str
+    section: Option<str>
+}
+
+priv fn words(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.len() { out.push(text_of(v.at_view(i))) }
+    out
+}
+
+priv fn text_of(v: Option<view std.json.Value>) -> str { if v is .Some(x) { x.as_str() ?? "" } else { "" } }
+priv fn opt_of(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(x) { x.as_str() } else { .None } }
+priv fn str_of(v: std.json.Value, key: str) -> str { opt_of(v, key) ?? "" }
+priv fn num_of(v: std.json.Value, key: str) -> i64 { if v.get_view(key) is .Some(x) { x.as_i64() ?? 0 } else { 0 } }
+priv fn list_of(v: std.json.Value, key: str) -> Vec<str> { if v.get_view(key) is .Some(x) { words(x.clone()) } else { [] } }
+
+priv fn step_of(v: std.json.Value) -> Step {
+    let flag = if v.get_view("flag") is .Some(x) { x.as_bool() ?? false } else { false }
+    let s = Step {
+        op: str_of(v, "op"), now: num_of(v, "now"), a: str_of(v, "a"), b: opt_of(v, "b"), c: opt_of(v, "c"), ids: list_of(v, "ids"), flag,
+        id: opt_of(v, "id"), n: num_of(v, "n"), secs: num_of(v, "secs"), err: str_of(v, "err"), out: str_of(v, "out"), events: list_of(v, "events"),
+        set: list_of(v, "set"), del: list_of(v, "del"), has_name: false, has_color: false, has_section: false, name: "", color: "", section: .None,
+    }
+    if v.get_view("patch") is .Some(p) {
+        let patch = p.clone()
+        s.has_name = patch.get_view("name").is_some()
+        s.has_color = patch.get_view("color").is_some()
+        s.has_section = patch.get_view("sectionId").is_some()
+        s.name = str_of(patch, "name")
+        s.color = str_of(patch, "color")
+        s.section = opt_of(patch, "sectionId")
+    }
+    s
+}
+
+// ---- the garden as keyed lines, as the script writes them ----
+
+priv fn opt(v: Option<str>) -> str { if v is .Some(t) { t.clone() } else { "-" } }
+priv fn opt_n(v: Option<i64>) -> str { if v is .Some(n) { "${n}" } else { "-" } }
+priv fn join(parts: [str], sep: str) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out = "$out$sep" }
+        out = "$out${parts[i]}"
+    }
+    out
+}
+
+priv fn section_line(x: rules.Section) -> str { "${x.name}|${x.sort}" }
+
+priv fn subject_line(x: rules.Subject) -> str {
+    let week: Vec<str> = []
+    for m in x.week { week.push("${m}") }
+    "${opt(x.section_id)}|${x.name}|${x.color}|${x.sort}|${x.archived}|${x.points}|${x.minutes7d}|${opt_n(x.last_studied_at)}|${join(week, ",")}"
+}
+
+priv fn session_line(x: rules.Session) -> str {
+    let state = if x.state is .Some(st) { st.word() } else { "-" }
+    "${x.id}|${opt(x.subject_id)}|${x.source.word()}|${x.started_at}|${x.focused_s}|${x.points}|${x.idle_s}|${x.distracted_s}|$state"
+}
+
+priv fn planted_line(p: rules.Planted) -> str { "${p.session_id}|${p.species}|${p.rarity.word()}|${p.slot}|${p.planted_at}" }
+
+priv fn view(mut s: store.Store, seed: i64, now: i64) -> Map<str, str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let g = store.read.get_garden(mut s, .Some(seed.to_f64()), now)?
+    let t = store.subjects.list_trash(mut s, now)?
+    let m: Map<str, str> = Map.new()
+    m.insert("seed", "${g.seed}|${g.total_points}")
+    let order: Vec<str> = []
+    for x in g.sections {
+        m.insert("section ${x.id}", section_line(x))
+        order.push(x.id.clone())
+    }
+    m.insert("sections", join(order, ","))
+    for x in g.subjects { m.insert("subject ${x.id}", subject_line(x)) }
+    m.insert("open", if g.open_session is .Some(o) { session_line(o) } else { "-" })
+    m.insert("start", opt(g.start_subject_id))
+    let keys: Vec<str> = []
+    g.settings.for_each(|k, _| { if k != "device_id" { keys.push(k.clone()) } })
+    keys.sort()
+    let pairs: Vec<str> = []
+    for k in keys { pairs.push("$k=${g.settings.get_cloned_str(k) ?? ""}") }
+    m.insert("settings", join(pairs, ";"))
+    m.insert("today", "${g.today.date}|${g.today.focused_s}|${g.today.goal_s}|${g.today.streak_day}")
+    m.insert("streak", "${g.streak.current}|${g.streak.best}|${g.streak.freeze_left}")
+    let goals: Vec<str> = []
+    for x in g.goals { goals.push("${x}") }
+    m.insert("goals", join(goals, ","))
+    for p in g.plants { m.insert("plant ${p.slot}", "${p.session_id}|${p.species}|${p.rarity.word()}|${p.slot}|${p.planted_at}") }
+    let unlocks: Vec<str> = []
+    for u in g.unlocks { unlocks.push("${u.kind.word()}:${u.ref_id}:${u.at}") }
+    m.insert("unlocks", join(unlocks, ","))
+    m.insert("animals", "${g.animals_max}")
+    let visit = "-"
+    if g.visit is .Some(v) { visit = "${v.visitor}|${v.arrived_at}|${v.leaves_at}|${v.plants_left}|${v.luck}" }
+    m.insert("visit", visit)
+    m.insert("stretch", "${g.stretch_s}")
+    m.insert("inbox", "${g.inbox_count}|${g.tracker.on}|${g.tracker.available}|${g.tracker.titles.word()}")
+    let gone: Vec<str> = []
+    for x in t.sections { gone.push("${x.row.id}|${section_line(x.row)}|${x.deleted_at}") }
+    m.insert("trash sections", join(gone, ";"))
+    let lost: Vec<str> = []
+    for x in t.subjects { lost.push("${x.row.id}|${subject_line(x.row)}|${x.deleted_at}") }
+    m.insert("trash subjects", join(lost, ";"))
+    m
+}
+
+priv fn told(mut s: store.Store) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in store.take_events(mut s) {
+        match e {
+            .Tick(t) => { out.push("tick|${t.subject_id}|${t.points_delta}|${t.total_points}|${t.focused_s}") }
+            .Goal(g) => { out.push("goal|${g.date}|${g.focused_s}|${g.goal_s}") }
+            .Planted(p) => { out.push("planted|${planted_line(p)}|${p.is_new}|${p.luck}") }
+            _ => {}
+        }
+    }
+    out
+}
+
+// One command. Gives what Stop reports, else "-".
+priv fn apply(mut s: store.Store, t: Step) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let now = t.now
+    if t.id is .Some(id) { s.next_ids = [id.clone()] }
+    match t.op {
+        "garden" => {}
+        "create_subject" => { let _ = store.subjects.create_subject(mut s, t.a, t.b, t.c, now)? }
+        "create_section" => { let _ = store.subjects.create_section(mut s, t.a, now)? }
+        "rename_section" => { store.subjects.rename_section(mut s, t.a, t.b ?? "", now)? }
+        "delete_section" => { store.subjects.delete_section(mut s, t.a, now)? }
+        "update_subject" => {
+            let patch = rules.SubjectPatch {}
+            if t.has_name { patch.name = .Some(t.name.clone()) }
+            if t.has_color { patch.color = .Some(t.color.clone()) }
+            if t.has_section { patch.section_id = .Some(t.section.clone()) }
+            let _ = store.subjects.update_subject(mut s, t.a, patch, now)?
+        }
+        "archive" => { store.subjects.archive_subject(mut s, t.a, t.flag, now)? }
+        "delete_subject" => { store.subjects.delete_subject(mut s, t.a, now)? }
+        "restore" => {
+            let kind: rules.Kind = if t.a == "sections" { .Sections } else { .Subjects }
+            store.subjects.restore(mut s, kind, t.b ?? "", now)?
+        }
+        "merge" => { let _ = store.subjects.merge_subjects(mut s, t.a, t.b ?? "", now)? }
+        "reorder" => {
+            let kind: rules.Kind = if t.a == "sections" { .Sections } else { .Subjects }
+            store.subjects.reorder(mut s, kind, t.ids, t.b, now)?
+        }
+        "start" => { let _ = store.sessions.start_session(mut s, t.a, now)? }
+        "tick" => {
+            if store.live.open_session_row(mut s)?.is_some() { let _ = store.sessions.tick(mut s, t.secs, now)? }
+        }
+        "run" => {
+            for i: i64 in 0..t.n { let _ = store.sessions.tick(mut s, 60, now - (t.n - 1 - i) * 60000)? }
+        }
+        "stop" => {
+            let ended = store.sessions.stop_session(mut s, t.secs, now)?
+            let plant = if ended.stopped.planted is .Some(p) { planted_line(p) } else { "-" }
+            return "${session_line(ended.stopped.session)}|${ended.stopped.counted}|$plant"
+        }
+        "set" => { store.settings.set_setting(mut s, t.a, t.b ?? "", now)? }
+        "restart" => {
+            s.memory = store.Memory { lockin: rules.engine.Lockin.new() }
+            let _ = store.sessions.close_open_sessions(mut s, now)?
+        }
+        _ => { fail store.refused("unknown command") }
+    }
+    "-"
+}
+
+// Replays a run and gives the first few differences.
+priv fn replay(run: Run) -> Vec<str> needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let spans: Vec<base.zone.Span> = []
+    for x in run.spans { spans.push(base.zone.Span { from_ms: x[0], offset_s: x[1] }) }
+    let first = step_of(run.steps[0])
+    let s = store.schema.open_in_memory(base.zone.Zone.of(spans), first.now)?
+    defer store.Store.close(move s)
+    let want: Map<str, str> = Map.new()
+    let off: Vec<str> = []
+    let _ = told(mut s)
+    for i in 0..run.steps.len() {
+        let t = step_of(run.steps[i])
+        let out = "-"
+        let err = ""
+        try { out = apply(mut s, t)? } catch {
+            rules.names.Refused { message } => { err = message.clone() }
+        }
+        s.next_ids = []
+        for line in t.set {
+            let at = std.text.find(line, "=") ?? line.len
+            want.insert(line[0..at].clone(), line[at + 1..line.len].clone())
+        }
+        for k in t.del { let _ = want.remove(k.clone()) }
+        let got = view(mut s, run.seed, t.now)?
+        let at = "${run.name} step $i ${t.op} at ${t.now}"
+        if err != t.err { off.push("$at: refused \"$err\", want \"${t.err}\"") }
+        if t.op == "stop" && out != t.out { off.push("$at: stop gave $out, want ${t.out}") }
+        let events = told(mut s)
+        if t.op == "run" {
+            // The script keeps the last tick of a run, then its goals.
+            let ticks: Vec<str> = []
+            let rest: Vec<str> = []
+            for e in events {
+                if e.starts_with("tick|") { ticks.push(e.clone()) } else { rest.push(e.clone()) }
+            }
+            events = []
+            if ticks.len() > 0 { events.push(ticks[ticks.len() - 1].clone()) }
+            for e in rest { events.push(e.clone()) }
+        }
+        if join(events, " ") != join(t.events, " ") { off.push("$at: told ${join(events, " ")}, want ${join(t.events, " ")}") }
+        let keys: Vec<str> = []
+        want.for_each(|k, _| { keys.push(k.clone()) })
+        keys.sort()
+        for k in keys {
+            let w = want.get_cloned_str(k) ?? ""
+            let g = got.get_cloned_str(k) ?? "(none)"
+            if g != w { off.push("$at: $k is $g, want $w") }
+        }
+        got.for_each(|k, v| { if !want.contains_str(k) { off.push("$at: $k is $v, want none") } })
+        if off.len() > 0 { break }
+    }
+    off
+}
+
+priv fn replayed(name: str) needs { std.sys.Fs, std.sys.Random, std.test.Asserts } fails { rules.names.Refused } {
+    let bytes = std.sys.Fs.read("pkg/store/vectors/store.json") catch { _ => fail store.refused("no vectors") }
+    let text = std.bytes.to_str(bytes) catch { _ => fail store.refused("vectors are no text") }
+    let runs = std.json.decode<Vec<Run>>(text) catch { _ => fail store.refused("vectors do not read") }
+    let seen = false
+    for run in runs {
+        if run.name != name { continue }
+        seen = true
+        let off = replay(run)?
+        for i in 0..off.len() {
+            if i < 8 { dbg(off[i].clone()) }
+        }
+        std.test.assert_eq("differences in $name", off.len(), 0)
+    }
+    assert(seen)
+}
+
+test "mixed commands read as the contract in memory reads them, east of UTC" {
+    provide { std.sys.Host } { replayed("india")? }
+}
+
+test "mixed commands read as the contract in memory reads them, over a change of the clocks" {
+    provide { std.sys.Host } { replayed("spring")? }
+}
+
+test "mixed commands read as the contract in memory reads them, through long study" {
+    provide { std.sys.Host } { replayed("long")? }
+}

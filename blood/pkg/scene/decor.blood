@@ -1,0 +1,1015 @@
+/// The decorations a garden earns by its hours (a bench, lanterns, a fence, a pond, a birdbath, a beehive): where each stands, its mesh by day and by night at two details, and the bed that
+/// keeps the meshes of those in view.
+///
+/// The whole catalogue is laid out from the garden's seed in catalogue order, whatever is earned, so nothing ever moves when another is earned, a plant is planted or the land grows. All but
+/// the pond stand on the land just past the island's rim, clear of every plant slot, of the land's scenery and of each other. The pond lies flat in the turf before the trunk's foot.
+namespace scene.decor
+
+const PI: f64 = std.f64.PI
+const TAU: f64 = std.f64.TAU
+
+const RAD: f64 = scene.mesh.RAD
+
+// ---- the catalogue ----
+
+@derive(Copy, Eq, Show)
+pub enum Form { Bench, Lantern, Fence, Pond, Birdbath, Beehive }
+
+/// How one decoration is built, from the catalogue. A list of colours it does not name is empty.
+@derive(Eq)
+pub struct Look {
+    form: scene.decor.Form
+    /// Height over the ground, and width. A fence's width is one panel's.
+    tall: f64
+    wide: f64
+    /// A pond's depth, or the arc a fence runs through in degrees.
+    long: Option<f64>
+    body: Vec<str>
+    trim: Vec<str>
+    accent: Vec<str>
+    detail: Vec<str>
+    /// A lantern's panes by day, and its light by night.
+    dark: Vec<str>
+    glow: Vec<str>
+    /// Baked light against a plant's.
+    bright: f64
+}
+
+pub struct Entry {
+    id: str
+    name: str
+    /// Total hours at which it is earned.
+    hours: f64
+    look: scene.decor.Look
+}
+
+@derive(std.Json)
+priv struct RawLook {
+    form: str
+    tall: f64
+    wide: f64
+    long: Option<f64> = .None
+    body: Vec<str>
+    trim: Vec<str> = []
+    accent: Vec<str> = []
+    detail: Vec<str> = []
+    dark: Vec<str> = []
+    glow: Vec<str> = []
+    bright: f64 = 0.9
+}
+
+@derive(std.Json)
+priv struct RawEntry { id: str, name: str, hours: f64, look: RawLook }
+
+@derive(std.Json)
+priv struct RawCatalog { decorations: Vec<RawEntry> }
+
+priv fn read_catalog(text: str) -> Vec<scene.decor.Entry> fails { std.json.Bad } {
+    let raw = std.json.decode<RawCatalog>(text)?
+    let out: Vec<scene.decor.Entry> = []
+    for d in move raw.decorations {
+        let l = move d.look
+        let form: scene.decor.Form = match l.form {
+            "bench" => .Bench
+            "lantern" => .Lantern
+            "fence" => .Fence
+            "pond" => .Pond
+            "birdbath" => .Birdbath
+            _ => .Beehive
+        }
+        out.push(.{
+            id: d.id,
+            name: d.name,
+            hours: d.hours,
+            look: .{ form, tall: l.tall, wide: l.wide, long: l.long, body: move l.body, trim: move l.trim, accent: move l.accent, detail: move l.detail, dark: move l.dark, glow: move l.glow, bright: l.bright },
+        })
+    }
+    out
+}
+
+/// The catalogue in the order its decorations are earned.
+pub fn catalog() -> Vec<scene.decor.Entry> {
+    try { read_catalog(assets.DECORATIONS)? } catch { std.json.Bad { .. } => { assert false; [] } }
+}
+
+// ---- placement ----
+
+/// A circle on the ground.
+@derive(Copy, Eq, Show)
+pub struct Circle { x: f64, z: f64, r: f64 }
+
+/// One panel of the fence, post to post.
+@derive(Copy, Eq, Show)
+pub struct Panel { x0: f64, z0: f64, x1: f64, z1: f64 }
+
+/// Where a decoration stands in one garden.
+@derive(Eq)
+pub struct Place {
+    id: str
+    form: scene.decor.Form
+    /// Its middle on the ground.
+    x: f64
+    z: f64
+    /// The way it faces, radians: 0 points to +z (the first camera), pi/2 to +x.
+    yaw: f64
+    /// The ground it takes, as circles: all of it stands inside them, and nothing else may stand in them.
+    feet: Vec<scene.decor.Circle>
+    /// How far its feet reach from its middle.
+    reach: f64
+    tall: f64
+    /// A fence's panels, and none for the rest. Where scenery stands in its line the fence has a gap.
+    panels: Vec<scene.decor.Panel>
+    /// Whether a place clear of everything it must keep off was found. A garden where none was (none is known) stands it at the first place tried.
+    clear: bool
+    /// True where the garden left no place clear of its soft low growth too: ferns, tall grass or wild flowers may brush it.
+    brushed: bool
+}
+
+/// No decoration past the rim comes nearer the island's turf than this.
+pub const RIM_GAP: f64 = 0.12
+/// No decoration's feet reach further from the trunk than this: they stand in the belt between the rim and the first beds and trees (about 7 out).
+pub const OUT_MAX: f64 = 7.45
+/// Two decorations' feet are at least this far apart.
+pub const DECOR_GAP: f64 = 0.12
+/// The pond keeps this far from the trunk's middle. A full-grown trunk's foot is 1.62 wide between its roots, 1.78 on a ridge of its bark, and the trunk is nearly full grown when the pond is
+/// earned at 70 hours: nearer than this the foot would stand in the water. Its five roots run on over the turf to 2.59, so a root may lie over the pond's far shore.
+pub const TRUNK_KEEP: f64 = 1.8
+/// How high a thing in the lane before the trunk may stand over the turf and still lie flat: under half the shortest plant.
+pub const FLAT: f64 = 0.15
+/// Lanterns in the horseshoe, and how far apart two stand at least.
+pub const RING: u64 = 16
+pub const LANTERN_APART: f64 = 0.62
+/// No lantern ever stands in the arc the opening camera looks over: this far to either side of straight ahead stays open, whatever a garden grows.
+pub const FRONT_OPEN: f64 = 55.0 * RAD
+/// Where the horseshoe's two ends stand, from straight ahead: behind the flanks, where the bench, the birdbath and the beehive stand to be seen whole.
+pub const ARC_FROM: f64 = 117.0 * RAD
+/// From one place of the horseshoe to the next on its side: eight a side, the last pair as far from each other across the back as from their neighbours.
+const ARC_STEP: f64 = (PI - ARC_FROM) / 7.5
+/// The nearest the front a lantern's seeded tries, or the walk of its own arc in a crowded belt, may take it: far behind the open front.
+const ARC_KEEP: f64 = ARC_FROM - 5.0 * RAD
+/// The furthest forward a lantern comes on its own side, from straight ahead, where a garden leaves it no place behind that: a little before the trunk's line, far outside the open front.
+/// The fence's wide run is measured from the same line.
+const SIDE_FRONT: f64 = 78.0 * RAD
+/// The flanks, from straight ahead: where the bench, the birdbath and the beehive stand, in sight of the first camera past the island's plants.
+const FLANK_FROM: f64 = 93.0 * RAD
+const FLANK_TO: f64 = 128.0 * RAD
+/// How far past the rim each stands when nothing is in its way. The fence hugs the rim, where the least grows, and the lanterns stand just outside it, like lamp posts along it. On the flanks
+/// the bench stands out where the horseshoe's end is not before it, and the birdbath and the beehive side by side, the hive the further out.
+const OUT_BENCH: f64 = 1.15
+const OUT_BIRDBATH: f64 = 0.6
+const OUT_BEEHIVE: f64 = 1.45
+const OUT_LANTERN: f64 = 0.85
+/// The lines the fence tries, as distances past the rim, the panels that make a good run (over half of what its arc holds), and how far to either side of its middle it may run where its own
+/// arc has no good run: on along the flanks. Its middle lies up to 5 degrees off the back and a panel takes under 10, so its last post still stands outside the open front. The last two lines
+/// lie out among the lanterns, for a garden grown over nearer the rim. With them a fence has 6 panels or more in all but about one garden in 10,000 (7862 has 5), where the back and both
+/// flanks are grown over at every line.
+const FENCE_OUT: [f64; 9] = [0.3, 0.42, 0.22, 0.56, 0.7, 0.85, 1.0, 1.2, 1.4]
+const FENCE_RUN: u64 = 9
+const FENCE_WIDE: f64 = PI - SIDE_FRONT
+/// Seeded places a decoration tries. The first is its own; the rest spread from it, wider as they go: the first 180 within its nearer turn (a lantern keeps to its own place in the horseshoe
+/// while it can), the rest within its further one.
+const TRIES: u32 = 300
+const NEAR_TRIES: u32 = 180
+/// Where none of those is free (a garden whose belt is a bank of reeds), it walks its arc of the belt in these steps, from its own angle outward.
+const SWEEP_TURN: f64 = 2.0 * RAD
+const SWEEP_OUT: f64 = 0.1
+/// The nearest the rim a decoration's middle is tried in that walk.
+const BELT_IN: f64 = 0.3
+/// Every plot there will ever be near the island: land of this many points reaches 233 units out.
+const ALL_LAND: f64 = 100000.0
+/// Plant slots a decoration could touch: the island's, and the first beds (the third bed already lies 9 out).
+const SLOTS_NEAR: u64 = scene.plants.ISLAND_CAPACITY + 6 * scene.plants.BED_SEATS
+/// The pond's middle, in the lane before the trunk. The island's slots are the same in every garden, so this is too. It lies across the lane from the trunk's foot forward, 0.95 deep: the first
+/// camera looks along the turf, and water any shallower is under a row of glyphs deep and can fall between two rows.
+const POND_X: f64 = 0.255
+const POND_Z: f64 = 2.285
+/// The most the pond's shore wanders from its oval, as a share.
+pub const POND_WANDER: f64 = 0.09
+/// The share of a soft thing's reach its root takes, which nothing stands on.
+pub const SOFT_ROOT: f64 = 0.3
+/// Where bearings are taken from, before the trunk: about where a middling tree's garden is first looked at from. A fixed place, no camera's.
+const AHEAD: f64 = 38.0
+/// Two things seen whole are seen this far apart at least, in world units across the view.
+const SEEN_GAP: f64 = 0.08
+
+/// A garden's land near the island, as placement needs it.
+priv struct Ground {
+    land: scene.world.Land
+    /// The plots whose turf a decoration could stand on.
+    plots: Vec<scene.world.Plot>
+    /// The land's trees and solid things (bushes, reeds, mushrooms, rocks, logs, stumps, standing stones), each with its reach: nothing may touch them.
+    hard: Vec<Circle>
+    /// Its soft low growth (ferns, tall grass, wild flowers), each with its reach: a decoration keeps clear of it where it can, and always of its root.
+    soft: Vec<Circle>
+    slots: Vec<Circle>
+}
+
+/// Height of the land's turf at a place, as the plots build it: the lie of the land, dipping toward each plot's rim. None where no plot lies.
+priv fn land_top(land: scene.world.Land, plots: [scene.world.Plot], x: f64, z: f64) -> Option<f64> {
+    let top: Option<f64> = .None
+    let lie: Option<f64> = .None
+    for p in plots {
+        if p.index == 0 { continue }
+        let dx = x - p.x
+        let dz = z - p.z
+        let d = dx.hypot(dz)
+        if d > p.radius { continue }
+        let edge = scene.world.outline_at(p, dx.atan2(dz))
+        if d > edge { continue }
+        let level = lie ?? land.ground_at(x, z)
+        lie = .Some(level)
+        let y = level - scene.land.PLOT_DROP * (d / edge) * (d / edge)
+        top = .Some(if top is .Some(t) { t.max(y) } else { y })
+    }
+    top
+}
+
+/// Height of the ground at a place: the island's turf or the land's, whichever lies on top. None where there is no ground.
+priv fn ground_top(land: scene.world.Land, plots: [scene.world.Plot], x: f64, z: f64) -> Option<f64> {
+    let turf = land_top(land, plots, x, z)
+    let .Some(isle) = scene.mesh.island_top(x, z) else { return turf }
+    .Some(if turf is .Some(t) { isle.max(t) } else { isle })
+}
+
+priv fn soft_prop(kind: scene.world.PropKind) -> bool { kind == .Fern || kind == .Grass }
+
+/// What could touch a decoration, or lie under one, the widest first: in a wood, a place is then found taken by the first few it is held against.
+priv fn near_first(move list: Vec<Circle>) -> Vec<Circle> {
+    let out: Vec<Circle> = []
+    for c in list { if c.x.hypot(c.z) - c.r < OUT_MAX { out.push(c) } }
+    out.sort_by({ a, b => if a.r > b.r { .Less } else if a.r < b.r { .Greater } else { .Equal } })
+    out
+}
+
+priv fn Ground.of(seed: u32) -> Ground {
+    let land = scene.world.Land.of(seed)
+    let span = OUT_MAX + scene.world.REACH_MAX
+    let hard: Vec<Circle> = []
+    let soft: Vec<Circle> = []
+    let plots: Vec<scene.world.Plot> = []
+    for p in move land.plots_in(ALL_LAND, -span, -span, span, span) {
+        for t in p.trees { hard.push(.{ x: t.x, z: t.z, r: t.reach }) }
+        for q in p.props {
+            let c = Circle { x: q.x, z: q.z, r: q.reach }
+            if soft_prop(q.kind) { soft.push(c) } else { hard.push(c) }
+        }
+        for f in p.flowers { soft.push(.{ x: f.x, z: f.z, r: f.reach }) }
+        if p.x.hypot(p.z) - p.radius < OUT_MAX { plots.push(move p) }
+    }
+    let slots: Vec<Circle> = []
+    for i in 0..SLOTS_NEAR {
+        let at = scene.plants.place_for(i.to_i64())
+        slots.push(.{ x: at.x, z: at.z, r: scene.plants.PLANT_REACH })
+    }
+    Ground { land: move land, plots: move plots, hard: near_first(move hard), soft: near_first(move soft), slots: move slots }
+}
+
+/// The circles a form stands on, about its middle: along its length (to its right) and its depth (the way it faces), and their radius.
+priv fn feet_of(look: Look, x: f64, z: f64, yaw: f64) -> Vec<Circle> {
+    let s = yaw.sin()
+    let c = yaw.cos()
+    let w = look.wide / 2.0
+    let out: Vec<Circle> = []
+    match look.form {
+        .Bench => {
+            for k: i64 in -2..3 {
+                let a = k.to_f64() * 0.5 * (w - 0.3)
+                out.push(.{ x: x + c * a + s * -0.055, z: z + -s * a + c * -0.055, r: 0.38 })
+            }
+        }
+        .Lantern => { out.push(.{ x, z, r: w + 0.02 }) }
+        .Birdbath => { out.push(.{ x, z, r: w + 0.02 }) }
+        .Beehive => { out.push(.{ x, z, r: w + 0.04 }) }
+        .Pond => {
+            // An oval, as a row of circles along its longer side: close enough together that the row's edge dips between two by under a hundredth.
+            let b = (look.long ?? look.wide) / 2.0
+            let short = w.min(b)
+            let long = w.max(b)
+            let r = short * (1.0 + POND_WANDER) + 0.012
+            let off = (long * (1.0 + POND_WANDER) + 0.01 - r).max(0.0)
+            let steps = (off / (0.36 * r)).ceil().max(1.0).to_i64()
+            for i: i64 in -steps..steps + 1 {
+                let t = i.to_f64() / steps.to_f64() * off
+                let a = if w > b { t } else { 0.0 }
+                let d = if w > b { 0.0 } else { t }
+                out.push(.{ x: x + c * a + s * d, z: z + -s * a + c * d, r })
+            }
+        }
+        .Fence => {}
+    }
+    out
+}
+
+/// The circles one panel of the fence stands on.
+priv fn panel_feet(p: Panel) -> Vec<Circle> {
+    let r = (p.x1 - p.x0).hypot(p.z1 - p.z0) / 10.0 + 0.055
+    let out: Vec<Circle> = []
+    for t in [0.1f64, 0.3, 0.5, 0.7, 0.9] { out.push(.{ x: p.x0 + (p.x1 - p.x0) * t, z: p.z0 + (p.z1 - p.z0) * t, r }) }
+    out
+}
+
+/// One of eight points round a circle.
+priv fn round_point(c: Circle, k: u32) -> (f64, f64) {
+    let a = k.to_f64() / 8.0 * TAU
+    (c.x + c.r * a.sin(), c.z + c.r * a.cos())
+}
+
+/// Whether two circles come nearer than `gap`. Distances are compared as squares: a crowded garden asks this of tens of thousands of places.
+priv fn touches(a: Circle, b: Circle, gap: f64) -> bool {
+    let d = b.r + a.r + gap
+    (b.x - a.x) * (b.x - a.x) + (b.z - a.z) * (b.z - a.z) < d * d
+}
+
+/// Whether circles on the land past the rim are clear: of the island, the far limit, bare air, every plant slot, the land's scenery and the decorations placed so far. `brush` lets soft growth
+/// reach them, and keeps them off its roots alone.
+priv fn clear_of(g: Ground, placed: [Place], feet: [Circle], brush: bool) -> bool {
+    let root = if brush { SOFT_ROOT } else { 1.0 }
+    for c in feet {
+        if c.x.hypot(c.z) + c.r > OUT_MAX { return false }
+        for k: u32 in 0..8 {
+            let (px, pz) = round_point(c, k)
+            if px.hypot(pz) < scene.mesh.island_rim(px.atan2(pz)) + RIM_GAP { return false }
+        }
+        for w in g.hard { if touches(c, w, 0.0) { return false } }
+        for s in g.slots { if touches(c, s, 0.0) { return false } }
+        for p in placed { for o in p.feet { if touches(c, o, DECOR_GAP) { return false } } }
+        for w in g.soft { if touches(c, .{ x: w.x, z: w.z, r: w.r * root }, 0.0) { return false } }
+    }
+    // Turf under its middle and four ways round it: asked last, since it costs the most. The land as it is laid today leaves no hole in the belt (none in 1,500 gardens), so this decides nothing
+    // yet; it holds the rule if the land's layout ever changes.
+    for c in feet {
+        if land_top(g.land, g.plots, c.x, c.z) is .None { return false }
+        for k: u32 in 0..4 {
+            let (px, pz) = round_point(c, k * 2)
+            if land_top(g.land, g.plots, px, pz) is .None { return false }
+        }
+    }
+    true
+}
+
+priv fn reach_of(x: f64, z: f64, feet: [Circle]) -> f64 {
+    let most = 0.0
+    for c in feet { most = most.max((c.x - x).hypot(c.z - z) + c.r) }
+    most
+}
+
+/// The way from a place to the trunk, as a yaw.
+priv fn to_trunk(x: f64, z: f64) -> f64 { (-x).atan2(-z) }
+
+// ---- seen from the front ----
+//
+// A decoration is a reward, so it has to show where the garden opens. The opening camera frames the island with its near edge over the composer, so whatever stands on the flanks and round the
+// back shows, under any tree and in any window. What is left to its place is that the bench, the birdbath and the beehive are seen whole. No camera is asked about it, so a change to the framing
+// never moves a decoration: they are kept apart by bearing, the direction each is seen in from far out before the garden.
+
+/// The forms seen whole from the front: nothing stands before one of them or behind it. Lanterns and fence panels may stand behind each other.
+priv fn seen_whole(form: Form) -> bool { form == .Bench || form == .Birdbath || form == .Beehive }
+
+/// The bearings a decoration takes up from there, from its left edge to its right: each as how far across it lies over how far off.
+priv fn bearings(p: Place) -> (f64, f64) {
+    let from = std.f64.INFINITY
+    let to = std.f64.NEG_INFINITY
+    for c in p.feet {
+        from = from.min((c.x - c.r) / (AHEAD - c.z))
+        to = to.max((c.x + c.r) / (AHEAD - c.z))
+    }
+    (from, to)
+}
+
+/// Whether a decoration is seen clear of those placed so far: where it or the other is one seen whole, their bearings keep apart. The fence runs behind them all.
+priv fn seen_clear(placed: [Place], p: Place) -> bool {
+    let (from, to) = bearings(p)
+    for q in placed {
+        if q.form == .Fence || !(seen_whole(p.form) || seen_whole(q.form)) { continue }
+        let (left, right) = bearings(q)
+        if from < right + SEEN_GAP / AHEAD && left < to + SEEN_GAP / AHEAD { return false }
+    }
+    true
+}
+
+/// Where a decoration is tried, and how far its tries may go from there.
+priv struct Bay {
+    /// Its own angle round the island, as (sin, cos) in (x, z): 0 lies toward the first camera.
+    angle: f64
+    /// How far past the rim it stands.
+    out: f64
+    /// How far a try may turn from its own angle: among the first NEAR_TRIES, and after them.
+    near_turn: f64
+    far_turn: f64
+    /// How far a try may stand nearer the trunk than `out` says, and how far past it.
+    inward: f64
+    outward: f64
+    /// The least distance to another of its form.
+    apart: f64
+    /// Its arc of the belt, from straight ahead: on both sides of the garden (0), or on one (1 where x is above 0, else -1).
+    from: f64
+    to: f64
+    on: f64
+}
+
+/// Whether a place lies in a bay's arc. `wide` is how much of what it would like a place gives up: it is the arc it may take where a garden leaves no place in its own (1), and where it leaves
+/// none there either (2), never before the island. A flank's thing keeps to the flanks until the last, and then goes on round the back. A lantern keeps to its own side, so the two sides stay
+/// even: there it comes forward along its flank, as far as SIDE_FRONT, before it crosses the garden.
+priv fn within(bay: Bay, x: f64, z: f64, wide: u8) -> bool {
+    let a = x.atan2(z).abs()
+    if bay.on == 0.0 { return a >= bay.from && (wide == 2 || a <= bay.to) }
+    if wide == 2 { return a >= bay.from }
+    x * bay.on >= 0.0 && a >= (if wide == 1 { SIDE_FRONT } else { bay.from })
+}
+
+/// The way each form faces at a place, from the decoration's own draws.
+priv fn turned(form: Form, own: u32, x: f64, z: f64) -> f64 {
+    match form {
+        // Toward the first camera and a little to the tree: that camera then sees a bench's whole length, its seat and its back, and not its end.
+        .Bench => (-x / x.hypot(z) * 0.36).atan2(1.0) + (pick(own, 2) - 0.5) * 0.12
+        // A little off square to the trunk, so no two stand quite alike.
+        .Lantern => to_trunk(x, z) + (pick(own, 2) - 0.5) * 0.3
+        .Birdbath => pick(own, 4) * TAU
+        // Its door looks to the first camera, a little toward the trunk.
+        .Beehive => (-x * 0.06).atan2(1.0)
+        .Fence | .Pond => 0.0
+    }
+}
+
+/// Draw n of a decoration, from 0 to under 1.
+priv fn pick(own: u32, n: u32) -> f64 { base.unit32(base.hash32(own, n)) }
+
+/// The number a decoration's own draws come from in one garden.
+priv fn own_draws(world: u32, id: str) -> u32 { base.hash32(world, scene.plants.plant_seed(id)) }
+
+/// A place asked about, and whether it was found clear: alone, and brushed by soft growth.
+priv struct Spot { place: Place, alone: Option<bool>, brushed: Option<bool> }
+
+/// How a place is asked about.
+priv struct Ask { brush: bool, by: f64, seen: bool, wide: u8 }
+
+/// One decoration being stood. The places asked about so far are kept by angle and distance: its walks come by the same places again and again, and the ground under a place does not change
+/// meanwhile.
+priv struct Stander {
+    own: u32
+    bay: Bay
+    spots: Vec<Spot>
+    of: Map<(u64, u64), u64>
+}
+
+/// The place at an angle and a distance, as an index into the spots.
+priv fn Stander.at(mut s: Stander, d: Entry, a: f64, r: f64) -> u64 {
+    let key = ((a + 0.0).to_bits(), (r + 0.0).to_bits())
+    if s.of.lookup(key) is .Some(i) { return i }
+    let x = r * a.sin()
+    let z = r * a.cos()
+    let yaw = turned(d.look.form, s.own, x, z)
+    let feet = feet_of(d.look, x, z, yaw)
+    let reach = reach_of(x, z, feet)
+    let i = s.spots.len()
+    s.spots.push(.{ place: .{ id: d.id.clone(), form: d.look.form, x, z, yaw, feet: move feet, reach, tall: d.look.tall, panels: [], clear: true, brushed: false }, alone: .None, brushed: .None })
+    let _ = s.of.put(key, i)
+    i
+}
+
+/// Seeded place k. The first is the place itself. The rest spread from it.
+priv fn Stander.seeded(mut s: Stander, d: Entry, k: u32) -> u64 {
+    let spread = if k == 0 { 0.0 } else { (0.25 + k.to_f64() / 90.0).min(1.0) }
+    let turn = if k < NEAR_TRIES { s.bay.near_turn } else { s.bay.far_turn }
+    let a = s.bay.angle + (pick(s.own, 8 + 2 * k) - 0.5) * 2.0 * turn * spread
+    let out = scene.mesh.island_rim(a) + s.bay.out
+    let wander = pick(s.own, 9 + 2 * k) * (s.bay.inward + s.bay.outward) - s.bay.inward
+    s.at(d, a, out + wander * spread)
+}
+
+priv fn Stander.free(mut s: Stander, g: Ground, placed: [Place], i: u64, ask: Ask) -> bool {
+    {
+        let p = s.spots[i].place
+        if !within(s.bay, p.x, p.z, ask.wide) { return false }
+        if ask.by > 0.0 {
+            for q in placed { if q.form == p.form && (q.x - p.x).hypot(q.z - p.z) < ask.by { return false } }
+        }
+        if ask.seen && !seen_clear(placed, p) { return false }
+    }
+    let known = if ask.brush { s.spots[i].brushed } else { s.spots[i].alone }
+    if known is .Some(yes) { return yes }
+    let yes = clear_of(g, placed, s.spots[i].place.feet, ask.brush)
+    if ask.brush { s.spots[i].brushed = .Some(yes) } else { s.spots[i].alone = .Some(yes) }
+    yes
+}
+
+/// Step j of a walk out from the middle both ways: 0, 1, -1, 2, -2 and on.
+priv fn to_and_fro(j: u32) -> f64 {
+    let n = ((j + 1) / 2).to_f64()
+    if j % 2 == 1 { n } else { -n }
+}
+
+/// Its arc of the belt, walked from its own angle outward both ways, and at each angle from its own distance outward and inward. `fine` walks it in quarter steps, for the garden where the one
+/// gap left is narrower than a step.
+priv fn Stander.sweep(mut s: Stander, g: Ground, placed: [Place], d: Entry, ask: Ask, fine: bool) -> Option<u64> {
+    let turn = if fine { SWEEP_TURN / 4.0 } else { SWEEP_TURN }
+    let step = if fine { SWEEP_OUT / 2.0 } else { SWEEP_OUT }
+    let j: u32 = 0
+    while j.to_f64() * turn <= TAU {
+        let a = s.bay.angle + to_and_fro(j) * turn
+        j += 1
+        // An arc is a matter of the angle alone, so an angle outside it is passed over whole.
+        if !within(s.bay, a.sin(), a.cos(), ask.wide) { continue }
+        let lo = scene.mesh.island_rim(a) + BELT_IN
+        let own = scene.mesh.island_rim(a) + s.bay.out
+        let n: u32 = 0
+        loop {
+            let r = own + to_and_fro(n) * step
+            if r < lo && own + (n.to_f64() / 2.0 + 1.0) * step >= OUT_MAX { break }
+            n += 1
+            if r < lo || r >= OUT_MAX { continue }
+            let i = s.at(d, a, r)
+            if s.free(g, placed, i, ask) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// Stands a decoration in its bay: the first of its seeded tries that is clear, seen clear of the others, and at least `apart` from the others of its form. Where a garden leaves none, the
+/// nearest such place in the whole belt.
+priv fn stand(g: Ground, placed: [Place], d: Entry, own: u32, move bay: Bay) -> Place {
+    let apart = bay.apart
+    let s = Stander { own, bay: move bay, spots: [], of: Map.new() }
+    // Clear of everything where the garden allows it: one of its seeded tries, else the nearest such place in its arc. Else the same again where only soft growth brushes it.
+    for brush in [false, true] {
+        let ask = Ask { brush, by: apart, seen: true, wide: 0 }
+        for k: u32 in 0..TRIES {
+            let i = s.seeded(d, k)
+            if s.free(g, placed, i, ask) { return .{ brushed: brush, ..s.spots[i].place.clone() } }
+        }
+        if s.sweep(g, placed, d, ask, false) is .Some(i) { return .{ brushed: brush, ..s.spots[i].place.clone() } }
+    }
+    // Where there is still none, what it would like is given up a step at a time. Its own arc looked through closely. Then its own arc with another seen before it or behind it, looked through
+    // closely the second time: a lantern keeps its place in the string before it keeps clear of the bench. Then on along its side (`wide` 1: a lantern comes forward on its flank), seen clear
+    // and then not. Then anywhere its kind may stand (`wide` 2: a lantern crosses the garden, a flank's thing goes round the back). And last, nearer its own kind than it would like.
+    let steps: [(f64, u8, bool, bool); 9] = [
+        (apart, 0, true, true),
+        (apart, 0, false, false), (apart, 0, false, true), (apart, 1, true, false), (apart, 1, false, false), (apart, 1, false, true),
+        (apart, 2, false, false),
+        (0.0, 1, false, false), (0.0, 2, false, false),
+    ]
+    for (by, wide, seen, fine) in steps {
+        if s.sweep(g, placed, d, .{ brush: true, by, seen, wide }, fine) is .Some(i) { return .{ brushed: true, ..s.spots[i].place.clone() } }
+    }
+    let i = s.seeded(d, 0)
+    .{ clear: false, ..s.spots[i].place.clone() }
+}
+
+/// A point this far past the rim at an angle.
+priv fn past_rim(a: f64, out: f64) -> (f64, f64) {
+    let r = scene.mesh.island_rim(a) + out
+    (r * a.sin(), r * a.cos())
+}
+
+/// The fence: posts a panel apart along a line hugging the rim, inside the lanterns where the garden lets it, through its arc round the back. A panel that would touch anything is left out, and so
+/// is one left alone between two gaps.
+///
+/// It runs along the rim where the garden lets it; where a bank of reeds or a drift of flowers lies there, a little further out; and where the back of the garden is thickly grown at every
+/// distance, on along the flanks. It takes the first line with a good run, else the longest.
+priv fn fence_of(g: Ground, placed: [Place], d: Entry, own: u32) -> Place {
+    let half = (d.look.long ?? 120.0) / 2.0 * RAD
+    let mid = PI + (pick(own, 1) - 0.5) * 10.0 * RAD
+    let best: Vec<Panel> = []
+    let best_out = FENCE_OUT[0]
+    for reach in [half, half.max(FENCE_WIDE)] {
+        for out in FENCE_OUT {
+            if best.len() >= FENCE_RUN { break }
+            let all: Vec<Panel> = []
+            let open: Vec<bool> = []
+            let a = mid - reach
+            while a < mid + reach {
+                let next = a + d.look.wide / (scene.mesh.island_rim(a) + out)
+                let (x0, z0) = past_rim(a, out)
+                let (x1, z1) = past_rim(next, out)
+                let panel = Panel { x0, z0, x1, z1 }
+                open.push(clear_of(g, placed, panel_feet(panel), false))
+                all.push(panel)
+                a = next
+            }
+            let run: Vec<Panel> = []
+            for i in 0..all.len() {
+                if open[i] && ((i > 0 && open[i - 1]) || (i + 1 < open.len() && open[i + 1])) { run.push(all[i]) }
+            }
+            if run.len() > best.len() {
+                best = move run
+                best_out = out
+            }
+        }
+    }
+    let feet: Vec<Circle> = []
+    for p in best { for c in panel_feet(p) { feet.push(c) } }
+    let (x, z) = past_rim(mid, best_out)
+    let reach = reach_of(x, z, feet)
+    let clear = best.len() > 0
+    .{ id: d.id.clone(), form: .Fence, x, z, yaw: to_trunk(x, z), feet: move feet, reach, tall: d.look.tall, panels: move best, clear, brushed: false }
+}
+
+/// The pond, before the trunk's foot in the lane: the one place on the island no plant takes. Clear when it keeps off the trunk and every slot.
+priv fn pond_of(g: Ground, d: Entry) -> Place {
+    let feet = feet_of(d.look, POND_X, POND_Z, 0.0)
+    let clear = true
+    for c in feet {
+        let out = c.x.hypot(c.z)
+        if out - c.r < TRUNK_KEEP || out + c.r >= scene.mesh.island_rim(c.x.atan2(c.z)) { clear = false }
+        for s in g.slots { if (s.x - c.x).hypot(s.z - c.z) < s.r + c.r { clear = false } }
+    }
+    let reach = reach_of(POND_X, POND_Z, feet)
+    .{ id: d.id.clone(), form: .Pond, x: POND_X, z: POND_Z, yaw: 0.0, feet: move feet, reach, tall: d.look.tall, panels: [], clear, brushed: false }
+}
+
+/// The order a side's eight places fill in, from the horseshoe's end (0) round to the back (7): the end first, where the first camera sees it best, then each new one in the middle of the
+/// widest gap.
+const ARC_ORDER: [f64; 8] = [0.0, 4.0, 2.0, 6.0, 1.0, 5.0, 3.0, 7.0]
+
+/// The angle of the nth lantern's place. They come to the two sides in turn, the bench's side first, so however many a garden has, its two sides hold the same number or one apart, at the same
+/// places. Past sixteen (a longer catalogue), a second round stands between the first.
+priv fn arc_angle(n: u64, side: f64) -> f64 {
+    let place = ARC_ORDER[n / 2 % (RING / 2)] + (if n / RING % 2 == 1 { 0.5 } else { 0.0 })
+    (if n % 2 == 1 { -side } else { side }) * (ARC_FROM + place * ARC_STEP)
+}
+
+/// One garden laid out: where every decoration of the catalogue stands, in catalogue order, and the land near the island. Fixed by the seed alone. Made once for a garden and kept.
+pub struct Layout {
+    seed: u32
+    entries: Vec<scene.decor.Entry>
+    places: Vec<scene.decor.Place>
+    ground: Ground
+}
+
+/// Lays out the whole catalogue in the garden grown from `seed`.
+pub fn Layout.of(seed: u32) -> scene.decor.Layout {
+    let entries = catalog()
+    let g = Ground.of(seed)
+    let placed: Vec<Place> = []
+    // Which flank the bench takes. The birdbath and the beehive take the other, and the first lantern comes to the bench's side.
+    let side = if base.hash32(seed, 0xdec0) % 2 == 1 { 1.0 } else { -1.0 }
+    for d in entries {
+        let form = d.look.form
+        let nth: u64 = 0
+        for p in placed { if p.form == form { nth += 1 } }
+        let own = own_draws(seed, d.id)
+        let flank = (6.0 * (pick(own, 3) - 0.5) + nth.to_f64() * 9.0) * RAD
+        let place = match form {
+            .Pond => pond_of(g, d)
+            .Fence => fence_of(g, placed, d, own)
+            .Bench => stand(g, placed, d, own, .{ angle: side * (102.0 * RAD + flank), out: OUT_BENCH, near_turn: 6.0 * RAD, far_turn: 14.0 * RAD, inward: 0.25, outward: 0.25, apart: 2.0, from: FLANK_FROM, to: FLANK_TO, on: 0.0 })
+            .Birdbath => stand(g, placed, d, own, .{ angle: -side * (101.0 * RAD + flank), out: OUT_BIRDBATH, near_turn: 6.0 * RAD, far_turn: 14.0 * RAD, inward: 0.15, outward: 0.3, apart: 2.0, from: FLANK_FROM, to: FLANK_TO, on: 0.0 })
+            .Beehive => stand(g, placed, d, own, .{ angle: -side * (98.0 * RAD + flank), out: OUT_BEEHIVE, near_turn: 7.0 * RAD, far_turn: 16.0 * RAD, inward: 0.4, outward: 0.3, apart: 2.0, from: FLANK_FROM, to: FLANK_TO, on: 0.0 })
+            .Lantern => {
+                // A lantern keeps to its own side of the garden whatever grows there, so the two sides stay even as they come.
+                let angle = arc_angle(nth, side)
+                let on = if angle < 0.0 { -1.0 } else { 1.0 }
+                stand(g, placed, d, own, .{ angle, out: OUT_LANTERN, near_turn: 3.4 * RAD, far_turn: 7.0 * RAD, inward: 0.06, outward: 0.6, apart: LANTERN_APART, from: ARC_KEEP, to: PI, on })
+            }
+        }
+        placed.push(move place)
+    }
+    .{ seed, entries: move entries, places: move placed, ground: move g }
+}
+
+/// Where every decoration of the catalogue stands in the garden grown from `seed`, in catalogue order.
+pub fn places_for(seed: u32) -> Vec<scene.decor.Place> {
+    let l = Layout.of(seed)
+    move l.places
+}
+
+/// The number of a decoration in the catalogue, or none for an id it does not hold.
+pub fn Layout.index_of(l: scene.decor.Layout, id: str) -> Option<u64> {
+    for i in 0..l.entries.len() { if l.entries[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Height of the ground under a decoration's place: the island's turf for the pond, the land's past the rim. None where no plot will ever lie.
+pub fn Layout.ground_under(l: scene.decor.Layout, x: f64, z: f64) -> Option<f64> { ground_top(l.ground.land, l.ground.plots, x, z) }
+
+/// Whether land of `points` has ground under all of a decoration: a garden with 30 hours always has (its land lies 30 units out); a bare island has not.
+pub fn Layout.grounded(l: scene.decor.Layout, points: f64, p: scene.decor.Place) -> bool {
+    if p.feet.is_empty() { return false }
+    let x0 = std.f64.INFINITY
+    let z0 = std.f64.INFINITY
+    let x1 = std.f64.NEG_INFINITY
+    let z1 = std.f64.NEG_INFINITY
+    for c in p.feet {
+        x0 = x0.min(c.x)
+        z0 = z0.min(c.z)
+        x1 = x1.max(c.x)
+        z1 = z1.max(c.z)
+    }
+    let plots = l.ground.land.plots_in(points, x0, z0, x1, z1)
+    for c in p.feet { if ground_top(l.ground.land, plots, c.x, c.z) is .None { return false } }
+    true
+}
+
+/// Height of the turf at a place a decoration covers. On a bare island there is no ground past the rim to follow: the lie of the land stands in, and the bed does not draw what stands there.
+pub fn Layout.top(l: scene.decor.Layout, x: f64, z: f64) -> f64 { l.ground_under(x, z) ?? l.ground.land.ground_at(x, z) - scene.land.PLOT_DROP }
+
+// ---- the meshes ----
+
+/// Levels of detail: the whole decoration, and its plain shape for the distance.
+@derive(Copy, Eq, Show)
+pub enum Detail { Whole, Far }
+
+/// Grow value at which every decoration starts to rise.
+pub const DECOR_START: f64 = 0.5
+
+/// The bench, the birdbath and the beehive are drawn cut out, as the animals and the legendary plants are: the cells around one are left black, so a thing of a few glyphs stands off the grass
+/// behind it. The three share one number. The lanterns, the fence and the pond are not: sixteen posts each in a hole of black would be the heaviest thing in the garden, a long band of it round
+/// the back heavier still, and the pond lies in the turf.
+pub const DECOR_HALO: u8 = 21
+
+/// Whether a form is drawn cut out.
+pub fn cut_out(form: scene.decor.Form) -> bool { form == .Bench || form == .Birdbath || form == .Beehive }
+
+/// Builds a decoration's mesh in a garden: its form at its place, drawn from its own seed. `night` lights a lantern. The same garden, decoration, detail and hour always give the same mesh.
+/// None for an id the catalogue does not hold.
+pub fn build_decor(mut pal: scene.Palette, l: scene.decor.Layout, id: str, detail: scene.decor.Detail, night: bool) -> Option<scene.Mesh> {
+    let .Some(i) = l.index_of(id) else { return .None }
+    .Some(build_look(mut pal, l, i, l.entries[i].look, detail, night))
+}
+
+/// Builds decoration `i` of the catalogue with a look of the caller's, so a test can see what its rules make of one the catalogue would never hold.
+pub fn build_look(mut pal: scene.Palette, l: scene.decor.Layout, i: u64, look: scene.decor.Look, detail: scene.decor.Detail, night: bool) -> scene.Mesh
+    requires i < l.places.len()
+{
+    let p = l.places[i]
+    let own = own_draws(l.seed, p.id)
+    let far = detail == .Far
+    let c = scene.decor_forms.Ctx {
+        tall: look.tall,
+        foot: base.v3(p.x, l.top(p.x, p.z), p.z),
+        right: base.v3(p.yaw.cos(), 0.0, -p.yaw.sin()),
+        face: base.v3(p.yaw.sin(), 0.0, p.yaw.cos()),
+        start: DECOR_START,
+        own,
+        night: night && look.form == .Lantern,
+        far,
+    }
+    scene.mesh.build_with(mut pal, base.hash32(own, if far { 0xdec1 } else { 0xdec0 }), 1.0, look.bright) { b => scene.decor_forms.build(mut b, l, p, look, c) }
+}
+
+// ---- the bed: the decorations a garden has, in view, at a level of detail ----
+
+/// Decorations this close to the camera's target are drawn whole; further ones as their plain shape. The first camera sees them all whole.
+pub const DECOR_NEAR: f64 = 16.0
+/// Time in ms a frame may spend building decorations. The first build of a frame is always let through, so each shows within a few frames.
+pub const BUILD_MS: f64 = 3.0
+/// A new decoration glints for this long from its arrival, starting this much brighter, as a new plant does.
+pub const DECOR_GLINT_MS: f64 = 2200.0
+const GLINT_LIGHT: f64 = 0.9
+
+/// A decoration the garden has: its number in the catalogue, the ground at its middle, and whether the land has grown under it yet.
+priv struct Standing {
+    index: u64
+    y: f64
+    grounded: bool
+    /// Its meshes: whole and far by day, and for a lantern whole and far by night.
+    whole: Option<scene.Mesh>
+    far: Option<scene.Mesh>
+    whole_lit: Option<scene.Mesh>
+    far_lit: Option<scene.Mesh>
+    /// When it arrived, by the caller's clock in ms, while it grows in and glints.
+    arrived: Option<f64>
+}
+
+/// Which of its four meshes are held: whole, far, whole at night, far at night.
+priv fn Standing.held(s: Standing) -> [bool; 4] {
+    [s.whole is .Some(_), s.far is .Some(_), s.whole_lit is .Some(_), s.far_lit is .Some(_)]
+}
+
+priv fn Standing.keep(mut s: Standing, at: u64, move mesh: scene.Mesh) {
+    match at {
+        0 => { s.whole = .Some(move mesh) }
+        1 => { s.far = .Some(move mesh) }
+        2 => { s.whole_lit = .Some(move mesh) }
+        _ => { s.far_lit = .Some(move mesh) }
+    }
+}
+
+priv fn Standing.verts(s: Standing) -> u64 {
+    let n: u64 = 0
+    if s.whole is .Some(m) { n += m.verts.to_u64() }
+    if s.far is .Some(m) { n += m.verts.to_u64() }
+    if s.whole_lit is .Some(m) { n += m.verts.to_u64() }
+    if s.far_lit is .Some(m) { n += m.verts.to_u64() }
+    n
+}
+
+/// A decoration as others see it: where it stands, how high, and whether it has ground under it.
+@derive(Eq)
+pub struct Spotted { id: str, form: scene.decor.Form, x: f64, y: f64, z: f64, tall: f64, grounded: bool }
+
+/// A decoration to draw this frame: its mesh's name for `DecorBed.mesh`, and how it is shown.
+pub struct Shown { key: u64, showing: scene.Showing }
+
+/// The decorations of one garden, with the meshes of those seen so far.
+pub struct DecorBed {
+    seed: u32
+    /// The garden laid out, once it has its first decoration: until then it costs nothing.
+    layout: Option<scene.decor.Layout>
+    standing: Vec<Standing>
+    points: f64
+    /// Whether the garden's decorations have been given once: those of the first list are there on opening, and grow in with the garden.
+    primed: bool
+    /// Vertices held in built meshes.
+    verts: u64
+    /// Decorations shown in the last frame, whole and far.
+    shown: (u64, u64)
+    /// True when the last frame had no time to build some decoration.
+    waiting: bool
+    /// Decorations the last frame drew as they were built before (the other detail, the other hour), their own mesh still to come.
+    stood_in: u64
+    /// A mesh of nothing.
+    blank: scene.Mesh
+}
+
+/// An empty bed in the garden of this seed.
+pub fn DecorBed.new(seed: u32) -> scene.decor.DecorBed {
+    let blank = scene.Mesh { pos: [], from: [], via: [], nrm: [], birth: [], span: [], ao: [], sway: [], gust: [], tone: [], kind: [], index: [], ramp: [], dots: [], dot_ramp: [], ball: .{ x: 0.0, y: 0.0, z: 0.0, r: 0.0 }, fresh: [] }
+    .{ seed, layout: .None, standing: [], points: 0.0, primed: false, verts: 0, shown: (0, 0), waiting: false, stood_in: 0, blank: move blank }
+}
+
+/// How many the garden has.
+pub fn DecorBed.count(bed: scene.decor.DecorBed) -> u64 { bed.standing.len() }
+
+/// While a decoration is growing in or glinting, frames are needed even when paused.
+pub fn DecorBed.busy(bed: scene.decor.DecorBed) -> bool {
+    for s in bed.standing { if s.arrived is .Some(_) { return true } }
+    false
+}
+
+/// The garden's decorations, where they stand, and whether each has ground under it.
+pub fn DecorBed.places(bed: scene.decor.DecorBed) -> Vec<scene.decor.Spotted> {
+    let out: Vec<Spotted> = []
+    if bed.layout is .Some(l) {
+        for s in bed.standing {
+            let p = l.places[s.index]
+            out.push(.{ id: p.id.clone(), form: p.form, x: p.x, y: s.y, z: p.z, tall: p.tall, grounded: s.grounded })
+        }
+    }
+    out
+}
+
+/// What the animals keep off: the feet of every decoration that stands on ground.
+pub fn DecorBed.obstacles(bed: scene.decor.DecorBed) -> Vec<scene.herd.Obstacle> {
+    let out: Vec<scene.herd.Obstacle> = []
+    if bed.layout is .Some(l) {
+        for s in bed.standing {
+            if !s.grounded { continue }
+            let p = l.places[s.index]
+            for c in p.feet { out.push(.{ x: c.x, z: c.z, r: c.r, tall: p.tall }) }
+        }
+    }
+    out
+}
+
+/// The garden's decorations now, by id (its unlocks of kind 'decor'), in any order. An id the catalogue does not hold is passed over. One already there keeps its meshes; one that is gone drops
+/// them. With `now` (motion allowed), those not there before grow in and glint as a new plant does; without it they simply appear. Returns how many are new.
+pub fn DecorBed.set(mut bed: scene.decor.DecorBed, ids: [str], now: Option<f64> = .None) -> u64 {
+    let old = std.mem.take(mut bed.standing)
+    let next: Vec<Standing> = []
+    let added: u64 = 0
+    let verts: u64 = 0
+    if !ids.is_empty() && bed.layout is .None { bed.layout = .Some(Layout.of(bed.seed)) }
+    if bed.layout is .Some(l) {
+        // Catalogue order, whatever order they were given in: frames then draw and build them the same way round.
+        for index in 0..l.places.len() {
+            let p = l.places[index]
+            let wanted = false
+            for id in ids { if id == p.id { wanted = true } }
+            if !wanted { continue }
+            let at = old.len()
+            for k in 0..old.len() { if old[k].index == index { at = k } }
+            if at < old.len() {
+                verts += old[at].verts()
+                let whole = std.mem.take(mut old[at].whole)
+                let far = std.mem.take(mut old[at].far)
+                let whole_lit = std.mem.take(mut old[at].whole_lit)
+                let far_lit = std.mem.take(mut old[at].far_lit)
+                next.push(.{ index, y: old[at].y, grounded: old[at].grounded, whole: move whole, far: move far, whole_lit: move whole_lit, far_lit: move far_lit, arrived: old[at].arrived })
+                continue
+            }
+            added += 1
+            next.push(.{ index, y: l.ground_under(p.x, p.z) ?? 0.0, grounded: l.grounded(bed.points, p), whole: .None, far: .None, whole_lit: .None, far_lit: .None, arrived: if bed.primed { now } else { .None } })
+        }
+    }
+    bed.standing = move next
+    bed.verts = verts
+    bed.primed = true
+    added
+}
+
+/// The land has grown to `points`. A decoration with no ground under it yet (a young garden that was given one) is looked at again. True when one now stands.
+pub fn DecorBed.set_land(mut bed: scene.decor.DecorBed, points: f64) -> bool {
+    bed.points = points
+    let stood = false
+    if bed.layout is .Some(l) {
+        for s in mut bed.standing {
+            if s.grounded { continue }
+            s.grounded = l.grounded(points, l.places[s.index])
+            stood = stood || s.grounded
+        }
+    }
+    stood
+}
+
+/// Ends every grow-in at once: motion was paused.
+pub fn DecorBed.settle(mut bed: scene.decor.DecorBed) {
+    for s in mut bed.standing { s.arrived = .None }
+}
+
+/// A built mesh by its name, or an empty one when it is not held. The names `pick` gives are good until the next `set`.
+pub fn DecorBed.mesh(bed: scene.decor.DecorBed, key: u64) -> view scene.Mesh {
+    let i = key / 4
+    match key % 4 {
+        0 => { if bed.standing[i].whole is .Some(m) { return m } }
+        1 => { if bed.standing[i].far is .Some(m) { return m } }
+        2 => { if bed.standing[i].whole_lit is .Some(m) { return m } }
+        _ => { if bed.standing[i].far_lit is .Some(m) { return m } }
+    }
+    bed.blank
+}
+
+/// The decorations the camera can see, in the order to draw them: whole near the target, plain further off, lanterns lit when `night`. Builds what is missing while the frame's time lasts. Past
+/// it, a decoration that was built before in another way (the other detail, the other hour's lamp) is drawn that way until its turn comes, so night falling or the camera coming near never takes
+/// one out of a frame; only one never built yet waits unseen. `now` is the time in ms by the clock that `set` was given, for growing new ones in.
+pub fn DecorBed.pick(mut bed: scene.decor.DecorBed, mut pal: scene.Palette, cam: scene.Camera, view_: scene.View, now: f64, night: bool, budget: f64 = BUILD_MS) -> Vec<scene.decor.Shown> {
+    bed.pick_by(mut pal, cam, view_, now, night, budget) { => std.perf.now_ns().to_f64() / 1000000.0 }
+}
+
+/// The same with its time measured by a clock of the caller's, in ms. A clock that stands still never runs out of time.
+pub fn DecorBed.pick_by(mut bed: scene.decor.DecorBed, mut pal: scene.Palette, cam: scene.Camera, view_: scene.View, now: f64, night: bool, budget: f64, clock: () -> f64) -> Vec<scene.decor.Shown> {
+    let out: Vec<Shown> = []
+    bed.waiting = false
+    bed.stood_in = 0
+    bed.shown = (0, 0)
+    if bed.standing.is_empty() { return out }
+    let deadline = clock() + budget
+    let built: u64 = 0
+    if bed.layout is .Some(l) {
+        for i in 0..bed.standing.len() {
+            let p = l.places[bed.standing[i].index]
+            // One with no ground under it would hang in the air: it waits for the land.
+            if !bed.standing[i].grounded { continue }
+            if !scene.camera.sees(cam, view_, p.x, bed.standing[i].y + p.tall / 2.0, p.z, p.reach + p.tall / 2.0 + 0.6) { continue }
+            let far: u64 = if (p.x - cam.target.x).hypot(p.z - cam.target.z) < DECOR_NEAR { 0 } else { 1 }
+            let lit: u64 = if night && p.form == .Lantern { 2 } else { 0 }
+            let at = far + lit
+            let held = bed.standing[i].held()
+            if !held[at] {
+                if built > 0 && clock() >= deadline {
+                    bed.waiting = true
+                    // The same lamp at the other detail first, since a lit lantern among unlit ones shows more than a plain one among whole ones.
+                    let other = [1 - far + lit, far + 2 - lit, 1 - far + 2 - lit]
+                    let found: Option<u64> = .None
+                    for o in other { if found is .None && held[o] { found = .Some(o) } }
+                    let .Some(o) = found else { continue }
+                    at = o
+                    bed.stood_in += 1
+                } else {
+                    let mesh = build_look(mut pal, l, bed.standing[i].index, l.entries[bed.standing[i].index].look, if far == 1 { .Far } else { .Whole }, night)
+                    bed.verts += mesh.verts.to_u64()
+                    bed.standing[i].keep(at, move mesh)
+                    built += 1
+                }
+            }
+            let (whole, plain) = bed.shown
+            bed.shown = if far == 1 { (whole, plain + 1) } else { (whole + 1, plain) }
+            let showing = arriving(mut bed.standing[i].arrived, now)
+            if cut_out(p.form) { showing.halo = DECOR_HALO }
+            out.push(.{ key: i * 4 + at, showing })
+        }
+    }
+    out
+}
+
+/// A growing decoration's own grow value and glint for this frame. Ends its arrival once it has grown and glinted.
+priv fn arriving(mut arrived: Option<f64>, now: f64) -> scene.Showing {
+    let showing = scene.PLAIN
+    let .Some(at) = arrived else { return showing }
+    let age = (now - at).max(0.0)
+    if age >= DECOR_GLINT_MS {
+        arrived = .None
+        return showing
+    }
+    // From the moment its foot starts to rise to its top in place, eased out.
+    let left = 1.0 - (age / scene.plants.GROW_IN_MS).min(1.0)
+    showing.grow = .Some(DECOR_START + (1.0 - DECOR_START) * (1.0 - left * left))
+    let glow = 1.0 - age / DECOR_GLINT_MS
+    showing.glint = GLINT_LIGHT * glow * glow
+    showing
+}
+
+/// The ids a flag asks for: "all" is the whole catalogue, else the ids named, the catalogue's own kept.
+pub fn asked_decor(flag: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let list = catalog()
+    if flag == "all" {
+        for d in list { out.push(d.id.clone()) }
+        return out
+    }
+    for part in flag.split(",") {
+        let id = part.trim()
+        for d in list { if d.id == id { out.push(d.id.clone()) } }
+    }
+    out
+}

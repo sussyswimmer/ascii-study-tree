@@ -1,0 +1,49 @@
+/// What the land costs to build and to find: the island, a plot at each detail, and a frame's pick at rest and from nothing.
+/// Run it with `blood bench pkg/scene -k land`.
+namespace scene.land
+
+priv fn bench_plots(mut b: std.perf.Bencher, detail: scene.scenery.Detail) -> u64 {
+    let pal = scene.mesh.palette()
+    let (_, over) = build_island(mut pal)
+    let land = scene.world.Land.of(7)
+    let plots: Vec<scene.world.Plot> = []
+    for i in 1u32..201 { plots.push(land.plot(i)) }
+    let sum: u64 = 0
+    while b.step() { for p in plots { sum += build_plot(mut pal, land, p, detail, base.hash32(7, p.index), over).verts.to_u64() } }
+    sum
+}
+
+/// 200 plots each.
+pub fn bench_plots_full(mut b: std.perf.Bencher) -> u64 { bench_plots(mut b, .Full) }
+pub fn bench_plots_light(mut b: std.perf.Bencher) -> u64 { bench_plots(mut b, .Light) }
+pub fn bench_plots_bare(mut b: std.perf.Bencher) -> u64 { bench_plots(mut b, .Bare) }
+
+pub fn bench_island(mut b: std.perf.Bencher) -> u64 {
+    let sum: u64 = 0
+    while b.step() {
+        let pal = scene.mesh.palette()
+        let (isle, _) = build_island(mut pal)
+        sum += isle.verts.to_u64()
+    }
+    sum
+}
+
+priv fn bench_pick(mut b: std.perf.Bencher, cold: bool) -> u64 {
+    let pal = scene.mesh.palette()
+    let (isle, over) = build_island(mut pal)
+    let rig = scene.camera.Rig.new(.{ top: isle.top, floor: isle.floor })
+    let _ = rig.fit(1280.0, 800.0, 78.0)
+    let cam = rig.cam
+    let eye = scene.camera.view_of(cam)
+    let t = scene.terrain.Terrain.new(7, 6000.0)
+    let sum: u64 = t.pick(mut pal, over, cam, eye, 1000000000.0).len()
+    while b.step() {
+        if cold { t = scene.terrain.Terrain.new(7, 6000.0) }
+        sum += t.pick(mut pal, over, cam, eye, if cold { 1000000000.0 } else { scene.terrain.BUILD_MS }).len()
+    }
+    sum
+}
+
+/// A window of 1280 x 800 on a garden of 6,000 points: everything held already, and nothing held yet with all the time in the world.
+pub fn bench_pick_at_rest(mut b: std.perf.Bencher) -> u64 { bench_pick(mut b, false) }
+pub fn bench_pick_cold(mut b: std.perf.Bencher) -> u64 { bench_pick(mut b, true) }

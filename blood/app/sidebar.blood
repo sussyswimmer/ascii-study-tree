@@ -1,0 +1,864 @@
+/// The slim rail at the window's left, and the full sidebar it widens into (spec 2.11): what they remember, and what each hand on them does.
+/// The rail is drawn by app.sidebar_rail, the sidebar by app.sidebar_side and its menus by app.sidebar_menu, and what the window drew is read back by app.sidebar_seen.
+namespace app.sidebar
+
+/// The setting that keeps the pin: "1" in, "0" out.
+pub const PIN_KEY: str = "sidebar.pinned"
+/// A press on a row becomes a drag once the pointer has moved this far.
+pub const DRAG_PX: f32 = 4.0
+/// Near the list's top or bottom a drag scrolls it: within this many points of the edge, by at most `SCROLL_MAX` a step.
+pub const SCROLL_EDGE: f32 = 36.0
+pub const SCROLL_MAX: f32 = 14.0
+/// The cells of the goal's meter, on the rail and in the sidebar.
+pub const RAIL_CELLS: i64 = 5
+pub const SIDE_CELLS: i64 = 12
+/// The sidebar slides out of the rail in this many milliseconds, a step every `SLIDE_STEP_MS`.
+pub const SLIDE_MS: f32 = 180.0
+pub const SLIDE_STEP_MS: i64 = 16
+/// A row the keyboard moved to is brought this clear of its list's ends, and of the fade at the sidebar's foot.
+pub const REVEAL_AIR: f32 = 4.0
+pub const REVEAL_FOOT: f32 = 18.0
+/// The keyboard is sent again to a control that was not drawn yet, this long after, and a few times at most.
+pub const WISH_MS: i64 = 30
+pub const WISH_TRIES: u64 = 4
+/// While hover holds the sidebar out, the pointer's place is looked at this often: it may have left with nothing to say so.
+pub const WATCH_MS: i64 = 100
+
+/// One of the rail's buttons.
+@derive(Eq, Show)
+pub enum Rail { Opener, Home, Inbox, Stats, Collection, Rules, Settings, Subject(str), Ground }
+
+/// The row that is being typed in.
+@derive(Eq, Show)
+pub enum Edit {
+    None
+    /// A new subject, in the section with this id or in none.
+    AddSubject(Option<str>)
+    AddSection
+    RenameSubject(str)
+    RenameSection(str)
+}
+
+/// Whose menu is open.
+@derive(Eq, Show)
+pub enum MenuFor { None, Subject(str), Section(str) }
+
+/// Which part of a menu shows.
+@derive(Eq, Show)
+pub enum MenuView {
+    Main
+    Colour
+    Move
+    Merge
+    /// Asking before a merge into the subject with this id.
+    MergeInto(str)
+    Delete
+}
+
+/// Where the focus goes once a menu's choice is done: back to what opened the menu, to the subject's row where it then is, to the first
+/// row of the lists when the row is gone, or nowhere.
+@derive(Eq, Show)
+pub enum After { Trigger, Row(str), First, Nothing }
+
+/// What a row of the lists is: a subject or a section's head.
+@derive(Eq, Show)
+pub enum Grip { Subject(str), Section(str) }
+
+/// A press on a row, and the drag it may become.
+pub struct Drag {
+    pub what: Grip
+    pub start_x: f32
+    pub start_y: f32
+    /// Past the slack: a drag, and its release is no click.
+    pub on: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// Where it would drop: the group (a section's id, or "" for no section) and the place in it.
+    pub aim: Option<Aim> = .None
+}
+
+/// Where a drag would drop, and where the drop line is drawn in the window.
+pub struct Aim { pub group: str, pub index: i64, pub y: f32 }
+
+/// Where a moved row is wanted before the focus follows it: its group (a section's id, "" for none) and its place there.
+pub struct Want { pub group: str, pub index: i64 }
+
+/// A rail button as the window last showed it.
+pub struct Spot { pub what: Rail, pub rect: ui.Rect }
+
+/// A group of the lists as the window last showed it: its own box, its head, and its rows.
+pub struct Block {
+    /// The section's id, "" for the subjects in no section.
+    pub id: str
+    pub rect: ui.Rect
+    pub head: ui.Rect
+    /// Folded: no rows show.
+    pub shut: bool
+    pub rows: Vec<rules.shell.RowSpan>
+    /// Where the rows begin.
+    pub rows_top: f32
+}
+
+pub struct State {
+    // ---- open and shut ----
+    pub intent: rules.shell.Intent
+    pub pinned: bool = false
+    /// Whether the pin has been read from the garden's settings.
+    pub pin_read: bool = false
+    /// Opened from the keyboard and still driven by it: it stays out with the pointer away.
+    pub by_keys: bool = false
+    /// Where the pointer rested, and when, as hover slid the sidebar out: a click there just after means the rail button beneath.
+    pub opened: Option<rules.shell.Touch> = .None
+    /// That rail button, while a click still goes through to it.
+    pub through: Option<Spot> = .None
+    /// Whether the window has drawn the sidebar since then. Until it has, a click is still made on the rail's own button.
+    pub through_drawn: bool = false
+    /// The time the running timer is for, -1 when none runs.
+    pub due: i64 = -1
+    /// The latest time seen, in milliseconds.
+    pub clock: i64 = 0
+    /// Where the pointer was last seen over the rail or the sidebar.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// A press on the rail that is not up yet: where it went down, and whether it has pulled the sidebar out.
+    pub rail_down: Option<f32> = .None
+    /// When the pointer was first seen off the open sidebar, or 0 while it is on it.
+    pub out_ns: u64 = 0
+    /// What of the rail that press went down on.
+    pub rail_what: Rail = .Ground
+    pub pulled: bool = false
+    /// The control the keyboard is being sent to, until it has it: one that is only drawn in the next frame cannot take it at once.
+    pub wish: ui.Id = ui.Id.none()
+    /// The pointer, not the keyboard, had put the focus where it is sent from: it shows no ring where it comes to.
+    pub wish_quiet: bool = false
+    pub wish_n: u64 = 0
+    /// Where the window last had the pointer, and whether the watch that looks there runs.
+    pub ptr_x: f32 = -1.0
+    pub ptr_y: f32 = -1.0
+    pub watch_on: bool = false
+
+    /// How far out it is drawn, 0 to 1, and the slide under way: where it left from, where it goes, and how long it has run.
+    pub slide: f32 = 0.0
+    pub slide_from: f32 = 0.0
+    pub slide_to: f32 = 0.0
+    pub slide_ms: f32 = 0.0
+    pub slide_last: i64 = 0
+    pub slide_on: bool = false
+
+    // ---- the lists ----
+    pub edit: Edit = .None
+    pub typed: str = ""
+    /// What the field held when it opened: saved unchanged, nothing is asked.
+    pub typed_first: str = ""
+    pub edit_error: str = ""
+    pub edit_busy: bool = false
+    /// The keyboard has left the field with something new typed in it: it waits, and no longer keeps the sidebar out.
+    pub edit_away: bool = false
+    /// The row the focus goes to once the garden shows it, and where it has to be by then.
+    pub focus_after: Option<Grip> = .None
+    pub focus_want: Option<Want> = .None
+    /// The sections that are folded, by id.
+    pub folded: Vec<str> = []
+    pub show_archived: bool = false
+    /// What went wrong with a move, said over the lists.
+    pub notice: str = ""
+    pub drag: Option<Drag> = .None
+    /// The drag's own clock runs.
+    pub drag_tick: bool = false
+    /// The last words for a screen reader, and how many have been said, so the same words twice are said twice.
+    pub said: str = ""
+    pub said_n: u64 = 0
+    /// What to say when the request under way comes back good.
+    pub to_say: str = ""
+
+    // ---- the menu ----
+    pub menu: MenuFor = .None
+    pub menu_view: MenuView = .Main
+    pub menu_keys: app.kit.MenuState = app.kit.MenuState {}
+    pub menu_error: str = ""
+    pub menu_busy: bool = false
+    /// What to say, and where the focus goes, when the menu's request comes back good.
+    pub menu_say: str = ""
+    pub menu_after: After = .Nothing
+    /// The button the menu hangs from, until the window says where it is; and the control that gets the focus back.
+    pub menu_hang: ui.Id = ui.Id.none()
+    pub menu_from: ui.Id = ui.Id.none()
+    /// The menu was opened with the pointer and no key has moved in it yet: no entry is lit until one does.
+    pub menu_quiet: bool = false
+    /// Whether the focus was shown, as the keyboard's is, at the last turn.
+    pub keys_seen: bool = false
+
+    // ---- what the window last showed (`seen`) ----
+    pub focus: ui.Id = ui.Id.none()
+    /// The focus is in the sidebar or its menu; on its first control; in the field being typed in; and shown, as the keyboard's is.
+    pub focus_in: bool = false
+    pub focus_first: bool = false
+    pub focus_field: bool = false
+    pub focus_keys: bool = false
+    pub spots: Vec<Spot> = []
+    /// The rail's list: where it is, and how far it is scrolled.
+    pub dots: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub rail_scroll: f32 = 0.0
+    /// The sidebar's lists: where they are, how far they are scrolled, and where they are to be scrolled to.
+    pub list: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub side_scroll: f32 = 0.0
+    pub scroll_to: Option<f32> = .None
+    pub blocks: Vec<Block> = []
+}
+
+pub fn State.new() -> State { State { intent: rules.shell.closed() } }
+
+/// Whether the sidebar is out: the composer moves aside for it (`side_shift`).
+pub fn State.is_open(st: State) -> bool { st.pinned || rules.shell.intent_open(st.intent) }
+
+/// Whether something in the sidebar keeps it out with the pointer away.
+pub fn State.held(st: State) -> bool {
+    st.pinned || !(st.menu is .None) || (!(st.edit is .None) && !st.edit_away) || st.dragging() || st.by_keys
+}
+
+pub fn State.dragging(st: State) -> bool { if st.drag is .Some(d) { d.on } else { false } }
+
+pub fn State.is_folded(st: State, section: str) -> bool {
+    for id in st.folded { if id == section { return true } }
+    false
+}
+
+/// How wide the sidebar is in a window this wide.
+pub fn side_w(window_w: f32) -> f32 { app.theme.SIDE.min(window_w - 24.0) }
+
+/// How wide the composer may be beside the open sidebar, and how far right of the window's middle its own middle then lies.
+pub fn composer_room(window_w: f32) -> f32 { app.theme.COMPOSER_W.min(window_w - app.theme.SIDE - 32.0) }
+pub fn side_shift(open: bool, window_w: f32) -> f32 {
+    if !open { return 0.0 }
+    (app.theme.SIDE + 16.0 + composer_room(window_w) / 2.0 - window_w / 2.0).max(0.0)
+}
+
+/// The room kept clear at the left of the window's foot, so that the composer, which stands in the middle of the rest, is clear of the
+/// sidebar once it is no wider than `composer_room`. It grows as the sidebar slides out.
+pub fn foot_lead(s: app.State, window_w: f32) -> f32 {
+    let out: f32 = if s.held_still() { if s.sidebar.is_open() { 1.0 } else { 0.0 } } else { s.sidebar.slide }
+    (2.0 * side_shift(true, window_w) * out).round()
+}
+
+/// How wide the Stats card may be beside the pinned sidebar.
+pub fn stats_room(pinned: bool, window_w: f32) -> f32 { if pinned { app.STATS_W.min(window_w - app.theme.SIDE - 32.0) } else { app.STATS_W } }
+
+@derive(Eq, Show)
+pub enum Msg {
+    // ---- the rail ----
+    /// A rail button from the keyboard.
+    RailKey(Rail)
+    /// Tab on a rail button beside or in its list: the keyboard goes to this one, which may be scrolled out of sight.
+    RailTab(Rail)
+    /// Tab between the open sidebar's fixed parts and its lists, whose ends may be scrolled out of sight.
+    SideTab(ui.Id)
+    /// A press on the rail went down, moved far enough right to pull the sidebar out, and came up (on what it went down on, or elsewhere).
+    RailDown { what: Rail, x: f32 }
+    /// A press on the rail went far enough to the right: the pointer is here.
+    RailPull { x: f32, y: f32 }
+    RailUp { what: Rail, inside: bool }
+    /// The pointer over the rail or the sidebar, and leaving one of them.
+    Pointer { x: f32, y: f32, at_ns: u64 }
+    Left { rail: bool, x: f32, y: f32, at_ns: u64 }
+    /// The wheel over the rail: it turns nothing there, and ends an opening as it does anywhere.
+    Rolled
+    /// The time a wait of the hover rules was set for has come.
+    Due(i64)
+    /// The moment in which a click still means the rail is over, and a press in that moment.
+    ThroughOver
+    ThroughPress { at_ns: u64 }
+    /// A step of the slide.
+    Slide
+    /// A look at where the pointer is.
+    Watch
+    /// The keyboard is sent once more to where it was meant to go.
+    Wish { n: u64, tries: u64 }
+
+    // ---- the sidebar's own ----
+    Pin
+    /// The close button, Escape, and Shift+Tab off the first control.
+    Shut
+    Escape
+    BackOut
+    Go(Rail)
+    Fold(str)
+    FoldArchived
+    /// A row or a head went down, moved and came up; or its drag was given up.
+    Grab { what: Grip, x: f32, y: f32 }
+    Dragged { x: f32, y: f32 }
+    Dropped { x: f32, y: f32, inside: bool }
+    DragTick
+    DragOff
+    /// A row from the keyboard: open it, or move it a place.
+    Pick(Grip)
+    Step { what: Grip, delta: i64 }
+    /// The row that is typed in.
+    Begin(Edit)
+    Typed(str)
+    Save
+    Cancel
+    /// A menu: opened from its button or by a right click, and what is done in it.
+    Menu { of: MenuFor, button: bool }
+    MenuKey(app.kit.MenuMsg)
+    Swatch(u64)
+}
+
+// ---- where things are in the window ----
+
+pub fn rail_id() -> ui.Id { ui.key("root").child("left").child("nav").child("rail") }
+pub fn rail_button(name: str) -> ui.Id { rail_id().child("in").child(name).child("box").child("b").child("action") }
+pub fn opener_id() -> ui.Id { rail_id().child("ground") }
+/// The mark at the rail's head: the face of the button that is the rail's ground.
+pub fn mark_id() -> ui.Id { rail_id().child("in").child("mark").child("box") }
+
+/// Whether the pointer is on the mark at the rail's head.
+pub fn on_mark(s: app.State) -> bool {
+    s.sidebar.intent.inside && !s.sidebar.is_open() && s.sidebar.x >= 0.0 && s.sidebar.x < app.theme.RAIL && app.sidebar_rail.ground_at(s.sidebar.y) is .Opener
+}
+pub fn dots_id() -> ui.Id { rail_id().child("in").child("list").child("dots") }
+pub fn disc_id(subject: str) -> ui.Id { dots_id().child("in").child("d:${subject}").child("box").child("b").child("action") }
+
+pub fn over_id() -> ui.Id { app.over_at("nav-over") }
+pub fn side_id() -> ui.Id { over_id().child("side").child("clip").child("panel") }
+pub fn pin_id() -> ui.Id { side_id().child("in").child("top").child("pin").child("action") }
+pub fn close_id() -> ui.Id { side_id().child("in").child("top").child("close").child("action") }
+pub fn scroll_id() -> ui.Id { side_id().child("in").child("body").child("scroll") }
+pub fn lists_id() -> ui.Id { scroll_id().child("in") }
+pub fn nav_id(name: str) -> ui.Id { lists_id().child("nav").child(name).child("action") }
+/// Settings stands at the foot of the sidebar, under the lists.
+pub fn settings_id() -> ui.Id { side_id().child("in").child("foot").child("settings").child("action") }
+pub fn group_id(section: str) -> ui.Id { lists_id().child("g:${section}") }
+pub fn head_id(section: str) -> ui.Id { group_id(section).child("head").child("main").child("action") }
+pub fn head_more_id(section: str) -> ui.Id { group_id(section).child("head").child("tools").child("more").child("action") }
+pub fn row_in(group: ui.Id, subject: str) -> ui.Id { group.child("rows").child("s:${subject}") }
+pub fn menu_id() -> ui.Id { over_id().child("menu") }
+
+/// Where a live subject's row is, by the garden as it is now.
+pub fn row_id(s: app.State, subject: str) -> ui.Id {
+    let .Some(g) = s.read else { return ui.Id.none() }
+    for x in g.subjects {
+        if x.id == subject {
+            if x.archived { return lists_id().child("archived").child("rows").child("s:${subject}") }
+            let section = x.section_id.clone() ?? ""
+            for sec in g.sections { if sec.id == section { return row_in(group_id(section), subject) } }
+            return row_in(group_id(""), subject)
+        }
+    }
+    ui.Id.none()
+}
+pub fn row_main_id(s: app.State, subject: str) -> ui.Id { row_id(s, subject).child("main").child("action") }
+pub fn row_more_id(s: app.State, subject: str) -> ui.Id { row_id(s, subject).child("tail").child("more").child("action") }
+
+// ---- the garden's own ----
+
+/// The subject a session the user started is in. A tracked session's is a guess the inbox settles.
+pub fn running(g: rules.Garden) -> Option<str> {
+    let .Some(open) = g.open_session else { return .None }
+    if open.source is .Manual { open.subject_id.clone() } else { .None }
+}
+
+pub fn subject_of(g: rules.Garden, id: str) -> Option<rules.Subject> {
+    for x in g.subjects { if x.id == id { return .Some(x.clone()) } }
+    .None
+}
+
+pub fn section_of(g: rules.Garden, id: str) -> Option<rules.Section> {
+    for x in g.sections { if x.id == id { return .Some(x.clone()) } }
+    .None
+}
+
+/// Each group's rows, in order, for a move by the keys or a drop.
+pub fn group_rows(g: rules.Garden) -> Vec<rules.shell.Rows> {
+    let l = rules.shell.lists(g.sections, g.subjects)
+    let out: Vec<rules.shell.Rows> = []
+    for gr in l.groups {
+        let ids: Vec<str> = []
+        for i in gr.subjects { ids.push(g.subjects[i].id.clone()) }
+        out.push(rules.shell.Rows { section_id: match gr.section { .Some(i) => .Some(g.sections[i].id.clone()), .None => .None }, ids })
+    }
+    out
+}
+
+/// The sections' ids as the lists show them.
+pub fn section_ids(g: rules.Garden) -> Vec<str> {
+    let l = rules.shell.lists(g.sections, g.subjects)
+    let out: Vec<str> = []
+    for gr in l.groups { if gr.section is .Some(i) { out.push(g.sections[i].id.clone()) } }
+    out
+}
+
+// ---- time and the hover rules ----
+
+/// The time of something that happened, in milliseconds: the loop's clock, or the event's own where it is the later of the two.
+priv fn now_ms(mut s: app.State, at_ns: u64) -> i64 {
+    let base = (s.now_ns / 1000000).to_i64()
+    let own = (at_ns / 1000000).to_i64()
+    let t = if at_ns > 0 && (own - base).abs() < 5000 { std.num.max(own, base) } else { base }
+    let t = std.num.max(t, s.sidebar.clock)
+    s.sidebar.clock = t
+    t
+}
+
+/// Sets the timer for what the hover rules wait for next.
+priv fn schedule(mut s: app.State, t: i64, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(due) = rules.shell.intent_due(s.sidebar.intent) else {
+        s.sidebar.due = -1
+        return
+    }
+    if due == s.sidebar.due { return }
+    s.sidebar.due = due
+    cmds.after(std.time.millis(std.num.max(0, due - t) + 1), app.Msg.Sidebar(.Due(due)))
+}
+
+/// The rail button a point is on, as the window last showed the rail.
+priv fn spot_at(st: State, x: f32, y: f32) -> Option<Spot> {
+    for sp in st.spots {
+        let r = sp.rect
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { return .Some(Spot { what: sp.what.clone(), rect: r }) }
+    }
+    .None
+}
+
+/// One step of the hover rules, and what follows from it.
+priv fn feed(mut s: app.State, e: rules.shell.IntentEvent, t: i64, mut cmds: ui.Cmds<app.Msg>) {
+    let before = s.sidebar.intent
+    let next = rules.shell.intent_step(before, e)
+    s.sidebar.intent = next
+    let was = rules.shell.intent_open(before)
+    let is = rules.shell.intent_open(next)
+    if before.phase == .Arming && next.phase == .Open {
+        s.sidebar.opened = .Some(rules.shell.Touch { x: next.x, y: next.y, t })
+        s.sidebar.through = spot_at(s.sidebar, next.x.to_f32(), next.y.to_f32())
+        s.sidebar.through_drawn = false
+        if s.sidebar.through is .Some(_) { cmds.after(std.time.millis(rules.shell.THROUGH_MS + 1), app.Msg.Sidebar(.ThroughOver)) }
+    } else if !is {
+        s.sidebar.opened = .None
+        s.sidebar.through = .None
+    }
+    if !was && is && !s.sidebar.pinned {
+        // It opens with its lists where the rail's are when the pointer rests on them, and at the top from anywhere else.
+        let d = s.sidebar.dots
+        let on_dots = if s.sidebar.opened is .Some(o) { o.y.to_f32() >= d.y && o.y.to_f32() < d.y + d.h } else { false }
+        s.sidebar.scroll_to = .Some(if on_dots { s.sidebar.rail_scroll } else { 0.0 })
+    }
+    if was && !is && !s.sidebar.pinned {
+        // Shut while focus was in it: the focus goes back to the opener and is not lost to the window.
+        if s.sidebar.focus_in {
+            focus_to(mut s, opener_id(), mut cmds)
+            s.sidebar.wish_quiet = !s.sidebar.keys_seen
+        }
+        s.sidebar.menu = .None
+    }
+    schedule(mut s, t, mut cmds)
+}
+
+/// A menu, a field or a drag was let go, or the pin taken out: with the pointer away, the grace starts now.
+priv fn let_go(mut s: app.State, was_held: bool, mut cmds: ui.Cmds<app.Msg>) {
+    if was_held && !s.sidebar.held() {
+        let t = now_ms(mut s, 0)
+        feed(mut s, .Release(t), t, mut cmds)
+    }
+}
+
+/// Shuts the sidebar at once. With `refocus`, or when the focus was in it, the focus goes to the rail's opener.
+priv fn shut(mut s: app.State, refocus: bool, mut cmds: ui.Cmds<app.Msg>) {
+    let had = s.sidebar.focus_in
+    let t = now_ms(mut s, 0)
+    s.sidebar.by_keys = false
+    s.sidebar.menu = .None
+    s.sidebar.edit = .None
+    s.sidebar.drag = .None
+    feed(mut s, .Close(t), t, mut cmds)
+    if refocus || had { focus_to(mut s, opener_id(), mut cmds) }
+}
+
+pub fn say(mut s: app.State, words: str) {
+    s.sidebar.said = words.clone()
+    s.sidebar.said_n += 1
+}
+
+/// What a rail button does, from the rail or from its twin in the sidebar.
+priv fn go(mut s: app.State, what: Rail, mut cmds: ui.Cmds<app.Msg>) {
+    match what {
+        .Opener => {
+            if s.sidebar.is_open() { shut(mut s, true, mut cmds) } else {
+                let t = now_ms(mut s, 0)
+                s.sidebar.by_keys = true
+                feed(mut s, .Open(t), t, mut cmds)
+                focus_to(mut s, pin_id(), mut cmds)
+            }
+        }
+        .Home => cmds.send(app.Msg.Hand(.Home))
+        .Inbox => cmds.send(app.Msg.Open(.Inbox))
+        .Stats => cmds.send(app.Msg.Open(.Stats))
+        .Collection => cmds.send(app.Msg.Open(.Collection))
+        .Rules => cmds.send(app.Msg.Open(.Rules))
+        .Settings => cmds.send(app.Msg.Open(.Settings))
+        .Subject(id) => {
+            // A subject's card opens and stays: a second press does not close it. Only a subject that is there has one.
+            let there = if s.read is .Some(g) { subject_of(g, id) is .Some(_) } else { false }
+            if there && !(s.panel == app.Panel.Subject(id.clone())) { cmds.send(app.Msg.Open(.Subject(id.clone()))) }
+        }
+        .Ground => {}
+    }
+}
+
+/// Sends the keyboard to a control, now if it is drawn and else as soon as it is.
+pub fn focus_to(mut s: app.State, id: ui.Id, mut cmds: ui.Cmds<app.Msg>) {
+    cmds.focus(id)
+    if id.is_none() { return }
+    s.sidebar.wish = id
+    s.sidebar.wish_quiet = false
+    s.sidebar.wish_n += 1
+    cmds.after(std.time.millis(WISH_MS), app.Msg.Sidebar(.Wish { n: s.sidebar.wish_n, tries: 1 }))
+}
+
+// ---- what each message does ----
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    let was_held = s.sidebar.held()
+    act(mut s, move m, mut cmds)
+    let_go(mut s, was_held, mut cmds)
+    slide_toward(mut s, mut cmds)
+}
+
+/// Starts the slide when the sidebar has just opened or shut. With motion paused it is there, or gone, at once.
+priv fn slide_toward(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    let to: f32 = if s.sidebar.is_open() { 1.0 } else { 0.0 }
+    if s.sidebar.is_open() && !s.sidebar.pinned && !s.sidebar.watch_on {
+        s.sidebar.watch_on = true
+        cmds.after(std.time.millis(WATCH_MS), app.Msg.Sidebar(.Watch))
+    }
+    if s.held_still() {
+        s.sidebar.slide = to
+        s.sidebar.slide_to = to
+        return
+    }
+    if to == s.sidebar.slide_to { return }
+    s.sidebar.slide_to = to
+    s.sidebar.slide_from = s.sidebar.slide
+    s.sidebar.slide_ms = 0.0
+    s.sidebar.slide_last = now_ms(mut s, 0)
+    if !s.sidebar.slide_on {
+        s.sidebar.slide_on = true
+        cmds.after(std.time.millis(SLIDE_STEP_MS), app.Msg.Sidebar(.Slide))
+    }
+}
+
+/// One step of the slide: quick at first, easing to its end.
+priv fn slide_step(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    s.sidebar.slide_on = false
+    if s.sidebar.slide == s.sidebar.slide_to { return }
+    let now = now_ms(mut s, 0)
+    let dt = std.num.min(std.num.max(now - s.sidebar.slide_last, SLIDE_STEP_MS), 4 * SLIDE_STEP_MS)
+    s.sidebar.slide_last = now
+    s.sidebar.slide_ms += dt.to_f32()
+    let t = (s.sidebar.slide_ms / SLIDE_MS).min(1.0)
+    if t >= 1.0 {
+        s.sidebar.slide = s.sidebar.slide_to
+        return
+    }
+    let left = 1.0 - t
+    let eased = 1.0 - left * left * left
+    s.sidebar.slide = s.sidebar.slide_from + (s.sidebar.slide_to - s.sidebar.slide_from) * eased
+    s.sidebar.slide_on = true
+    cmds.after(std.time.millis(SLIDE_STEP_MS), app.Msg.Sidebar(.Slide))
+}
+
+/// The sidebar is where it is going, with no slide: as the garden is first read, and when the window shuts it without a turn of its own.
+pub fn slide_snap(mut s: app.State) {
+    let to: f32 = if s.sidebar.is_open() { 1.0 } else { 0.0 }
+    s.sidebar.slide = to
+    s.sidebar.slide_to = to
+}
+
+priv fn act(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    match move m {
+        .RailKey(what) => go(mut s, what, mut cmds)
+        .RailTab(to) => focus_to(mut s, app.sidebar_rail.id_of(to), mut cmds)
+        .SideTab(to) => focus_to(mut s, to, mut cmds)
+        .RailDown { what, x } => {
+            // The sidebar has come out over this button, and the click was made before a frame showed it: it means the button, and counts
+            // at once, because the button is gone before the press comes up.
+            if s.sidebar.is_open() {
+                if std.mem.take(mut s.sidebar.through) is .Some(_) {
+                    if !(what is .Opener) && !(what is .Ground) { go(mut s, what, mut cmds) }
+                    return
+                }
+            }
+            let t = now_ms(mut s, 0)
+            s.sidebar.rail_what = what
+            s.sidebar.rail_down = .Some(x)
+            s.sidebar.pulled = false
+            feed(mut s, .Press(t), t, mut cmds)
+        }
+        .RailPull { x, y } => {
+            if s.sidebar.pulled { return }
+            // A press holds the pointer, so the hover rules have not heard it move: they are told where it is.
+            let t = now_ms(mut s, 0)
+            s.sidebar.x = x
+            s.sidebar.y = y
+            if !s.sidebar.intent.inside { feed(mut s, .Enter { t, x: x.to_f64(), y: y.to_f64() }, t, mut cmds) }
+            pull(mut s, mut cmds)
+        }
+        .RailUp { what, inside } => {
+            let t = now_ms(mut s, 0)
+            let pulled = s.sidebar.pulled
+            s.sidebar.rail_down = .None
+            s.sidebar.pulled = false
+            feed(mut s, .Lift(t), t, mut cmds)
+            // A press counts where it went down: one that slid from the ground onto the mark, or off it, presses nothing.
+            if inside && !pulled && what == s.sidebar.rail_what { go(mut s, what, mut cmds) }
+        }
+        .Pointer { x, y, at_ns } => {
+            let t = now_ms(mut s, at_ns)
+            s.sidebar.x = x
+            s.sidebar.y = y
+            // The pointer on it hands a sidebar the keyboard opened back to the hover rules.
+            s.sidebar.by_keys = false
+            if s.sidebar.rail_down is .Some(from) {
+                if !s.sidebar.pulled && (x - from).to_f64() >= rules.shell.PULL_PX { pull(mut s, mut cmds) }
+            }
+            if s.sidebar.opened is .Some(o) {
+                if (x.to_f64() - o.x).hypot(y.to_f64() - o.y) > rules.shell.THROUGH_PX { s.sidebar.through = .None }
+            }
+            let e: rules.shell.IntentEvent = if s.sidebar.intent.inside { .Move { t, x: x.to_f64(), y: y.to_f64() } } else { .Enter { t, x: x.to_f64(), y: y.to_f64() } }
+            feed(mut s, e, t, mut cmds)
+        }
+        .Left { rail, x, y, at_ns } => {
+            // The rail under the open sidebar is covered, not left, while the pointer is still over the sidebar.
+            if rail && s.sidebar.is_open() && x >= 0.0 && x < side_w(s.room.w) && y >= 0.0 && y < s.room.h { return }
+            // From one part of the rail to the next is no leaving.
+            if rail && !s.sidebar.is_open() && x >= 0.0 && x < app.theme.RAIL && y >= 0.0 && y < s.room.h { return }
+            let t = now_ms(mut s, at_ns)
+            feed(mut s, .Leave(t), t, mut cmds)
+        }
+        .Rolled => {
+            if s.garden.can_end() {
+                s.garden.skip()
+                s.owed = true
+            }
+        }
+        .Due(due) => {
+            if due != s.sidebar.due { return }
+            s.sidebar.due = -1
+            let t = std.num.max(now_ms(mut s, 0), due)
+            s.sidebar.clock = t
+            feed(mut s, .Time { t, held: s.sidebar.held() }, t, mut cmds)
+        }
+        .Slide => slide_step(mut s, mut cmds)
+        .Wish { n, tries } => {
+            if n != s.sidebar.wish_n || s.sidebar.wish.is_none() { return }
+            let to = s.sidebar.wish
+            if s.sidebar.focus == to || tries >= WISH_TRIES {
+                s.sidebar.wish = ui.Id.none()
+                return
+            }
+            cmds.focus(to)
+            cmds.after(std.time.millis(WISH_MS), app.Msg.Sidebar(.Wish { n, tries: tries + 1 }))
+        }
+        .Watch => {
+            s.sidebar.watch_on = false
+            watch(mut s, mut cmds)
+        }
+        .ThroughOver => { s.sidebar.through = .None }
+        .ThroughPress { at_ns } => {
+            let t = now_ms(mut s, at_ns)
+            let .Some(sp) = std.mem.take(mut s.sidebar.through) else { return }
+            let at = rules.shell.Touch { x: s.sidebar.ptr_x.to_f64(), y: s.sidebar.ptr_y.to_f64(), t }
+            // The opener's sidebar is out already.
+            if rules.shell.click_through(s.sidebar.opened, at) && !(sp.what is .Opener) { go(mut s, sp.what, mut cmds) }
+        }
+
+        .Pin => {
+            let next = !s.sidebar.pinned
+            s.sidebar.pinned = next
+            if !next {
+                let t = now_ms(mut s, 0)
+                feed(mut s, .Open(t), t, mut cmds)
+                // The hover rules heard nothing while the pin was in.
+                watch(mut s, mut cmds)
+            }
+            s.ask(.Sidebar, "pin", app.Ask.Set { key: PIN_KEY, value: if next { "1" } else { "0" } })
+        }
+        .Shut => {
+            if s.sidebar.pinned {
+                s.sidebar.pinned = false
+                s.ask(.Sidebar, "pin", app.Ask.Set { key: PIN_KEY, value: "0" })
+            }
+            shut(mut s, true, mut cmds)
+        }
+        .Escape => shut(mut s, true, mut cmds)
+        .BackOut => shut(mut s, true, mut cmds)
+        .Go(what) => go(mut s, what, mut cmds)
+        .Fold(id) => fold(mut s, id)
+        .FoldArchived => { s.sidebar.show_archived = !s.sidebar.show_archived }
+
+        .Grab { what, x, y } => {
+            if s.sidebar.drag is .None { s.sidebar.drag = .Some(Drag { what, start_x: x, start_y: y, x, y }) }
+        }
+        .Dragged { x, y } => app.sidebar_lists.dragged(mut s, x, y, mut cmds)
+        .Dropped { x, y, inside } => app.sidebar_lists.dropped(mut s, x, y, inside, mut cmds)
+        .DragTick => app.sidebar_lists.tick(mut s, mut cmds)
+        .DragOff => { s.sidebar.drag = .None }
+        .Pick(what) => pick(mut s, what, mut cmds)
+        .Step { what, delta } => app.sidebar_lists.step(mut s, what, delta)
+
+        .Begin(e) => app.sidebar_lists.begin(mut s, move e, mut cmds)
+        .Typed(words) => {
+            s.sidebar.typed = words
+            s.sidebar.edit_error = ""
+        }
+        .Save => app.sidebar_lists.save(mut s, mut cmds)
+        .Cancel => app.sidebar_lists.cancel(mut s, mut cmds)
+
+        .Menu { of, button } => app.sidebar_menu.open(mut s, move of, button)
+        .MenuKey(k) => app.sidebar_menu.key(mut s, k, mut cmds)
+        .Swatch(i) => app.sidebar_menu.swatch(mut s, i, mut cmds)
+    }
+}
+
+priv fn fold(mut s: app.State, id: str) {
+    if s.sidebar.is_folded(id) { s.sidebar.folded.retain(|x| x != id) } else { s.sidebar.folded.push(id.clone()) }
+}
+
+/// A row picked: a subject's card opens, a section folds or unfolds.
+pub fn pick(mut s: app.State, what: Grip, mut cmds: ui.Cmds<app.Msg>) {
+    match what {
+        .Subject(id) => go(mut s, .Subject(id.clone()), mut cmds)
+        .Section(id) => fold(mut s, id)
+    }
+}
+
+/// A press on the rail that moved right pulls the sidebar out at once.
+/// Tells the hover rules where the pointer is while the sidebar is out. The sidebar's own ground hears no pointer, so that the keyboard
+/// has no stop on it: the place the window last saw the pointer at is looked at a few times a second, and whenever the pin is taken out.
+priv fn watch(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if !s.sidebar.is_open() || s.sidebar.dragging() || s.sidebar.rail_down is .Some(_) { return }
+    let x = s.sidebar.ptr_x
+    let y = s.sidebar.ptr_y
+    let was_in = s.sidebar.intent.inside
+    let over = x >= 0.0 && x < side_w(s.room.w) && y >= 0.0 && y < s.room.h
+    let t = now_ms(mut s, 0)
+    if over {
+        let moved = x != s.sidebar.x || y != s.sidebar.y
+        if was_in && !moved { return }
+        s.sidebar.x = x
+        s.sidebar.y = y
+        // The pointer moving on it hands a sidebar the keyboard opened back to the hover rules.
+        if was_in { s.sidebar.by_keys = false }
+        let e: rules.shell.IntentEvent = if was_in { .Move { t, x: x.to_f64(), y: y.to_f64() } } else { .Enter { t, x: x.to_f64(), y: y.to_f64() } }
+        feed(mut s, e, t, mut cmds)
+    } else if was_in {
+        // It left when the window saw it go, which is a little before now: the grace counts from then.
+        let gone = (s.sidebar.out_ns / 1000000).to_i64()
+        feed(mut s, .Leave(std.num.max(t - WATCH_MS, std.num.min(t, gone))), t, mut cmds)
+    }
+}
+
+priv fn pull(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.sidebar.pulled { return }
+    s.sidebar.pulled = true
+    // The button that was pulled goes as the sidebar comes, so the window may never say that it was let go: the press ends here.
+    s.sidebar.rail_down = .None
+    let t = now_ms(mut s, 0)
+    feed(mut s, .Open(t), t, mut cmds)
+}
+
+/// What came of an Ask made with `s.ask(.Sidebar, tag, ...)`.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    let was_held = s.sidebar.held()
+    match tag {
+        "edit" => app.sidebar_lists.saved(mut s, move a, mut cmds)
+        "move" => app.sidebar_lists.moved(mut s, move a, mut cmds)
+        "menu" => app.sidebar_menu.done(mut s, move a, mut cmds)
+        // The pin is kept for the next launch only: one that could not be saved still holds until then.
+        _ => {}
+    }
+    let_go(mut s, was_held, mut cmds)
+    slide_toward(mut s, mut cmds)
+}
+
+/// Something happened of its own accord.
+pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
+    let was_held = s.sidebar.held()
+    match n {
+        .Read => {
+            if !s.sidebar.pin_read {
+                if s.read is .Some(g) {
+                    s.sidebar.pin_read = true
+                    s.sidebar.pinned = (g.settings.get(PIN_KEY) ?? "") == "1"
+                    slide_snap(mut s)
+                }
+            }
+            tidy(mut s)
+            app.sidebar_lists.focus_row(mut s, mut cmds)
+        }
+        .Another => {
+            // Another garden has taken this one's place: everything that was open on the old one goes.
+            let fresh = State.new()
+            fresh.clock = s.sidebar.clock
+            if s.read is .Some(g) {
+                fresh.pin_read = true
+                fresh.pinned = (g.settings.get(PIN_KEY) ?? "") == "1"
+            }
+            s.sidebar = move fresh
+            slide_snap(mut s)
+        }
+        _ => {}
+    }
+    let_go(mut s, was_held, mut cmds)
+    slide_toward(mut s, mut cmds)
+}
+
+/// After the garden was read: a menu or a field whose subject or section is gone is put away, and so is a fold of a section that is gone.
+priv fn tidy(mut s: app.State) {
+    let .Some(g) = s.read else { return }
+    let gone = match s.sidebar.menu {
+        .Subject(id) => subject_of(g, id) is .None
+        .Section(id) => section_of(g, id) is .None
+        .None => false
+    }
+    if gone { s.sidebar.menu = .None }
+    let lost = match s.sidebar.edit {
+        .RenameSubject(id) => subject_of(g, id) is .None
+        .RenameSection(id) => section_of(g, id) is .None
+        .AddSubject(sec) => if sec is .Some(id) { section_of(g, id) is .None } else { false }
+        _ => false
+    }
+    if lost { s.sidebar.edit = .None }
+    let kept: Vec<str> = []
+    for id in s.sidebar.folded { if section_of(g, id) is .Some(_) { kept.push(id.clone()) } }
+    s.sidebar.folded = kept
+}
+
+// ---- what the window shows ----
+
+/// After each turn of the garden's window, the sidebar looks at what was drawn. True when the window is to be drawn again for it.
+pub fn seen(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool { app.sidebar_seen.seen(mut s, mut w, t_ns) }
+
+/// The field that is typed in, when one is.
+priv fn field_at(s: app.State) -> ui.Id { app.sidebar_lists.field_at(s) }
+
+// ---- drawing ----
+
+/// Whether the rail still has its buttons: while the sidebar is in, and until the window has drawn one that slid out over them.
+pub fn State.rail_live(st: State) -> bool { !st.is_open() || (st.through is .Some(_) && !st.through_drawn) }
+
+/// The slim rail at the window's left.
+pub fn draw(s: app.State, mut v: ui.View<Msg>) { app.sidebar_rail.draw(s, mut v) }
+
+/// What lies over everything: the sidebar while it is out, the names beside the rail's buttons, and the menus.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
+    // What was last done, for a screen reader.
+    v.stack("said", ui.Box { w: .Fixed(1.0), h: .Fixed(1.0) }) { mut v =>
+        if s.sidebar.said != "" {
+            let st = v.style(ui.Style { color: .Some(ui.Color.clear()), font: app.theme.sans(1.0) })
+            v.text_box(if s.sidebar.said_n % 2 == 0 { "a" } else { "b" }, s.sidebar.said, .Fixed(1.0), .Fixed(1.0), st)
+            v.describe_live_polite()
+        }
+    }
+    app.sidebar_side.draw(s, mut v)
+    if !s.sidebar.is_open() { app.sidebar_rail.draw_tip(s, mut v) }
+    app.sidebar_menu.draw(s, mut v)
+}

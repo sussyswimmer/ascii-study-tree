@@ -1,0 +1,541 @@
+/// What Tilth asks of the computer it runs on. One set of functions for every system: each answers "not available" where the system cannot do a thing. All of them belong to the
+/// app's main thread, but for `apps.list_with`, which a thread of its own may run. A root provides `desk.Sys` beside `std.sys.Host`.
+namespace desk
+
+/// The C functions of c/desk.h, which says what each of them does on each system.
+pub shareable extern service Sys {
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_front(mut out: desk.RawFront, mut app: [u8], mut title: [u8]) -> i32 = "tilth_desk_front"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_idle_ms() -> i64 = "tilth_desk_idle_ms"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_forward(pid: i64) -> i32 = "tilth_desk_forward"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_screens(mut out: [desk.RawScreen]) -> u64 = "tilth_desk_screens"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_pointer(mut x: f64, mut y: f64) -> i32 = "tilth_desk_pointer"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_hold(id: i32, mods: u32, key: u32, place: i32) -> i32 = "tilth_desk_hotkey_hold"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_release(mods: u32, key: u32, place: i32) = "tilth_desk_hotkey_release"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_key_types(mods: u32, key: u32, place: i32, mut out: [u8]) -> u64 = "tilth_desk_key_types"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_key_at(place: i32) -> u32 = "tilth_desk_key_at"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_next(mut out: desk.RawEvent) -> i32 = "tilth_desk_next"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_wait_fd() -> i32 = "tilth_desk_wait_fd"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_tray_show(rgba: [u8], w: u32, h: u32, flags: u32) -> i32 = "tilth_desk_tray_show"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_tray_tip(text: [u8]) = "tilth_desk_tray_tip"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_menu_begin() = "tilth_desk_tray_menu_begin"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_menu_line(id: i32, flags: u32, text: [u8]) = "tilth_desk_tray_menu_line"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_menu_end() = "tilth_desk_tray_menu_end"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_tray_hide() = "tilth_desk_tray_hide"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_notify(title: [u8], body: [u8]) -> i32 = "tilth_desk_notify"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_own() -> i32 = "tilth_desk_own"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_set_own(how: i32) -> i32 = "tilth_desk_set_own"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_open_panels() = "tilth_desk_open_panels"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_login(name: [u8]) -> i32 = "tilth_desk_login"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_set_login(on: i32, name: [u8], exe: [u8]) -> i32 = "tilth_desk_set_login"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_first(dir: [u8]) -> i32 = "tilth_desk_first"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_ask_first(dir: [u8]) -> i32 = "tilth_desk_ask_first"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_running(mut out: [u8]) -> u64 = "tilth_desk_running"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_installed(mut out: [u8]) -> u64 = "tilth_desk_installed"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_folder(which: i32, mut out: [u8]) -> u64 = "tilth_desk_folder"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_exe(mut out: [u8]) -> u64 = "tilth_desk_exe"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_pid() -> i64 = "tilth_desk_pid"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_dialog_open(title: [u8]) -> i32 = "tilth_desk_dialog_open"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_dialog_raise() = "tilth_desk_dialog_raise"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_dialog_picked(mut out: [u8]) -> i64 = "tilth_desk_dialog_picked"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_dialog_drop() = "tilth_desk_dialog_drop"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_titles() -> i32 = "tilth_desk_titles"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_ask_titles() -> i32 = "tilth_desk_ask_titles"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_os_version() -> i32 = "tilth_desk_os_version"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_stay_awake(on: i32) = "tilth_desk_stay_awake"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_dock(shown: i32) = "tilth_desk_dock"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_reduced_motion() -> i32 = "tilth_desk_reduced_motion"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_spare_keys(on: i32) -> i32 = "tilth_desk_spare_keys"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_family(letters: [u8], mut out: [u8]) -> u64 = "tilth_desk_family"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_heavy(family: [u8], letters: [u8]) -> i32 = "tilth_desk_heavy"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_words(text: [u8], em: u32, x: u32, baseline: u32, mut mask: [u8], w: u32, h: u32, mut width: f64) -> i32 = "tilth_desk_words"
+}
+
+@repr(C)
+@derive(Copy)
+pub struct RawFront { pid: i64, x: f64, y: f64, w: f64, h: f64, app_len: u64, title_len: u64, flags: u32, spare: u32 }
+
+@repr(C)
+@derive(Copy)
+pub struct RawScreen { x: f64, y: f64, w: f64, h: f64, work_x: f64, work_y: f64, work_w: f64, work_h: f64, scale: f64 }
+
+@repr(C)
+@derive(Copy)
+pub struct RawEvent { kind: i32, value: i32 }
+
+/// A place on the screens, in the system's own units: pixels on Windows and X11, points on a Mac.
+@derive(Copy, Eq, Show)
+pub struct Rect { x: f64, y: f64, w: f64, h: f64 }
+
+/// A screen: the whole of it, what is free of taskbars and menu bars, and how many units a CSS pixel has.
+@derive(Copy, Eq, Show)
+pub struct Screen { full: desk.Rect, work: desk.Rect, scale: f64 }
+
+// ---- the app in front ----
+
+/// The window in front. `app` is the key that rules know the app by: its program's name in small letters, without its ending. `unanswered` is an app that did
+/// not say its title in time. The title is for the look that reads it and for nothing else: it is never stored, logged or sent.
+pub struct Front { app: str, title: str, pid: Option<i64>, own: bool, unanswered: bool, rect: Option<desk.Rect> }
+
+priv const OWN: u32 = 1
+priv const UNANSWERED: u32 = 2
+priv const PLACE: u32 = 4
+priv const APP_ROOM: u64 = 4096
+/// Longer than any title a browser gives.
+priv const TITLE_ROOM: u64 = 16384
+
+/// The window in front, or none when no window is, and when the system does not say.
+pub fn front() -> Option<desk.Front> needs { Sys } { front_with(TITLE_ROOM) }
+
+/// `front` for the looks of the link lock and the overlay, which come several times a second and read no title: a Mac is then not asked for one, so an app
+/// that is stuck costs nothing and no refusal is counted against the permission.
+pub fn front_bare() -> Option<desk.Front> needs { Sys } { front_with(0) }
+
+priv fn front_with(title_room: u64) -> Option<desk.Front> needs { Sys } {
+    let raw = RawFront { pid: -1, x: 0.0, y: 0.0, w: 0.0, h: 0.0, app_len: 0, title_len: 0, flags: 0, spare: 0 }
+    let app: Vec<u8> = Vec.filled(APP_ROOM, 0)
+    let title: Vec<u8> = Vec.filled(title_room, 0)
+    if Sys.raw_front(mut raw, mut app, mut title) != 1 { return .None }
+    let path = std.text.from_utf8_lossy(app[..std.num.min(raw.app_len, APP_ROOM)])
+    let name = std.text.from_utf8_lossy(title[..std.num.min(raw.title_len, title_room)])
+    let key = rules.classify.normalize_app(path)
+    .Some(Front {
+        title: if std.os.target() is .MacOs { desk.mac.shown_title(key, name) } else { name },
+        app: key,
+        pid: if raw.pid < 0 { .None } else { .Some(raw.pid) },
+        own: raw.flags & OWN != 0,
+        unanswered: raw.flags & UNANSWERED != 0,
+        rect: if raw.flags & PLACE == 0 { .None } else { .Some(Rect { x: raw.x, y: raw.y, w: raw.w, h: raw.h }) },
+    })
+}
+
+/// Whether the system can be asked which window is in front. It can be so with no window there.
+pub fn sees_windows() -> bool needs { Sys } {
+    let raw = RawFront { pid: -1, x: 0.0, y: 0.0, w: 0.0, h: 0.0, app_len: 0, title_len: 0, flags: 0, spare: 0 }
+    let none: Vec<u8> = []
+    let nothing: Vec<u8> = []
+    Sys.raw_front(mut raw, mut none, mut nothing) >= 0
+}
+
+/// How long ago the user last pressed a key or moved the pointer, in whole seconds. None when that cannot be read.
+pub fn idle_s() -> Option<i64> needs { Sys } {
+    let ms = Sys.raw_idle_ms()
+    if ms < 0 { .None } else { .Some(ms / 1000) }
+}
+
+/// Brings the app of that process to the front. False when the system does not let Tilth.
+pub fn forward(pid: i64) -> bool needs { Sys } { Sys.raw_forward(pid) == 1 }
+
+// ---- Tilth's own main window ----
+
+/// How Tilth's own window stands: open and not hidden, filling the screen (also while it is minimized and would come back so; never on a Mac), and in the
+/// taskbar or the Dock. `full` is a Mac's own full screen.
+@derive(Copy, Eq, Show)
+pub struct Own { there: bool, maximized: bool, minimized: bool, full: bool = false }
+
+/// The window that the taskbar or the Dock shows. Panels are not it, and a hidden one is not there.
+pub fn own() -> desk.Own needs { Sys } { own_of(Sys.raw_own()) }
+
+priv fn own_of(flags: i32) -> desk.Own { Own { there: flags & 1 != 0, maximized: flags & 2 != 0, minimized: flags & 4 != 0, full: flags & 8 != 0 } }
+
+/// Brings it to the front with the keyboard, out of the taskbar if it was there. False when it is not on screen yet.
+pub fn raise() -> bool needs { Sys } { Sys.raw_set_own(1) == 1 }
+
+/// Makes it fill its screen. Nothing on a Mac. False when it is not on screen yet.
+pub fn maximize() -> bool needs { Sys } { Sys.raw_set_own(2) == 1 }
+
+/// Starts a Mac's window on its way out of full screen; `own().full` says when it is out. A window hidden in full screen would leave a black one behind.
+pub fn leave_full() needs { Sys } { let _ = Sys.raw_set_own(4) }
+
+/// Lets the widget and the overlay have the keyboard on Windows, once the user clicks them or goes to them with Alt+Tab. They come up without it. Elsewhere
+/// they stay as they are.
+pub fn open_panels() needs { Sys } { Sys.raw_open_panels() }
+
+// ---- screens ----
+
+/// The screens, the primary one first. None at all when they cannot be read.
+pub fn screens() -> Vec<desk.Screen> needs { Sys } {
+    let raw: Vec<RawScreen> = Vec.filled(16, RawScreen { x: 0.0, y: 0.0, w: 0.0, h: 0.0, work_x: 0.0, work_y: 0.0, work_w: 0.0, work_h: 0.0, scale: 1.0 })
+    let n = std.num.min(Sys.raw_screens(mut raw), raw.len())
+    let out: Vec<desk.Screen> = []
+    for i in 0..n {
+        let r = raw[i]
+        out.push(Screen { full: Rect { x: r.x, y: r.y, w: r.w, h: r.h }, work: Rect { x: r.work_x, y: r.work_y, w: r.work_w, h: r.work_h }, scale: r.scale })
+    }
+    out
+}
+
+/// Where the pointer is.
+pub fn pointer() -> Option<(f64, f64)> needs { Sys } {
+    let x = 0.0
+    let y = 0.0
+    if Sys.raw_pointer(mut x, mut y) == 1 { .Some((x, y)) } else { .None }
+}
+
+// ---- hotkeys ----
+
+priv const CTRL: u32 = 1
+priv const ALT: u32 = 2
+priv const SHIFT: u32 = 4
+priv const CMD: u32 = 8
+priv const KEY_F: u32 = 0x100
+priv const KEY_NAMED: u32 = 0x200
+
+priv fn mods_of(k: rules.desktop.Keys) -> u32 {
+    (if k.ctrl { CTRL } else { 0 }) | (if k.alt { ALT } else { 0 }) | (if k.shift { SHIFT } else { 0 }) | (if k.cmd { CMD } else { 0 })
+}
+
+priv fn key_of(k: rules.desktop.Keys) -> u32 {
+    match k.key {
+        .Char(c) => c.to_u32()
+        .Function(n) => KEY_F + n.to_u32()
+        .Named(i) => KEY_NAMED + i.to_u32()
+    }
+}
+
+priv fn printed(at: u32) -> Option<u32> needs { Sys } {
+    let c = Sys.raw_key_at(at.to_i32())
+    if c == 0 { .None } else { .Some(c) }
+}
+
+/// Where a Mac has the letter on the user's layout. -1 elsewhere, and for a key that is no letter or digit.
+priv fn place_of(k: rules.desktop.Keys) -> i32 needs { Sys } {
+    if std.os.target() is .MacOs && k.key is .Char(c) && rules.desktop.place_of(c, { at => printed(at) }) is .Some(p) { p.at.to_i32() } else { -1 }
+}
+
+/// What the row says for keys that type a character on this keyboard, or none when they may be a hotkey. On Windows AltGr is Ctrl and Alt together, and a Mac
+/// types characters with Opt.
+pub fn typed_by(k: rules.desktop.Keys) -> Option<str> needs { Sys } {
+    let mac = std.os.target() is .MacOs
+    let asks = if mac { rules.desktop.types_on_mac(k) } else { std.os.target() is .Windows && k.key is .Char(_) && k.ctrl && k.alt && !k.cmd }
+    if !asks { return .None }
+    let room: Vec<u8> = Vec.filled(64, 0)
+    let n = std.num.min(Sys.raw_key_types(mods_of(k), key_of(k), place_of(k), mut room), room.len())
+    if n > 0 { return .Some(rules.desktop.types_only(std.text.from_utf8_lossy(room[..n]))) }
+    if mac { .Some(rules.desktop.TYPES_ON_MAC) } else { .None }
+}
+
+/// Answers what the table of hotkeys (`rules.desktop.Table`) asks of the system: none when it is done, or what the row says when the keys are not to be had.
+pub fn hotkey(ask: rules.desktop.Ask) -> Option<str> needs { Sys } {
+    match ask {
+        .LetGo(k) => {
+            Sys.raw_release(mods_of(k), key_of(k), place_of(k))
+            .None
+        }
+        .Hold { action, keys } => {
+            if typed_by(keys) is .Some(why) { return .Some(why) }
+            match Sys.raw_hold(id_of(action), mods_of(keys), key_of(keys), place_of(keys)) {
+                0 => .None
+                1 => .Some(rules.desktop.TAKEN)
+                _ => .Some(rules.desktop.REFUSED)
+            }
+        }
+    }
+}
+
+/// Keys as the page recorded them, by the letters that the user's layout prints. Only a Mac names a key by its place.
+pub fn recorded(text: str) -> str needs { Sys } {
+    if std.os.target() is .MacOs { rules.desktop.letter_at_place(text, { at => printed(at) }) } else { text.clone() }
+}
+
+priv fn id_of(a: rules.HotkeyAction) -> i32 {
+    match a { .Toggle => 1, .Open => 2, .Widget => 3, .Link => 4 }
+}
+
+// ---- what has happened ----
+
+/// What the system had to say. `TrayClick` is a click on the icon that does not open its menu, `Show` another copy of Tilth that was started, `Tray` whether
+/// the icon can be seen from now on, `Settings` the entry in a Mac's own menu, `Quit` that the user signs out or the computer shuts down, and `Asked` whether what
+/// `ask_titles` began came up.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Hotkey(rules.HotkeyAction)
+    Menu(rules.desktop.MenuAct)
+    TrayClick
+    NoteClick
+    Show
+    Tray(bool)
+    Settings
+    Quit
+    Asked(bool)
+    Picked
+}
+
+priv fn event_of(kind: i32, value: i32) -> Option<desk.Event> {
+    match kind {
+        1 => match value {
+            1 => .Some(.Hotkey(.Toggle))
+            2 => .Some(.Hotkey(.Open))
+            3 => .Some(.Hotkey(.Widget))
+            4 => .Some(.Hotkey(.Link))
+            _ => .None
+        }
+        2 => match value {
+            2 => .Some(.Menu(.Toggle))
+            3 => .Some(.Menu(.Open))
+            4 => .Some(.Menu(.Widget))
+            5 => .Some(.Menu(.Quit))
+            _ => .None
+        }
+        3 => .Some(.TrayClick)
+        4 => .Some(.NoteClick)
+        5 => .Some(.Show)
+        6 => .Some(.Tray(value != 0))
+        7 => .Some(.Settings)
+        8 => .Some(.Quit)
+        9 => .Some(.Asked(value != 0))
+        10 => .Some(.Picked)
+        _ => .None
+    }
+}
+
+/// The oldest thing that has happened and was not read yet. It never waits: call it until it says none, several times a second.
+pub fn next() -> Option<desk.Event> needs { Sys } {
+    let raw = RawEvent { kind: 0, value: 0 }
+    while Sys.raw_next(mut raw) == 1 {
+        if event_of(raw.kind, raw.value) is .Some(e) { return .Some(e) }
+    }
+    .None
+}
+
+/// A file descriptor that can be read while something waits for `next`, where the system has one. None before the first hotkey, tray or `only_copy`. It may
+/// wake a caller with nothing to tell.
+pub fn wait_fd() -> Option<i32> needs { Sys } {
+    let fd = Sys.raw_wait_fd()
+    if fd < 0 { .None } else { .Some(fd) }
+}
+
+// ---- the tray ----
+
+/// Shows the icon in the tray or the menu bar, or changes its picture: `w` by `h` pixels of RGBA. False when there is no tray, where closing the garden's
+/// window has to quit. A tray that comes later shows the icon by itself and says so with `Event.Tray`.
+/// `marked` says the picture has the mark of a running session, which is for the tray alone: a notification carries the last one without it.
+pub fn tray_show(rgba: [u8], w: u32, h: u32, marked: bool) -> bool needs { Sys } {
+    Sys.raw_tray_show(rgba, w, h, tray_flags(std.os.target(), marked)) == 1
+}
+
+priv fn tray_flags(on: std.os.Os, marked: bool) -> u32 {
+    let flags: u32 = if on is .MacOs { 1 } else if on is .Windows { 2 } else { 0 }
+    if marked { flags + 4 } else { flags }
+}
+
+/// The tooltip and the menu as they now read.
+pub fn tray_view(tip: str, items: Vec<rules.desktop.MenuItem>) needs { Sys } {
+    Sys.raw_tray_tip(tip)
+    Sys.raw_menu_begin()
+    for i in items {
+        let text = desk.menu.system_text(i.text, std.os.target())
+        Sys.raw_menu_line(desk.menu.id_of(i.act), desk.menu.flags_of(i), text)
+    }
+    Sys.raw_menu_end()
+}
+
+/// Takes the icon away.
+pub fn tray_hide() needs { Sys } { Sys.raw_tray_hide() }
+
+// ---- notifications ----
+
+/// Sends a notification. A click on it is `Event.NoteClick`. False when the system did not take it.
+pub fn notify(title: str, body: str) -> bool needs { Sys } { Sys.raw_notify(title, body) == 1 }
+
+// ---- one copy ----
+
+/// Whether another copy of Tilth runs on the same garden.
+@derive(Copy, Eq, Show)
+pub enum Copy {
+    Only
+    Second
+    /// It could not be told, and the garden opens all the same.
+    Unknown
+}
+
+/// Takes the lock on the garden's folder for as long as this program runs.
+pub fn only_copy(dir: str) -> desk.Copy needs { Sys } {
+    match Sys.raw_first(dir) {
+        1 => .Only
+        0 => .Second
+        _ => .Unknown
+    }
+}
+
+/// Asks the copy that runs to show its window. Not for a start with `--hidden`.
+pub fn ask_first(dir: str) -> bool needs { Sys } { Sys.raw_ask_first(dir) == 1 }
+
+// ---- this program ----
+
+/// The path of this program's own file, or "" when the system does not say.
+pub fn exe() -> str needs { Sys } {
+    let room: Vec<u8> = Vec.filled(APP_ROOM, 0)
+    let n = Sys.raw_exe(mut room)
+    if n > APP_ROOM { "" } else { std.text.from_utf8_lossy(room[..n]) }
+}
+
+pub fn pid() -> i64 needs { Sys } { Sys.raw_pid() }
+
+// ---- the file dialog ----
+
+priv const PATH_ROOM: u64 = 16384
+
+/// What came of opening the system's file dialog: it is open and `Event.Picked` says when it is gone, it did not open, or the system has none of its own.
+@derive(Copy, Eq, Show)
+pub enum Dialog { Open, No, Elsewhere }
+
+priv fn dialog_of(said: i32) -> desk.Dialog {
+    match said {
+        1 => .Open
+        -1 => .Elsewhere
+        _ => .No
+    }
+}
+
+/// What the last one was closed with.
+@derive(Eq, Show)
+pub enum Picked { Nothing, Failed, Path(str) }
+
+priv fn picked_of(len: i64, room: [u8]) -> desk.Picked {
+    if len == 0 { return .Nothing }
+    if len < 0 || len.to_u64() > room.len() { .Failed } else { .Path(std.text.from_utf8_lossy(room[..len.to_u64()])) }
+}
+
+/// Opens the system's own dialog for one .json file, and does not wait for it. Call it from the app's first thread, as the others here.
+pub fn dialog_open(title: str) -> desk.Dialog needs { Sys } { dialog_of(Sys.raw_dialog_open(std.bytes.of_str(title))) }
+
+/// Brings the one that is open to the front.
+pub fn dialog_raise() needs { Sys } { Sys.raw_dialog_raise() }
+
+/// What was picked in the one that `Event.Picked` told of.
+pub fn dialog_picked() -> desk.Picked needs { Sys } {
+    let room: Vec<u8> = Vec.filled(PATH_ROOM, 0)
+    let n = Sys.raw_dialog_picked(mut room)
+    picked_of(n, room)
+}
+
+/// Puts away the one that is open, as Cancel does.
+pub fn dialog_drop() needs { Sys } { Sys.raw_dialog_drop() }
+
+// ---- a Mac ----
+
+/// Whether Tilth may read window titles. Always, where no permission is needed.
+pub fn titles_allowed() -> bool needs { Sys } { Sys.raw_titles() != 0 }
+
+/// How asking for it went: there was nothing to ask or it is being asked already, it is under way and `Event.Asked` says how it went, or it cannot be asked.
+@derive(Copy, Eq, Show)
+pub enum Asking { Up, Later, No }
+
+priv fn asking_of(said: i32) -> Asking {
+    match said {
+        1 => .Up
+        2 => .Later
+        _ => .No
+    }
+}
+
+/// Asks the user for it: the system's own question, or the page of its settings where that does not come up.
+pub fn ask_titles() -> Asking needs { Sys } { if titles_allowed() { .Up } else { asking_of(Sys.raw_ask_titles()) } }
+
+/// What this macOS calls the permission's list; none on another system.
+pub fn titles_list() -> Option<rules.TitlesList> needs { Sys } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let v = Sys.raw_os_version()
+    .Some(desk.mac.list_of(v / 1000, v % 1000))
+}
+
+/// Whether the user's system asks programs to move as little as they can. Cheap enough to ask every turn, so a change is followed while Tilth runs.
+pub fn reduced_motion() -> bool needs { Sys } { Sys.raw_reduced_motion() == 1 }
+
+/// Whether a key was pressed since the last call that the window package says nothing of: a modifier by itself, the menu key and the like. It listens from the
+/// first call with `on` to the next without, and is for the turns in which any key counts and the garden's window has the keyboard.
+/// Nothing is heard on Wayland, and on a Mac only the modifiers.
+pub fn spare_keys(on: bool) -> bool needs { Sys } { Sys.raw_spare_keys(if on { 1 } else { 0 }) > 0 }
+
+/// Asks the system not to slow Tilth down while nothing of it can be seen.
+pub fn stay_awake(on: bool) needs { Sys } { Sys.raw_stay_awake(if on { 1 } else { 0 }) }
+
+/// Shows Tilth in a Mac's Dock, or takes it away. Shown, it also brings back an app that the user has hidden, whose windows nothing else can reach.
+pub fn dock(shown: bool) needs { Sys } { Sys.raw_dock(if shown { 1 } else { 0 }) }

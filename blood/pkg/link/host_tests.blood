@@ -1,0 +1,32 @@
+namespace link.host
+
+test "messages are framed as browsers frame them" {
+    let first = framed("{\"do\":\"end\"}")
+    assert first.view_of()[..4] == [12u8, 0, 0, 0]
+    let wire = std.bytes.Bytes.new()
+    wire.push_bytes(first.view_of())
+    wire.push_bytes(framed("{}").view_of())
+    wire.push_bytes(framed("").view_of())
+    let broken = false
+    assert next(mut wire, mut broken) == .Some(b"{\"do\":\"end\"}".to_vec())
+    assert next(mut wire, mut broken) == .Some(b"{}".to_vec())
+    assert next(mut wire, mut broken) == .Some([])
+    // The browser is gone.
+    assert next(mut wire, mut broken) is .None && !broken
+    // A message in parts, then one longer than any of the extension's.
+    wire.push_bytes(b"\x02\x00\x00")
+    assert next(mut wire, mut broken) is .None
+    wire.push_bytes(b"\x00{")
+    assert next(mut wire, mut broken) is .None
+    wire.push_bytes(b"}\xff\xff\xff\xff")
+    assert next(mut wire, mut broken) == .Some(b"{}".to_vec())
+    assert next(mut wire, mut broken) is .None && broken
+}
+
+test "a browser starts Tilth with the extension's address, and nobody else does" {
+    assert asked(["chrome-extension://${link.setup.EXTENSION}/"])
+    assert asked(["chrome-extension://${link.setup.EXTENSION}/", "--parent-window=0"])
+    assert !asked([])
+    assert !asked(["--hidden"])
+    assert !asked(["--hidden", "chrome-extension://${link.setup.EXTENSION}/"])
+}

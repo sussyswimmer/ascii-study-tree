@@ -1,0 +1,383 @@
+/// The slim rail at the window's left: the mark that opens the sidebar, today's goal as five cells, the way to each card, and the
+/// sidebar's lists drawn slim, an arrow where each section starts and a round badge for each subject.
+namespace app.sidebar_rail
+
+/// A rail button is 44 wide; the fades at the ends of the rail's list are 26 tall.
+pub const BUTTON_W: f32 = 44.0
+pub const FADE_H: f32 = 26.0
+/// Where the mark's box begins, under the rail's own air.
+pub const MARK_TOP: f32 = 8.0
+/// How heavy the small plus is drawn, in its own 24-unit field.
+pub const PLUS_STROKE: f32 = 2.2
+
+/// The arrow of a list that folds: it points down while the list is open and right while it is shut.
+pub fn arrow<Msg>(mut v: ui.View<Msg>, open: bool, ink: ui.Color) {
+    let size = app.kit.Icon.Chev.size()
+    let stroke = app.kit.Icon.Chev.stroke() * size / 24.0
+    if open {
+        v.canvas_static("chev-open", ui.Size { w: size, h: size }) { mut c => app.kit.paint_path(mut c, "M6 9l6 6 6-6", size / 24.0, stroke, ink) }
+    } else {
+        v.canvas_static("chev-shut", ui.Size { w: size, h: size }) { mut c => app.kit.paint_path(mut c, app.kit.Icon.Chev.path(), size / 24.0, stroke, ink) }
+    }
+    v.decorative()
+}
+
+/// The arrow of a section's head: quiet, and bright under the pointer as its name is.
+pub fn arrow_lit<Msg>(mut v: ui.View<Msg>, open: bool, lit: bool) {
+    if !lit {
+        arrow(mut v, open, app.theme.ink3())
+        return
+    }
+    let size = app.kit.Icon.Chev.size()
+    let stroke = app.kit.Icon.Chev.stroke() * size / 24.0
+    let d = if open { "M6 9l6 6 6-6" } else { app.kit.Icon.Chev.path() }
+    v.canvas_static(if open { "chev-open-lit" } else { "chev-shut-lit" }, ui.Size { w: size, h: size }) { mut c => app.kit.paint_path(mut c, d, size / 24.0, stroke, app.theme.ink()) }
+    v.decorative()
+}
+
+/// The small plus before "Add subject" and "Add section".
+pub fn plus<Msg>(mut v: ui.View<Msg>, ink: ui.Color) {
+    let size = app.kit.Icon.Chev.size()
+    v.canvas_static("plus", ui.Size { w: size, h: size }) { mut c => app.kit.paint_path(mut c, app.kit.Icon.Plus.path(), size / 24.0, PLUS_STROKE * size / 24.0, ink) }
+    v.decorative()
+}
+
+/// Whether a drag's release is on the control it began on.
+pub fn released_on(e: ui.DragEvent) -> bool {
+    e.x >= e.rect.x && e.x < e.rect.x + e.rect.w && e.y >= e.rect.y && e.y < e.rect.y + e.rect.h
+}
+
+/// The rail buttons before and after one, where Tab has to be told of them.
+pub struct Near { pub back: Option<app.sidebar.Rail> = .None, pub on: Option<app.sidebar.Rail> = .None }
+
+/// What stands before and after `i` among the rail's `live` badges: past the last is Settings, and before the first is Rules.
+priv fn near(g: rules.Garden, live: [u64], i: u64) -> Near {
+    Near {
+        back: .Some(if i == 0 { .Rules } else { .Subject(g.subjects[live[i - 1]].id.clone()) })
+        on: .Some(if i + 1 < live.len() { .Subject(g.subjects[live[i + 1]].id.clone()) } else { .Settings })
+    }
+}
+
+/// A rail button's hands: the keyboard presses it, and the pointer presses, pulls the sidebar out of it, or lets go on it.
+/// Its press, focus and name are "b" / "action"; `face` draws what it shows, told whether it is lit. `near` is where Tab goes from it, back
+/// and on, where the window's own order would pass by the badges that are scrolled out of sight.
+priv fn button(mut v: ui.View<app.sidebar.Msg>, label: str, what: app.sidebar.Rail, near: Near, current: bool, h: f32, face: |mut ui.View<app.sidebar.Msg>, bool| -> ()) {
+    v.stack("b", ui.Box { w: .Fixed(BUTTON_W), h: .Fixed(h) }) { mut v =>
+        let id = v.scope_id().child("action")
+        // The ring of what is open stands round the button, as everywhere; any other's is drawn inside it.
+        let st = v.style(ui.Style { focus_for: if current { id } else { ui.NO_KEY }, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.hover()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
+        v.button_box("action", "", .Fill, .Fill, st, app.sidebar.Msg.RailKey(what.clone()))
+        v.cursor(.Pointer)
+        if near.back is .Some(to) { v.on_key(.Tab, ui.Mods { shift: true }, app.sidebar.Msg.RailTab(to.clone())) }
+        if near.on is .Some(to) { v.on_key(.Tab, ui.Mods {}, app.sidebar.Msg.RailTab(to.clone())) }
+        v.on_input_masked(ui.InputMask.of(.Move).with(.Leave), hover)
+        v.on_drag({ (e: ui.DragEvent) -> Option<app.sidebar.Msg> =>
+            match e.kind {
+                .Start => .Some(app.sidebar.Msg.RailDown { what: what.clone(), x: e.x })
+                .Move => if (e.x - e.start_x).to_f64() >= rules.shell.PULL_PX { .Some(app.sidebar.Msg.RailPull { x: e.x, y: e.y }) } else { .None }
+                .End => .Some(app.sidebar.Msg.RailUp { what: what.clone(), inside: released_on(e) })
+                .Cancel => .Some(app.sidebar.Msg.RailUp { what: what.clone(), inside: false })
+            }
+        })
+        v.describe_label(label)
+        if current { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+        let lit = current || v.is_hovered(id)
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            face(mut v, lit)
+        }
+        if !current { app.kit.ring_inside(mut v, id) }
+    }
+}
+
+/// The rail's entry for a card: its icon, lit while its card is open, with a mark at the rail's edge then.
+priv fn entry(mut v: ui.View<app.sidebar.Msg>, key: str, label: str, which: app.kit.Icon, what: app.sidebar.Rail, near: Near, current: bool, h: f32) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        v.col("box", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            button(mut v, label, what, near, current, h, { mut v, lit => app.kit.icon(mut v, "icon", which, if lit { app.theme.ink() } else { app.theme.ink2() }) })
+        }
+        if current { edge_mark(mut v) }
+    }
+}
+
+/// The bright mark at the rail's own edge, beside what is open.
+priv fn edge_mark(mut v: ui.View<app.sidebar.Msg>) {
+    v.row("mark", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        v.decorative()
+        let bar = v.style(ui.Style { bg: .Some(app.theme.ink()) })
+        v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fixed(18.0) })
+    }
+}
+
+/// A subject's badge with its ring: bone while its card is open, else its own colour while it is studied.
+pub fn badge(mut v: ui.View<app.sidebar.Msg>, x: rules.Subject, current: bool, now: bool, lit: bool) {
+    let grow = v.style(ui.Style { scale: if lit { 1.07 } else { 1.0 } })
+    v.stack("disc", ui.Box { style: grow, w: .Fixed(app.kit.DISC), h: .Fixed(app.kit.DISC) }) { mut v =>
+        app.kit.disc(mut v, "face", rules.shell.short_name(x.name), x.color, current)
+        if now && !current {
+            let ring = v.style(ui.Style { corners: .Circle, border_w: 1.0, border: .Some(app.theme.tint(x.color).fill()) })
+            v.rect("now", ui.Box { style: ring, w: .Fill, h: .Fill })
+            v.decorative()
+        }
+    }
+}
+
+/// What the rail's list holds, top to bottom, and how tall it is.
+priv fn list(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden) {
+    let l = rules.shell.lists(g.sections, g.subjects)
+    let has_sections = g.sections.len() > 0
+    let running = app.sidebar.running(g)
+    let first = true
+    let at: u64 = 0
+    for gr in l.groups {
+        if gr.section is .None && gr.subjects.len() == 0 { continue }
+        let name = match gr.section { .Some(i) => g.sections[i].id.clone(), .None => "" }
+        if has_sections {
+            // Where a section starts: its arrow, as the sidebar's head has it. Subjects in no section start under a short line.
+            v.spacer("a:${name}", .Fill, .Fixed(4.0))
+            v.col("h:${name}", ui.Box { w: .Fill, h: .Fixed(app.theme.HEAD_H), align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                if gr.section is .Some(_) {
+                    arrow(mut v, true, app.theme.ink3())
+                } else {
+                    let line = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+                    v.rect("loose", ui.Box { style: line, w: .Fixed(12.0), h: .Fixed(1.0) })
+                }
+            }
+        } else if first {
+            v.spacer("a:", .Fill, .Fixed(4.0))
+        }
+        first = false
+        for i in gr.subjects {
+            let x = g.subjects[i].clone()
+            let current = s.panel == app.Panel.Subject(x.id.clone())
+            let now = running == .Some(x.id.clone())
+            let beside = near(g, l.live, at)
+            at += 1
+            v.stack("d:${x.id}", ui.Box { w: .Fill, h: .Fixed(app.theme.ROW_H) }) { mut v =>
+                v.col("box", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                    let label = if now { "${x.name}, studying now" } else { x.name.clone() }
+                    button(mut v, label, .Subject(x.id.clone()), beside, current, app.theme.ROW_H, { mut v, lit => badge(mut v, x, current, now, lit) })
+                }
+                if current { edge_mark(mut v) }
+            }
+        }
+        // A section with no subjects yet: the room its "No subjects yet" has.
+        if gr.section is .Some(_) && gr.subjects.len() == 0 { v.spacer("n:${name}", .Fill, .Fixed(app.theme.NONE_H)) }
+    }
+}
+
+/// How tall the rail's list is, with the heading's room over it.
+pub fn list_h(g: rules.Garden) -> f32 {
+    let l = rules.shell.lists(g.sections, g.subjects)
+    let has_sections = g.sections.len() > 0
+    let h: f32 = app.theme.LISTS_HEAD_H - 1.0
+    let first = true
+    for gr in l.groups {
+        if gr.section is .None && gr.subjects.len() == 0 { continue }
+        if has_sections { h += 4.0 + app.theme.HEAD_H } else if first { h += 4.0 }
+        first = false
+        h += gr.subjects.len().to_f32() * app.theme.ROW_H
+        if gr.section is .Some(_) && gr.subjects.len() == 0 { h += app.theme.NONE_H }
+    }
+    h
+}
+
+/// How much of the window's height the rail's list has.
+pub fn list_room(window_h: f32) -> f32 {
+    let nav = app.theme.nav_h(window_h)
+    (window_h - 16.0 - BUTTON_W - app.theme.GOAL_H - 6.0 * nav - 9.0).max(0.0)
+}
+
+/// The pointer on the rail, and a press on its ground: the sidebar's hover rules hear the first, and the second may pull the sidebar out.
+priv fn hover(move e: ui.InputEvent) -> ui.Reply<app.sidebar.Msg> {
+    match e.kind {
+        .Move => .Send(.Pointer { x: e.rect.x + e.x, y: e.rect.y + e.y, at_ns: e.time_ns })
+        .Leave => .Send(.Left { rail: true, x: e.rect.x + e.x, y: e.rect.y + e.y, at_ns: e.time_ns })
+        _ => .Pass
+    }
+}
+
+/// The ground hears the pointer as a button does, and keeps the wheel from the garden behind the rail.
+priv fn ground_hover(move e: ui.InputEvent) -> ui.Reply<app.sidebar.Msg> {
+    match e.kind {
+        .Wheel { dx: _, dy: _, precise: _ } => .Send(.Rolled)
+        _ => hover(move e)
+    }
+}
+
+/// What of the rail's ground is at this height: the mark at its head, or bare ground.
+pub fn ground_at(y: f32) -> app.sidebar.Rail {
+    if y >= MARK_TOP && y < MARK_TOP + BUTTON_W { .Opener } else { .Ground }
+}
+
+/// The rail's ground. It is the button that opens the sidebar, so the keyboard comes to the rail once, at its head: the mark is its face
+/// and shows its focus. The pointer presses it only on the mark; anywhere on it the hover rules hear the pointer, and a pull to the right
+/// takes the sidebar out.
+priv fn ground(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    v.button_box("ground", "", .Fill, .Fill, clear, app.sidebar.Msg.RailKey(.Opener))
+    if app.sidebar.on_mark(s) { v.cursor(.Pointer) }
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave).with(.Wheel), ground_hover)
+    v.on_drag({ (e: ui.DragEvent) -> Option<app.sidebar.Msg> =>
+        match e.kind {
+            .Start => .Some(app.sidebar.Msg.RailDown { what: ground_at(e.y), x: e.x })
+            .Move => if (e.x - e.start_x).to_f64() >= rules.shell.PULL_PX { .Some(app.sidebar.Msg.RailPull { x: e.x, y: e.y }) } else { .None }
+            .End => .Some(app.sidebar.Msg.RailUp { what: ground_at(e.y), inside: e.x >= 0.0 && e.x < app.theme.RAIL })
+            .Cancel => .Some(app.sidebar.Msg.RailUp { what: .Ground, inside: false })
+        }
+    })
+    v.describe_label("Open sidebar")
+}
+
+/// The rail. Under the open sidebar only its ground is drawn: the sidebar has every button of it where the rail has it. While a sidebar
+/// that is pinned open arrives with it, the whole rail shows through the sidebar.
+pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
+    let vp = v.vp()
+    let h = app.theme.nav_h(vp.h)
+    let open = !s.sidebar.rail_live() && s.garden.shares().rail >= 1.0
+    let paper = v.style(ui.Style { bg: .Some(app.theme.ground()) })
+    let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, MARK_TOP) })
+    v.stack("rail", ui.Box { style: paper, w: .Fixed(app.theme.RAIL), h: .Fill }) { mut v =>
+        v.describe_label("Tilth")
+        if !open { ground(s, mut v) }
+        v.col("in", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            if open { return }
+            v.col("mark", ui.Box { w: .Fill, h: .Fixed(BUTTON_W), align: .Center }) { mut v =>
+                v.decorative()
+                let pressed = s.sidebar.rail_down is .Some(_) && s.sidebar.rail_what == app.sidebar.Rail.Opener
+                let lit = app.sidebar.on_mark(s)
+                let face = v.style(ui.Style { radius: app.theme.R_CTL, bg: .Some(if pressed { app.theme.press() } else if lit { app.theme.hover() } else { ui.Color.clear() }) })
+                v.stack("box", ui.Box { style: face, w: .Fixed(BUTTON_W), h: .Fill }) { mut v =>
+                    v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        app.kit.text(mut v, "glyphs", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
+                    }
+                    app.kit.ring_inside(mut v, app.sidebar.opener_id())
+                }
+            }
+            // Today against its goal, in the slot the sidebar's own line takes. The top line and the sidebar say the figures.
+            let goal = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } })
+            v.col("goal", ui.Box { style: goal, w: .Fill, h: .Fixed(app.theme.GOAL_H), align: .Center }) { mut v =>
+                if s.read is .Some(g) { app.kit.meter(mut v, "meter", rules.shell.meter_cells(g.today, app.sidebar.RAIL_CELLS).to_f64(), app.sidebar.RAIL_CELLS.to_u64()) }
+            }
+            entry(mut v, "home", "Back to the tree", .Garden, .Home, Near {}, false, h)
+            let waiting = if s.read is .Some(g) { g.inbox_count } else { 0 }
+            v.stack("inbox-slot", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+                entry(mut v, "inbox", app.sidebar_side.inbox_label(waiting), .Inbox, .Inbox, Near {}, s.panel is .Inbox, h)
+                if waiting > 0 {
+                    let at = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 2.0, bottom: 0.0 } })
+                    v.row("badge", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
+                        v.decorative()
+                        v.spacer("lead", .Fill, .Fixed(0.0))
+                        app.kit.count(mut v, "count", rules.shell_detect.inbox_badge(waiting))
+                    }
+                }
+            }
+            entry(mut v, "stats", "Stats", .Stats, .Stats, Near {}, s.panel is .Stats, h)
+            entry(mut v, "collection", "Collection", .Collection, .Collection, Near {}, s.panel is .Collection, h)
+            // Tab from either side of the list comes to its nearest end, wherever it is scrolled to.
+            let live: Vec<u64> = if s.read is .Some(g) { rules.shell.lists(g.sections, g.subjects).live } else { [] }
+            let first: Option<app.sidebar.Rail> = if s.read is .Some(g) { if live.len() > 0 { .Some(.Subject(g.subjects[live[0]].id.clone())) } else { .None } } else { .None }
+            let last: Option<app.sidebar.Rail> = if s.read is .Some(g) { if live.len() > 0 { .Some(.Subject(g.subjects[live[live.len() - 1]].id.clone())) } else { .None } } else { .None }
+            entry(mut v, "rules", "Rules", .Rules, .Rules, Near { on: first }, s.panel is .Rules, h)
+            v.spacer("air", .Fill, .Fixed(8.0))
+            let line = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+            v.rect("rule", ui.Box { style: line, w: .Fixed(20.0), h: .Fixed(1.0) })
+            v.decorative()
+            // The sidebar's lists, slim: each mark stands on the line it has there.
+            v.stack("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.describe_label("Subjects")
+                let tall: f32 = if s.read is .Some(g) { list_h(g) } else { 0.0 }
+                v.scroll("dots", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        v.spacer("lead", .Fill, .Fixed(app.theme.LISTS_HEAD_H - 1.0))
+                        if s.read is .Some(g) { list(mut v, s, g) }
+                    }
+                }
+                // More subjects than the rail is tall: the end that runs on fades, and only that end.
+                let room = list_room(vp.h)
+                if s.sidebar.rail_scroll > 1.0 {
+                    v.col("up", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        v.decorative()
+                        app.kit.fade(mut v, "fade", FADE_H, false)
+                    }
+                }
+                if s.sidebar.rail_scroll + room < tall - 1.0 {
+                    v.col("down", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        v.decorative()
+                        v.spacer("lead", .Fill, .Fill)
+                        app.kit.fade(mut v, "fade", FADE_H, true)
+                    }
+                }
+            }
+            entry(mut v, "settings", "Settings", .Settings, .Settings, Near { back: last }, s.panel is .Settings, h)
+        }
+        // The hairline that parts the rail from the garden, drawn on the rail's own last point.
+        v.row("edge", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            v.spacer("lead", .Fill, .Fixed(0.0))
+            let edge = v.style(ui.Style { bg: .Some(app.theme.rim()) })
+            v.rect("line", ui.Box { style: edge, w: .Fixed(1.0), h: .Fill })
+        }
+    }
+}
+
+/// The name of a rail button, for its slip.
+priv fn name_of(s: app.State, what: app.sidebar.Rail) -> str {
+    match what {
+        .Opener => "Open sidebar"
+        .Home => "Back to the tree"
+        .Inbox => app.sidebar_side.inbox_label(if s.read is .Some(g) { g.inbox_count } else { 0 })
+        .Stats => "Stats"
+        .Collection => "Collection"
+        .Rules => "Rules"
+        .Settings => "Settings"
+        .Subject(id) => if s.read is .Some(g) { if app.sidebar.subject_of(g, id) is .Some(x) { x.name.clone() } else { "" } } else { "" }
+        .Ground => ""
+    }
+}
+
+pub fn id_of(what: app.sidebar.Rail) -> ui.Id {
+    match what {
+        .Opener => app.sidebar.opener_id()
+        .Home => app.sidebar.rail_button("home")
+        .Inbox => app.sidebar.rail_id().child("in").child("inbox-slot").child("inbox").child("box").child("b").child("action")
+        .Stats => app.sidebar.rail_button("stats")
+        .Collection => app.sidebar.rail_button("collection")
+        .Rules => app.sidebar.rail_button("rules")
+        .Settings => app.sidebar.rail_button("settings")
+        .Subject(id) => app.sidebar.disc_id(id)
+        .Ground => ui.Id.none()
+    }
+}
+
+/// The widest a name's slip may be in a window this wide.
+pub fn tip_max(window_w: f32) -> f32 { (window_w - app.theme.RAIL - 20.0).min(320.0) }
+
+/// A name beside the rail button the pointer is on, or the keyboard: a ruled slip, in the middle of the button's height.
+pub fn draw_tip(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
+    for sp in s.sidebar.spots {
+        let id = id_of(sp.what)
+        // The mark is the face of the rail's whole ground: the pointer is on it only at its own height.
+        let under = if sp.what is .Opener { app.sidebar.on_mark(s) } else { v.is_hovered(id) }
+        let shown = under || (s.sidebar.focus_keys && s.sidebar.focus == id)
+        if !shown { continue }
+        // The mark has no slip: the sidebar it opens says what it is.
+        if sp.what is .Opener { continue }
+        let words = name_of(s, sp.what)
+        if words == "" { continue }
+        let font = ui.Font { line_height: 20.0, trim_line_height: false, ..app.theme.medium(app.theme.T_BODY) }
+        let tall: f32 = 30.0
+        let top = (sp.rect.y + sp.rect.h / 2.0 - tall / 2.0).round()
+        let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: app.theme.RAIL + 8.0 - 1.0, top, right: 0.0, bottom: 0.0 } })
+        v.col("tip", ui.Box { style: place, w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            let slip = v.style(ui.Style { pad: ui.Insets.xy(11.0, 5.0), radius: app.theme.R_CTL, ..app.theme.card() })
+            v.row("slip", ui.Box { style: slip, w: .Hug, h: .Fixed(tall), max_w: tip_max(v.vp().w) + 2.0, align: .Center }) { mut v =>
+                let st = v.style(app.faces.styled(app.theme.text(font, app.theme.ink()), words))
+                app.faces.write(mut v, "words", app.kit.clipped(mut v, words, font, tip_max(v.vp().w) - 22.0), st)
+            }
+        }
+        return
+    }
+}

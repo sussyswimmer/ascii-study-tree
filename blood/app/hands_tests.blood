@@ -1,0 +1,366 @@
+namespace app
+
+/// The garden's window with an opening under way in it, turned as the loop turns it: an event, the looks after it, and the frame.
+priv struct Turned { w: ui.Scene<Msg>, sh: ui.FakeShell }
+
+priv fn hands_draw(s: State, mut v: ui.View<Msg>) { app.draw(.Garden, s, mut v) }
+
+priv fn hands_drive(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    app.on(mut s, move m, mut cmds)
+    cmds
+}
+
+priv fn Turned.look(mut t: Turned, mut s: State) -> bool {
+    let ended = s.listen(mut t.w)
+    if s.follow_focus(mut t.w, s.now_ns) || ended { t.w.invalidate() }
+    let _ = t.w.step_with(s, mut t.sh, ui.OutlineText {}, hands_draw)
+    ended
+}
+
+/// Frames of 0.1 s until the shell is in and the opening still plays.
+priv fn Turned.shell_in(mut t: Turned, mut s: State) {
+    for _ in 0..60 {
+        t.frame(mut s)
+        if s.garden.opening() is .In { break }
+    }
+    assert s.garden.opening() is .In && s.garden.can_end()
+}
+
+/// One frame, 0.1 s on.
+priv fn Turned.frame(mut t: Turned, mut s: State) {
+    s.now_ns += 100000000
+    ui.dispatch_with(mut t.w, mut s, Msg.Frame, hands_draw, hands_drive)
+    if s.paint { s.garden.paint() }
+    s.paint = false
+    let _ = t.look(mut s)
+}
+
+priv fn Turned.does(mut t: Turned, mut s: State, e: ui.Input) {
+    t.w.input_with(mut s, e, hands_draw, hands_drive)
+    let _ = t.look(mut s)
+}
+
+priv fn turned() -> (State, Turned) needs { std.sys.Fs } {
+    let s = State.new()
+    s.wall_ms = app.sample.NOON
+    if app.garden.test_font() is .Some(f) { s.garden.set_font(move f) } else { assert false }
+    s.room = Room { w: 1100.0, h: 720.0, scale: 1.0 }
+    s.garden.resize(1100.0, 720.0, 1.0, app.theme.COMPOSER_PX)
+    let world = app.sample.World.new(app.sample.NOON, base.zone.Zone.utc())
+    s.read = .Some(world.garden.clone())
+    let w = ui.Scene.open<Msg>(8192, 1100.0, 720.0)
+    w.prefer(.Instant)
+    let t = Turned { w, sh: ui.FakeShell {} }
+    for n in [News.Read, .Desktop] { ui.dispatch_with(mut t.w, mut s, Msg.News(n.clone()), hands_draw, hands_drive) }
+    let _ = t.look(mut s)
+    (s, t)
+}
+
+/// The middle of a control.
+/// Onboarding is wanted, and has all it waits for.
+priv fn welcome(mut s: State) {
+    s.onboarding.wanted = true
+    s.onboarding.apps_found = .Some(true)
+    s.onboarding.desktop_read = true
+}
+
+priv fn Turned.middle(t: Turned, id: ui.Id) -> (f32, f32) {
+    let .Some(r) = t.w.rect_of(id) else { assert false; return (0.0, 0.0) }
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+priv fn stats_id() -> ui.Id { ui.key("root").child("left").child("nav").child("rail").child("in").child("stats").child("box").child("b").child("action") }
+
+priv fn key_in(key: ui.KeyIn, mods: ui.Mods) -> ui.Input { ui.Input.Key { key, mods } }
+
+test "a press on the shell ends the opening and still does what it is for" {
+    provide { std.sys.Host } {
+        let (s, t) = turned()
+        t.shell_in(mut s)
+        // The moment it comes in it has yet to show at all.
+        t.frame(mut s)
+        let (x, y) = t.middle(stats_id())
+        t.does(mut s, .Move { x, y })
+        assert s.garden.can_end()
+        t.does(mut s, .Down { x, y })
+        assert !s.garden.can_end() && s.garden.in_opening()
+        t.does(mut s, .Up { x, y })
+        assert s.panel is .Stats
+
+        // A quick click comes down and up in one turn, and it may be on a control that has the keyboard already.
+        for _ in 0..2 {
+            s.garden.replay()
+            t.frame(mut s)
+            assert s.garden.can_end()
+            let was = s.panel.clone()
+            t.w.input_with(mut s, .Down { x, y }, hands_draw, hands_drive)
+            t.does(mut s, .Up { x, y })
+            assert s.panel != was && !s.garden.can_end()
+        }
+
+        // A press beside the controls ends it as well. A window that loses the pointer does not.
+        s.panel = .Settings
+        s.garden.replay()
+        t.frame(mut s)
+        t.does(mut s, .Cancel)
+        assert s.garden.can_end()
+        let .Some(card) = t.w.rect_of(s.card_id()) else { assert false; return }
+        t.does(mut s, .Move { x: card.x + 4.0, y: card.y + 4.0 })
+        assert s.garden.can_end()
+        t.does(mut s, .Down { x: card.x + 4.0, y: card.y + 4.0 })
+        assert !s.garden.can_end()
+    }
+}
+
+test "the wheel over the rail and over a card ends the opening" {
+    provide { std.sys.Host } {
+        let (s, t) = turned()
+        t.shell_in(mut s)
+        t.does(mut s, .Wheel { x: 12.0, y: 700.0, dy: 120.0, dx: 0.0, notch: true })
+        assert !s.garden.can_end()
+
+        let (s2, t2) = turned()
+        s2.panel = .Settings
+        t2.shell_in(mut s2)
+        t2.does(mut s2, .Wheel { x: 900.0, y: 300.0, dy: 120.0, dx: 0.0, notch: true })
+        assert !s2.garden.can_end()
+    }
+}
+
+test "every key ends the opening once the shell is in, and the control that has the keyboard keeps its own" {
+    provide { std.sys.Host } {
+        let none = ui.Mods {}
+        let shift = ui.Mods { shift: true }
+        let cmd = ui.Mods { cmd: true }
+        let keys: Vec<(ui.KeyIn, ui.Mods)> = [
+            (.Tab, none), (.Tab, shift), (.Enter, none), (.Space, none), (.Backspace, none), (.Delete, none), (.Insert, none), (.End, none), (.PageUp, none),
+            (.PageDown, shift), (.Escape, none), (.Home, none), (.Left, none), (.F { n: 5 }, none), (.F { n: 12 }, shift), (.Char { ch: 97 }, none), (.Char { ch: 65 }, shift),
+            (.Char { ch: 47 }, none), (.Char { ch: 63 }, shift), (.Char { ch: 0xE9 }, none), (.Char { ch: 0x436 }, none), (.Char { ch: 107 }, cmd),
+            (.Char { ch: 107 }, ui.Mods { ctrl: true }), (.Char { ch: 107 }, ui.Mods { opt: true }), (.Left, ui.Mods { opt: true }), (.Tab, ui.Mods { ctrl: true }), (.F { n: 1 }, cmd)
+        ]
+        let (s, t) = turned()
+        for (key, mods) in keys {
+            s.garden.replay()
+            let _ = t.look(mut s)
+            assert s.garden.can_end()
+            t.w.input_with(mut s, .Focus { id: ui.Id.none() }, hands_draw, hands_drive)
+            t.frame(mut s)
+            t.does(mut s, key_in(key, mods))
+            assert !s.garden.can_end()
+        }
+
+        // With the keyboard on Stats, Enter opens it; in the composer's field a letter is typed.
+        s.garden.replay()
+        t.w.input_with(mut s, .Focus { id: stats_id() }, hands_draw, hands_drive)
+        let _ = t.look(mut s)
+        assert s.garden.can_end()
+        t.does(mut s, key_in(.Enter, none))
+        assert s.panel is .Stats && !s.garden.can_end()
+        s.garden.replay()
+        t.w.input_with(mut s, .Focus { id: app.composer.field_id() }, hands_draw, hands_drive)
+        let _ = t.look(mut s)
+        t.does(mut s, key_in(.Char { ch: 101 }, none))
+        assert s.composer.text == "e" && !s.garden.can_end()
+    }
+}
+
+test "any key brings the shell while there is none, and what began a Replay growth does not end it" {
+    provide { std.sys.Host } {
+        for (key, mods) in [(ui.KeyIn.F { n: 7 }, ui.Mods {}), (.Char { ch: 0x3042 }, ui.Mods {}), (.Char { ch: 99 }, ui.Mods { cmd: true }), (.Insert, ui.Mods {}), (.Left, ui.Mods { opt: true })] {
+            let (s, t) = turned()
+            assert s.garden.opening() is .Wait
+            for _ in 0..4 {
+                t.frame(mut s)
+            }
+            assert s.garden.opening() is .Wait && s.garden.can_end()
+            t.does(mut s, key_in(key, mods))
+            assert !(s.garden.opening() is .Wait) && !s.garden.can_end()
+        }
+
+        let (s, t) = turned()
+        t.shell_in(mut s)
+        s.garden.skip()
+        for _ in 0..10 {
+            t.frame(mut s)
+        }
+        assert !s.garden.in_opening()
+        let (x, y) = t.middle(stats_id())
+        t.w.input_with(mut s, .Down { x, y }, hands_draw, hands_drive)
+        s.garden.replay()
+        let _ = t.look(mut s)
+        assert s.garden.can_end()
+        t.does(mut s, .Up { x, y })
+        assert s.garden.can_end()
+    }
+}
+
+test "Replay growth on its own button starts the garden's growth over while one plays: by Enter, by Space and by a quick click" {
+    provide { std.sys.Host } {
+        let (s, t) = turned()
+        t.shell_in(mut s)
+        s.garden.skip()
+        for _ in 0..10 {
+            t.frame(mut s)
+        }
+        s.panel = .Settings
+        for _ in 0..4 {
+            t.frame(mut s)
+        }
+        let replay = app.settings.block_id(1).child("replay").child("ctl").child("go").child("action")
+        // It stands below the fold of a window this tall.
+        assert t.w.set_host_scroll(app.settings.body_id(), 200.0, .Settled, s.now_ns)
+        t.frame(mut s)
+        t.w.input_with(mut s, .Focus { id: replay }, hands_draw, hands_drive)
+        for _ in 0..4 {
+            t.frame(mut s)
+        }
+        assert s.focus_seen == replay
+        let (x, y) = t.middle(replay)
+        let ways: Vec<Vec<ui.Input>> = [[key_in(.Enter, ui.Mods {})], [key_in(.Space, ui.Mods {})], [.Down { x, y }, .Up { x, y }]]
+        for way in ways {
+            s.garden.replay()
+            for _ in 0..3 {
+                t.frame(mut s)
+            }
+            assert s.garden.can_end()
+            let before = s.garden.openings()
+            // All of it comes in one turn of the loop.
+            for e in way { t.w.input_with(mut s, e, hands_draw, hands_drive) }
+            let _ = t.look(mut s)
+            assert s.garden.openings() == before + 1
+            assert s.garden.can_end()
+            // The next turn has nothing new to hear, and the next key ends this one as it would any.
+            t.frame(mut s)
+            assert s.garden.can_end()
+            t.does(mut s, key_in(.F { n: 5 }, ui.Mods {}))
+            assert !s.garden.can_end()
+        }
+    }
+}
+
+test "a key that the window does not tell of, such as the menu key or a modifier alone, ends the opening and a Replay growth under way" {
+    provide { std.sys.Host } {
+        // Before the shell is in, and after.
+        for wait in [true, false] {
+            let (s, t) = turned()
+            if !wait { t.shell_in(mut s) }
+            assert (s.garden.opening() is .Wait) == wait && s.garden.can_end()
+            s.spare_key = true
+            assert t.look(mut s)
+            assert !s.garden.can_end() && !s.spare_key
+        }
+
+        // It belongs to the turn it was pressed in: it ends no replay that begins in that turn or later.
+        let (s, t) = turned()
+        t.shell_in(mut s)
+        s.spare_key = true
+        s.garden.replay()
+        assert !t.look(mut s)
+        t.frame(mut s)
+        assert s.garden.can_end()
+        s.garden.skip()
+        for _ in 0..10 {
+            t.frame(mut s)
+        }
+        s.spare_key = true
+        assert !t.look(mut s)
+        s.garden.replay()
+        assert !t.look(mut s)
+        t.frame(mut s)
+        assert s.garden.can_end()
+        s.spare_key = true
+        assert t.look(mut s)
+    }
+}
+
+test "with the window to itself, onboarding hears every key and the opening ends with it" {
+    provide { std.sys.Host } {
+        for key in [ui.KeyIn.PageDown, .Char { ch: 46 }, .F { n: 3 }, .Tab] {
+            let (s, t) = turned()
+            welcome(mut s)
+            t.shell_in(mut s)
+            assert t.w.rect_of(app.onboarding_draw.card_id()) is .Some(_)
+            t.does(mut s, key_in(key, ui.Mods {}))
+            assert !s.garden.can_end()
+        }
+    }
+}
+
+test "the shell's parts come in from where each belongs: the rail and the sidebar from the left, the line from above, the composer from below" {
+    provide { std.sys.Host } {
+        for pinned in [false, true] {
+            let (s, t) = turned()
+            s.sidebar.pinned = pinned
+            if pinned {
+                s.sidebar.slide = 1.0
+                s.sidebar.slide_to = 1.0
+            }
+            t.shell_in(mut s)
+            let seen = false
+            for _ in 0..12 {
+                let come = s.garden.shares()
+                let .Some(r) = t.w.rect_of(app.sidebar.rail_id()) else { assert false; return }
+                assert r.w == app.theme.RAIL && (r.x + short_of(come.rail, 10.0)).abs() < 0.51
+                if come.rail > 0.0 && come.rail < 1.0 {
+                    seen = true
+                    assert r.x < 0.0
+                }
+                if pinned {
+                    let .Some(side) = t.w.rect_of(app.sidebar.side_id()) else { assert false; return }
+                    assert (side.x - r.x).abs() < 0.01
+                }
+                let .Some(c) = t.w.rect_of(app.composer.bar_id()) else { assert false; return }
+                // The bar's hairline lies a point outside its box.
+                assert (c.y + c.h - app.theme.HAIR - (720.0 - app.theme.COMPOSER_GAP) - short_of(come.composer, 12.0)).abs() < 0.51
+                // While a part comes, its veil lies on its own place and nowhere else; arrived, there is none.
+                let rail_veil = t.w.rect_of(ui.key("root").child("left-veil").child("veil"))
+                if come.rail < 1.0 {
+                    let .Some(k) = rail_veil else { assert false; return }
+                    assert (k.x - r.x).abs() < 0.01 && k.y == r.y && k.w == r.w && k.h == r.h
+                    if pinned {
+                        let .Some(side) = t.w.rect_of(app.sidebar.over_id().child("side").child("clip")) else { assert false; return }
+                        let .Some(ks) = t.w.rect_of(app.sidebar.over_id().child("side-veil").child("veil")) else { assert false; return }
+                        assert (ks.x - side.x).abs() < 0.01 && ks.w == side.w && ks.h == side.h
+                    }
+                } else { assert rail_veil is .None }
+                let bar_veil = t.w.rect_of(ui.key("root").child("foot-veil").child("veil"))
+                if come.composer < 1.0 {
+                    let .Some(k) = bar_veil else { assert false; return }
+                    assert (k.x - c.x).abs() < 0.01 && (k.y - c.y).abs() < 0.01 && k.w == c.w && k.h == c.h
+                } else { assert bar_veil is .None }
+                t.frame(mut s)
+            }
+            assert seen && !s.garden.in_opening()
+            let .Some(r) = t.w.rect_of(app.sidebar.rail_id()) else { assert false; return }
+            assert r.x == 0.0
+        }
+    }
+}
+
+test "onboarding comes in where the shell would: its card fades in with the rail's share and rises to its place, and is simply there with motion paused" {
+    provide { std.sys.Host } {
+        let (s, t) = turned()
+        welcome(mut s)
+        t.shell_in(mut s)
+        let card = app.onboarding_draw.card_id()
+        let low: Vec<f32> = []
+        for _ in 0..12 {
+            let .Some(r) = t.w.rect_of(card) else { assert false; return }
+            low.push(r.y - short_of(s.garden.shares().rail, 10.0))
+            t.frame(mut s)
+        }
+        let .Some(r) = t.w.rect_of(card) else { assert false; return }
+        assert s.garden.shares().rail == 1.0
+        for y in low { assert (y - r.y).abs() < 0.51 }
+        // With less motion asked for there is no opening: it stands in its place from the first frame.
+        let (s2, t2) = turned()
+        s2.calm = true
+        s2.garden.still(true)
+        welcome(mut s2)
+        t2.frame(mut s2)
+        t2.frame(mut s2)
+        assert !(s2.garden.opening() is .Wait)
+        let .Some(still) = t2.w.rect_of(card) else { assert false; return }
+        assert (still.y - r.y).abs() < 0.51
+    }
+}

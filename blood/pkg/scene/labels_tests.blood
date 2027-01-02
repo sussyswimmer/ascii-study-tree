@@ -1,0 +1,230 @@
+namespace scene.labels
+
+@derive(std.Json)
+priv struct VFrame { wants: Vec<f64>, placed: Vec<i32>, held: Vec<u32>, queries: Vec<i32> }
+@derive(std.Json)
+priv struct VRun { cols: i32, rows: i32, frames: Vec<VFrame> }
+@derive(std.Json)
+priv struct VHours { minutes: Vec<f64>, text: Vec<str> }
+@derive(std.Json)
+priv struct Vectors { runs: Vec<VRun>, hours: VHours }
+
+/// A list as text, so that it compares with one written out.
+priv fn nums(v: Vec<i32>) -> str { "$v" }
+priv fn tags(v: Vec<u32>) -> str { "$v" }
+
+priv fn want(id: u32, col: f64, row: f64, cells: i32, weight: f64) -> Want { Want { id, col, row, cells, weight } }
+priv fn at(id: u32, col: i32, row: i32, cells: i32) -> Placed { Placed { id, col, row, cells } }
+
+priv fn ids(placed: Vec<Placed>) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    for p in placed { out.push(p.id) }
+    out
+}
+priv fn rows_of(placed: Vec<Placed>) -> Vec<i32> {
+    let out: Vec<i32> = Vec.new()
+    for p in placed { out.push(p.row) }
+    out
+}
+priv fn held_ids(held: Map<u32, Held>) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    for id in held.keys_view() { out.push(id) }
+    out.sort()
+    out
+}
+priv fn same(a: Vec<Placed>, b: Vec<Placed>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+priv fn lay(wants: Vec<Want>, cols: i32, rows: i32) -> Vec<Placed> {
+    let held: Map<u32, Held> = Map.new()
+    layout(wants, cols, rows, mut held)
+}
+priv fn four() -> Vec<Want> {
+    [want(0, 40.2, 10.4, 6, 900.0), want(1, 41.0, 10.1, 9, 720.0), want(2, 2.0, 0.0, 11, 420.0), want(3, 300.0, 10.0, 5, 260.0)]
+}
+priv fn shifted(wants: Vec<Want>, dx: f64, dy: f64) -> Vec<Want> {
+    let out: Vec<Want> = Vec.new()
+    for w in wants { out.push(want(w.id, w.col + dx, w.row + dy, w.cells, w.weight)) }
+    out
+}
+
+test "runs of frames and hours text match the original" {
+    provide { std.sys.Host } {
+        let v = std.json.decode<Vectors>(std.sys.Fs.read_text("pkg/scene/vectors/labels.json")?)?
+        assert v.runs.len() == 28
+        let total: u64 = 0
+        for r in 0..v.runs.len() {
+            let held: Map<u32, Held> = Map.new()
+            for f in 0..v.runs[r].frames.len() {
+                let wants: Vec<Want> = Vec.new()
+                let flat = v.runs[r].frames[f].wants.clone()
+                for i in 0..(flat.len() / 5) {
+                    wants.push(want(flat[i * 5].to_u32(), flat[i * 5 + 1], flat[i * 5 + 2], flat[i * 5 + 3].to_i32(), flat[i * 5 + 4]))
+                }
+                let placed = layout(wants, v.runs[r].cols, v.runs[r].rows, mut held)
+                let got: Vec<i32> = Vec.new()
+                for p in placed {
+                    got.push(p.id.to_i32())
+                    got.push(p.col)
+                    got.push(p.row)
+                    got.push(p.cells)
+                }
+                assert "run $r frame $f ${got}" == "run $r frame $f ${v.runs[r].frames[f].placed}"
+                assert tags(held_ids(held)) == "${v.runs[r].frames[f].held}"
+                let q = v.runs[r].frames[f].queries.clone()
+                for i in 0..(q.len() / 3) {
+                    let found: i32 = -1
+                    if label_at(placed, q[i * 3], q[i * 3 + 1]) is .Some(id) { found = id.to_i32() }
+                    assert found == q[i * 3 + 2]
+                    total = total + 1
+                }
+            }
+        }
+        assert total == 28 * 10 * 8
+        for i in 0..v.hours.minutes.len() { assert hours_text(v.hours.minutes[i]) == v.hours.text[i] }
+    }
+}
+
+test "labels are placed by weight, off each other and the edges" {
+    let held: Map<u32, Held> = Map.new()
+    let placed = layout(four(), 120, 40, mut held)
+    // A label far outside the grid is left out.
+    assert tags(ids(placed)) == tags([0, 1, 2])
+    assert placed[0] == at(0, 37, 10, 6)
+    // The lighter of two colliding labels steps aside, to the row above first.
+    assert placed[1] == at(1, 37, 9, 9)
+    assert placed[2].col >= 1 && placed[2].row >= 1
+
+    // The heavier label has first pick whatever its id, and of two as heavy as each other the lower id has it.
+    let a = lay([want(0, 40.0, 10.0, 6, 1.0), want(1, 40.0, 10.0, 6, 9.0)], 120, 40)
+    assert tags(ids(a)) == tags([1, 0]) && nums(rows_of(a)) == nums([10, 9])
+    let b = lay([want(1, 40.0, 10.0, 6, 5.0), want(0, 40.0, 10.0, 6, 5.0)], 120, 40)
+    assert tags(ids(b)) == tags([0, 1]) && nums(rows_of(b)) == nums([10, 9])
+
+    // A label goes to the nearest row, and one whose row is taken steps aside up to 3 rows, above before below.
+    assert lay([want(0, 40.0, 10.4, 6, 1.0)], 120, 40)[0].row == 10
+    assert lay([want(0, 40.0, 10.6, 6, 1.0)], 120, 40)[0].row == 11
+    let nine: Vec<Want> = Vec.new()
+    for i in 0u32..9 { nine.push(want(i, 40.0, 10.0, 6, (9 - i).to_f64())) }
+    assert nums(rows_of(lay(nine, 120, 40))) == nums([10, 9, 11, 8, 12, 7, 13])
+
+    // A label needs its text and a cell each side.
+    let fit = lay([want(0, 10.0, 5.0, 18, 1.0)], 20, 10)
+    assert fit.len() == 1 && fit[0] == at(0, 1, 5, 18)
+    assert lay([want(0, 10.0, 5.0, 19, 1.0)], 20, 10).len() == 0
+
+    // Plates side by side may share a row; plates that would share a cell may not.
+    let pairs = lay([want(0, 40.0, 10.0, 6, 5.0), want(1, 48.0, 10.0, 6, 4.0), want(2, 40.0, 20.0, 6, 3.0), want(3, 47.0, 20.0, 6, 2.0)], 120, 40)
+    assert pairs.len() == 4
+    assert pairs[0] == at(0, 37, 10, 6) && pairs[1] == at(1, 45, 10, 6) && pairs[2] == at(2, 37, 20, 6) && pairs[3] == at(3, 44, 19, 6)
+    let cols: Vec<f64> = [3.0, 4.0, 16.0, 17.0]
+    let counts: Vec<u64> = [2, 1, 1, 2]
+    for i in 0..4 {
+        assert lay([want(0, 10.0, 1.0, 6, 2.0), want(1, cols[i], 1.0, 4, 1.0)], 40, 3).len() == counts[i]
+    }
+
+    // A crowd on a small grid: whatever is placed is on the grid, a cell clear of its edges, and no plates share a cell.
+    let many: Vec<Want> = Vec.new()
+    for i in 0u32..20 { many.push(want(i, ((i * 7) % 28).to_f64(), (1 + (i % 4)).to_f64(), (4 + (i % 3)).to_i32(), (100 - i).to_f64())) }
+    let crowd = lay(many, 30, 6)
+    let lists: Vec<Vec<Placed>> = Vec.new()
+    lists.push(placed.clone())
+    lists.push(pairs.clone())
+    lists.push(crowd.clone())
+    let grid_cols: Vec<i32> = [120, 120, 30]
+    let grid_rows: Vec<i32> = [40, 40, 6]
+    let same_row: u64 = 0
+    for n in 0..3 {
+        let list = lists[n].clone()
+        for i in 0..list.len() {
+            let a = list[i]
+            assert a.col >= 1 && a.col + a.cells <= grid_cols[n] - 1 && a.row >= 1 && a.row <= grid_rows[n] - 2
+            for j in 0..list.len() {
+                let b = list[j]
+                if i == j || a.row != b.row { continue }
+                same_row = same_row + 1
+                assert a.col + a.cells + 1 < b.col || b.col + b.cells + 1 < a.col
+            }
+        }
+    }
+    assert crowd.len() >= 8 && crowd.len() < 20
+    assert crowd[0].id == 0 && crowd[1].id == 1 && crowd[2].id == 2 && crowd[3].id == 3
+    assert same_row >= 10
+
+    // Over 4 cells outside the grid a label is gone; one nearer is pinned a cell inside the edge.
+    let out_cols: Vec<f64> = [-4.5, 124.5, 60.0, 60.0]
+    let out_rows: Vec<f64> = [10.0, 10.0, -4.5, 44.5]
+    for i in 0..4 { assert lay([want(0, out_cols[i], out_rows[i], 5, 1.0)], 120, 40).len() == 0 }
+    let near_cols: Vec<f64> = [-3.5, 123.5, 60.0, 60.0]
+    let near_rows: Vec<f64> = [10.0, 10.0, -3.5, 43.5]
+    let to_col: Vec<i32> = [1, 114, 58, 58]
+    let to_row: Vec<i32> = [10, 10, 1, 38]
+    for i in 0..4 {
+        let got = lay([want(0, near_cols[i], near_rows[i], 5, 1.0)], 120, 40)
+        assert got.len() == 1 && got[0].col == to_col[i] && got[0].row == to_row[i]
+    }
+}
+
+test "a label holds its cell through a small drift" {
+    let held: Map<u32, Held> = Map.new()
+    let placed = layout(four(), 120, 40, mut held)
+    // A drift of half a cell moves nothing; a drift of a whole cell does.
+    assert same(layout(shifted(four(), 0.5, 0.0), 120, 40, mut held), placed)
+    assert layout(shifted(four(), 1.2, 0.0), 120, 40, mut held)[0].col == placed[0].col + 1
+    // The hold is three quarters of a cell, across and down alike.
+    let across: Vec<i32> = [1, 0]
+    let down: Vec<i32> = [0, 1]
+    for i in 0..2 {
+        let dc = across[i]
+        let dr = down[i]
+        let hold: Map<u32, Held> = Map.new()
+        let first = layout([four()[0]], 120, 40, mut hold)
+        assert same(layout([want(0, 40.2 + 0.7 * dc.to_f64(), 10.4 + 0.7 * dr.to_f64(), 6, 900.0)], 120, 40, mut hold), first)
+        let moved = layout([want(0, 40.2 + 0.8 * dc.to_f64(), 10.4 + 0.8 * dr.to_f64(), 6, 900.0)], 120, 40, mut hold)
+        assert moved.len() == 1 && moved[0].col == first[0].col + dc && moved[0].row == first[0].row + dr
+    }
+    let steady: Map<u32, Held> = Map.new()
+    assert same(layout(four(), 120, 40, mut steady), placed)
+    assert same(layout(shifted(four(), 0.0, 0.5), 120, 40, mut steady), placed)
+    assert nums(rows_of(layout(shifted(four(), 0.0, 3.0), 120, 40, mut steady))) == nums([13, 12, 3])
+    // Only labels on show are remembered.
+    assert tags(held_ids(steady)) == tags([0, 1, 2])
+    let _ = layout([four()[0]], 120, 40, mut steady)
+    assert tags(held_ids(steady)) == tags([0])
+    // A label too wide for the grid is gone too.
+    let _ = layout([want(0, 40.2, 10.4, 119, 900.0)], 120, 40, mut steady)
+    assert steady.len() == 0
+    // The hold follows the label.
+    let follow: Map<u32, Held> = Map.new()
+    let walk: Vec<i32> = Vec.new()
+    let steps: Vec<f64> = [40.2, 41.0, 41.5]
+    for col in steps { walk.push(layout([want(0, col, 10.0, 6, 1.0)], 120, 40, mut follow)[0].col) }
+    assert nums(walk) == nums([37, 38, 38])
+}
+
+test "the pointer picks a label and the hours read cut" {
+    let placed = lay(four(), 120, 40)
+    assert label_at(placed, 38, 11) == .Some(0u32)
+    assert label_at(placed, 38, 10) == .Some(0u32)
+    // On a stacked label's own row the pointer opens that label, not its neighbour.
+    assert label_at(placed, 38, 9) == .Some(1u32)
+    assert label_at(placed, 38, 8) == .Some(1u32)
+    assert label_at(placed, 38, 12) is .None
+    assert label_at(placed, 38, 7) is .None
+    assert label_at(placed, 35, 10) is .None
+    assert label_at(placed, 36, 10) == .Some(0u32)
+    assert label_at(placed, 43, 10) == .Some(0u32)
+    assert label_at(placed, 44, 10) == .Some(1u32)
+    assert label_at(placed, 46, 10) == .Some(1u32)
+    assert label_at(placed, 47, 10) is .None
+    assert label_at(placed, 80, 30) is .None
+    // On the row between two labels the heavier one opens.
+    assert label_at([at(0, 37, 10, 6), at(1, 37, 8, 6)], 38, 9) == .Some(0u32)
+    let minutes: Vec<f64> = [0.0, 59.9, 60.0, 599.0, 600.0, 6000.0, std.f64.NAN, 629.0, 659.9, 5999.0, -5.0, -90.0]
+    let text: Vec<str> = ["0m", "59m", "1.0h", "9.9h", "10h", "100h", "0m", "10h", "10h", "99h", "0m", "0m"]
+    for i in 0..minutes.len() { assert hours_text(minutes[i]) == text[i] }
+}

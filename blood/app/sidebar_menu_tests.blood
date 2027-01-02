@@ -1,0 +1,451 @@
+namespace app.sidebar_menu
+
+fn item(i: u64) -> ui.Id { app.sidebar.menu_id().child("frame").child("panel").index(i).child("item") }
+fn panel() -> ui.Id { app.sidebar.menu_id().child("frame").child("panel") }
+
+/// Opens a subject's menu from its button, with the keyboard.
+fn open_for(mut r: app.sidebar.Rig, subject: str) {
+    r.focus(app.sidebar.row_more_id(r.s, subject))
+    r.key(.Enter)
+    r.turn()
+}
+
+fn labels(r: app.sidebar.Rig) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in entries(r.s) { out.push(e.item.label.clone()) }
+    out
+}
+
+/// Chooses the entry with these words.
+fn choose(mut r: app.sidebar.Rig, words: str) {
+    let list = labels(r)
+    for i in 0..list.len() {
+        if list[i] == words {
+            r.press(item(i))
+            r.turn()
+            return
+        }
+    }
+    assert false
+}
+
+test "a subject's menu hangs from its button, names itself, and Escape gives the keyboard back to the button" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    let more = app.sidebar.row_more_id(r.s, "sub-1")
+    assert r.say(more) == "More for Economics, button"
+    open_for(mut r, "sub-1")
+    assert r.s.sidebar.menu == app.sidebar.MenuFor.Subject("sub-1")
+    assert labels(r) == ["Start", "Rename", "Colour...", "Move to section...", "Merge into...", "Archive", "Delete..."]
+    assert r.say(panel()).starts_with("Economics menu")
+    let .Some(b) = r.w.rect_of(more) else {
+        assert false
+        return
+    }
+    let .Some(p) = r.w.rect_of(panel()) else {
+        assert false
+        return
+    }
+    // Under its button, inside the window.
+    assert p.y >= b.y + b.h && p.y <= b.y + b.h + 8.0
+    assert p.x >= 0.0 && p.x + p.w <= app.WINDOW_W && p.y + p.h <= app.WINDOW_H
+    assert r.say(item(0)) == "Start, button, selected"
+    // While it is up the sidebar stays, wherever the pointer goes.
+    r.move_to(900.0, 100.0)
+    r.wait(rules.shell.CLOSE_AFTER_MS + 200)
+    assert r.s.sidebar.is_open()
+    r.key(.Escape)
+    assert r.s.sidebar.menu is .None
+    assert r.s.sidebar.is_open()
+    r.turn()
+    assert r.w.focused() == more
+}
+
+test "the arrows, Home and End move through a menu and Enter chooses" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    open_for(mut r, "sub-1")
+    assert r.s.sidebar.menu_keys.at == 0
+    r.key(.Down)
+    assert r.s.sidebar.menu_keys.at == 1
+    r.key(.End)
+    assert r.s.sidebar.menu_keys.at == 6
+    r.key(.Down)
+    assert r.s.sidebar.menu_keys.at == 0
+    r.key(.Up)
+    assert r.s.sidebar.menu_keys.at == 6
+    r.key(.Home)
+    r.key(.Down)
+    r.key(.Enter)
+    r.turn()
+    // Rename: the row becomes a field with the name in it.
+    assert r.s.sidebar.menu is .None
+    assert r.s.sidebar.edit == app.sidebar.Edit.RenameSubject("sub-1")
+    assert r.s.sidebar.typed == "Economics"
+    r.turn()
+    assert r.w.focused() == app.sidebar_lists.field_at(r.s)
+    assert r.say(app.sidebar_lists.field_at(r.s)).starts_with("New name for Economics")
+    r.type_in("Economics HL")
+    r.key(.Enter)
+    assert r.subject("Economics HL") is .Some(_)
+    r.turn()
+    assert r.w.focused() == app.sidebar.row_main_id(r.s, "sub-1")
+}
+
+test "a press beside the menu closes it and does nothing else" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    open_for(mut r, "sub-1")
+    r.click(900.0, 600.0)
+    assert r.s.sidebar.menu is .None
+    assert r.s.panel is .None
+}
+
+test "Start starts the subject, and while a session runs nothing can start and the studied one cannot be put away" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    open_for(mut r, "sub-2")
+    choose(mut r, "Start")
+    let .Some(open) = r.world.garden.open_session.clone() else {
+        assert false
+        return
+    }
+    assert open.subject_id == .Some("sub-2")
+    assert r.s.sidebar.menu is .None
+    assert r.s.sidebar.said == "Started Mathematics."
+    open_for(mut r, "sub-2")
+    let list = entries(r.s)
+    assert list[0].item.label == "Start" && list[0].item.disabled
+    assert list[4].item.label == "Merge into..." && list[4].item.disabled
+    assert list[5].item.label == "Archive" && list[5].item.disabled
+    assert list[6].item.label == "Delete..." && list[6].item.disabled
+    assert note(r.s) == "Stop the session to merge, archive or delete it."
+    assert r.there(panel().child("note"))
+    assert r.say(item(0)) == "Start, button, dimmed"
+    // The keys begin on the first entry that can be chosen.
+    assert r.s.sidebar.menu_keys.at == 1
+    r.key(.Escape)
+    open_for(mut r, "sub-1")
+    let other = entries(r.s)
+    assert other[0].item.disabled && !other[4].item.disabled && !other[5].item.disabled && !other[6].item.disabled
+    assert note(r.s) == ""
+}
+
+test "Colour shows the eight pigments by name, marks the subject's own, and recolours it" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    open_for(mut r, "sub-1")
+    choose(mut r, "Colour...")
+    assert r.s.sidebar.menu_view is .Colour
+    assert title(r.s) == "Colour for Economics"
+    let list = entries(r.s)
+    assert list.len() == 8
+    let .Some(x) = r.subject("Economics") else {
+        assert false
+        return
+    }
+    let mine: u64 = 99
+    for i in 0..8 { if scene.theme.PIGMENTS[i].lower() == x.color.lower() { mine = i } }
+    assert mine < 8 && list[mine].item.checked
+    let to = (mine + 3) % 8
+    let swatch = panel().child("swatches").index(to / 4).index(to % 4).child("box").child("pick")
+    assert r.say(swatch).starts_with(scene.theme.PIGMENT_NAMES[to])
+    let own = panel().child("swatches").index(mine / 4).index(mine % 4).child("box").child("pick")
+    assert r.say(own).contains("checked")
+    r.press(swatch)
+    r.turn()
+    let .Some(now) = r.subject("Economics") else {
+        assert false
+        return
+    }
+    assert now.color.lower() == scene.theme.PIGMENTS[to].lower()
+    assert r.s.sidebar.said == "Economics is now ${scene.theme.PIGMENT_NAMES[to]}."
+    assert r.s.sidebar.menu is .None
+    assert r.w.focused() == app.sidebar.row_more_id(r.s, "sub-1")
+}
+
+test "the pigments can be chosen with the arrows and Enter" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    open_for(mut r, "sub-1")
+    choose(mut r, "Colour...")
+    r.key(.Home)
+    r.key(.Down)
+    r.key(.Down)
+    assert r.s.sidebar.menu_keys.at == 2
+    r.key(.Enter)
+    r.turn()
+    let .Some(now) = r.subject("Economics") else {
+        assert false
+        return
+    }
+    assert now.color.lower() == scene.theme.PIGMENTS[2].lower()
+}
+
+test "Move to section lists the sections and No section, marks where it is, and moves it with the keyboard on its row" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    open_for(mut r, "sub-1")
+    choose(mut r, "Move to section...")
+    assert title(r.s) == "Move Economics to"
+    assert labels(r) == ["Sciences", "Languages", "Practice tests", "No section"]
+    assert entries(r.s)[0].item.checked && !entries(r.s)[1].item.checked
+    assert r.say(item(0)).contains("checked")
+    // The menu's name stands nine points under its top, and the mark of where it is a point above the middle of its row.
+    r.turn()
+    let .Some(head) = r.w.rect_of(panel().child("title")) else { assert false; return }
+    let .Some(name) = r.w.rect_of(panel().child("title").child("words")) else { assert false; return }
+    assert name.y == head.y + 9.0
+    let .Some(row) = r.w.rect_of(item(0)) else { assert false; return }
+    let .Some(mark) = r.w.rect_of(panel().index(0).child("face").child("mark").child("dot")) else { assert false; return }
+    assert (mark.y + mark.h / 2.0) < (row.y + row.h / 2.0)
+    choose(mut r, "Languages")
+    assert r.order("sec-2").contains("sub-1")
+    assert r.s.sidebar.said == "Economics moved to Languages."
+    assert r.s.sidebar.menu is .None
+    r.turn()
+    assert r.w.focused() == app.sidebar.row_main_id(r.s, "sub-1")
+    open_for(mut r, "sub-1")
+    choose(mut r, "Move to section...")
+    choose(mut r, "No section")
+    assert r.order("").contains("sub-1")
+    assert r.s.sidebar.said == "Economics moved out of its section."
+}
+
+test "Merge into asks which subject and then whether, and Cancel goes back a step" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    open_for(mut r, "sub-1")
+    choose(mut r, "Merge into...")
+    assert title(r.s) == "Merge Economics into"
+    assert !labels(r).contains("Economics") && labels(r).contains("Mathematics") && !labels(r).contains("An old subject")
+    choose(mut r, "Mathematics")
+    assert question(r.s) == "Merge Economics into Mathematics? Its sessions and wood move to Mathematics, and Economics goes to Recently removed."
+    assert labels(r) == ["Merge", "Cancel"]
+    assert r.there(panel().child("ask"))
+    choose(mut r, "Cancel")
+    assert r.s.sidebar.menu_view is .Merge
+    choose(mut r, "Mathematics")
+    choose(mut r, "Merge")
+    assert r.subject("Economics") is .None
+    assert r.s.sidebar.said == "Economics merged into Mathematics."
+    assert r.s.sidebar.menu is .None
+    r.turn()
+    assert r.w.focused() == app.sidebar.nav_id("home")
+}
+
+test "with no other subject there is nothing to merge into, and the menu says so" {
+    let r = app.sidebar.rig_empty()
+    r.key_open()
+    r.focus(app.sidebar.lists_id().child("adds").child("subject").child("action"))
+    r.key(.Enter)
+    r.turn()
+    r.type_in("Alone")
+    r.key(.Enter)
+    r.turn()
+    let .Some(x) = r.subject("Alone") else {
+        assert false
+        return
+    }
+    open_for(mut r, x.id)
+    choose(mut r, "Merge into...")
+    assert labels(r).len() == 0
+    assert note(r.s) == "There is no other subject to merge into."
+    r.key(.Escape)
+    assert r.s.sidebar.menu is .None
+}
+
+test "Archive puts a subject under Archived, and Unarchive brings it back to its row" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    open_for(mut r, "sub-7")
+    choose(mut r, "Archive")
+    assert r.s.sidebar.said == "Chess archived."
+    assert !r.order("").contains("sub-7")
+    assert !r.there(app.sidebar.disc_id("sub-7"))
+    r.press(app.sidebar.lists_id().child("archived").child("head").child("action"))
+    assert r.there(app.sidebar.row_main_id(r.s, "sub-7"))
+    open_for(mut r, "sub-7")
+    assert labels(r) == ["Rename", "Colour...", "Merge into...", "Unarchive", "Delete..."]
+    choose(mut r, "Unarchive")
+    assert r.s.sidebar.said == "Chess unarchived."
+    assert r.order("").contains("sub-7")
+    r.turn()
+    assert r.w.focused() == app.sidebar.row_main_id(r.s, "sub-7")
+}
+
+test "Delete asks first, says where the subject can be found again, and deletes on Delete" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    open_for(mut r, "sub-3")
+    choose(mut r, "Delete...")
+    assert question(r.s) == "Delete Biology? Its wood stays on the tree. You can restore it from Settings."
+    assert labels(r) == ["Delete", "Cancel"]
+    // Under the question the entries start on a whole point, and the menu is a whole number of points tall.
+    r.turn()
+    let .Some(first) = r.w.rect_of(item(0)) else { assert false; return }
+    let .Some(box) = r.w.rect_of(panel()) else { assert false; return }
+    assert first.y == first.y.floor() && box.h == box.h.floor()
+    choose(mut r, "Cancel")
+    assert r.s.sidebar.menu_view is .Main && r.subject("Biology") is .Some(_)
+    choose(mut r, "Delete...")
+    choose(mut r, "Delete")
+    assert r.subject("Biology") is .None
+    assert r.s.sidebar.said == "Biology deleted."
+    assert r.s.sidebar.menu is .None
+    r.turn()
+    assert r.w.focused() == app.sidebar.nav_id("home")
+}
+
+test "a section's menu renames it in place and deletes it, leaving its subjects in no section" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    let more = app.sidebar.head_more_id("sec-2")
+    assert r.say(more) == "More for Languages, button"
+    r.focus(more)
+    r.key(.Enter)
+    r.turn()
+    assert r.s.sidebar.menu == app.sidebar.MenuFor.Section("sec-2")
+    assert labels(r) == ["Rename", "Delete..."]
+    assert r.say(panel()).starts_with("Languages menu")
+    choose(mut r, "Rename")
+    r.turn()
+    assert r.s.sidebar.edit == app.sidebar.Edit.RenameSection("sec-2")
+    assert r.s.sidebar.typed == "Languages"
+    assert r.w.focused() == app.sidebar_lists.field_at(r.s)
+    r.type_in("Languages B")
+    r.key(.Enter)
+    assert r.world.garden.sections[1].name == "Languages B"
+    r.turn()
+    assert r.w.focused() == app.sidebar.head_id("sec-2")
+    r.focus(more)
+    r.key(.Enter)
+    r.turn()
+    choose(mut r, "Delete...")
+    assert question(r.s) == "Delete Languages B? Its subjects stay, in no section. You can restore it from Settings."
+    choose(mut r, "Delete")
+    assert r.world.garden.sections.len() == 2
+    assert r.order("").contains("sub-4") && r.order("").contains("sub-5")
+    assert r.s.sidebar.said == "Languages B deleted."
+}
+
+test "what the garden refuses is said in the menu, which stays up" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    open_for(mut r, "sub-1")
+    choose(mut r, "Delete...")
+    r.s.sidebar.menu_busy = true
+    r.run(.Answered { who: .Sidebar, tag: "menu", answer: .Bad("The garden is not open.") })
+    r.show()
+    assert r.s.sidebar.menu == app.sidebar.MenuFor.Subject("sub-1")
+    assert r.s.sidebar.menu_error == "The garden is not open."
+    assert r.there(panel().child("wrong"))
+    let .Some(p) = r.w.rect_of(panel()) else {
+        assert false
+        return
+    }
+    assert p.y + p.h <= app.WINDOW_H
+    // Another choice clears it.
+    choose(mut r, "Cancel")
+    assert r.s.sidebar.menu_error == ""
+}
+
+test "in a small window a menu stays inside it" {
+    let r = app.sidebar.rig_at(420.0, 300.0, "")
+    r.key_open()
+    open_for(mut r, "sub-6")
+    let .Some(p) = r.w.rect_of(panel()) else {
+        assert false
+        return
+    }
+    assert p.x >= 0.0 && p.x + p.w <= 420.0 && p.y >= 0.0
+    r.key(.Escape)
+    assert r.s.sidebar.menu is .None
+}
+
+test "a menu the pointer opens lights no entry until a key moves in it, and one the keyboard opens lights its first" {
+    let r = app.sidebar.rig()
+    r.hover_open()
+    r.press(app.sidebar.row_more_id(r.s, "sub-1"))
+    r.turn()
+    assert r.s.sidebar.menu == app.sidebar.MenuFor.Subject("sub-1")
+    assert r.s.sidebar.menu_quiet
+    assert r.say(item(0)) == "Start, button"
+    r.key(.Down)
+    assert !r.s.sidebar.menu_quiet
+    assert r.s.sidebar.menu_keys.at == 1
+    assert r.say(item(1)) == "Rename, button, selected"
+    r.key(.Escape)
+    r.turn()
+    assert r.s.sidebar.menu is .None
+    // The keyboard is back on the button, and shows: Enter opens the menu with its first entry lit.
+    assert r.w.focused() == app.sidebar.row_more_id(r.s, "sub-1")
+    r.key(.Enter)
+    r.turn()
+    assert !r.s.sidebar.menu_quiet
+    assert r.say(item(0)) == "Start, button, selected"
+}
+
+/// What a control stands on with the pointer elsewhere.
+fn own_ground(r: app.sidebar.Rig, id: ui.Id) -> Option<ui.Color> {
+    match r.w.slab.v.decl.find(id) { .Some(i) => r.w.slab.v.decl.style_of(i.to_u64()).bg, .None => .None }
+}
+
+test "the button a menu hangs from stays lit while the pointer rests on it, and no longer" {
+    for id in [app.sidebar.row_more_id(app.sidebar.rig().s, "sub-1"), app.sidebar.head_more_id("sec-1")] {
+        let r = app.sidebar.rig()
+        r.hover_open()
+        r.press(id)
+        r.turn()
+        assert !(r.s.sidebar.menu is .None)
+        assert r.w.hovered() == id
+        let (x, y) = r.mid(id)
+        r.move_to(x + 2.0, y)
+        r.turn()
+        assert r.w.hovered() == id
+        // The window lights nothing under a menu by itself: the lit ground is the button's own.
+        assert own_ground(r, id) == .Some(app.theme.press())
+        // Out on another row, under the open menu's layer, nothing is lit.
+        r.move_to(60.0, y)
+        r.turn()
+        assert r.w.hovered() != id && own_ground(r, id) == .Some(ui.Color.clear())
+        r.key(.Escape)
+        r.turn()
+        assert r.s.sidebar.menu is .None
+    }
+}
+
+fn face(r: app.sidebar.Rig, subject: str) -> ui.Id { app.sidebar.row_id(r.s, subject).child("main").child("face").child("name") }
+fn head(section: str) -> ui.Id { app.sidebar.group_id(section).child("head").child("main").child("face").child("name") }
+
+test "a long name is cut to one line in its row, in its section's head and in the menus" {
+    let r = app.sidebar.rig()
+    let long = "Extended Essay Research Methodology Club"
+    for x in mut r.world.garden.subjects { if x.id == "sub-2" { x.name = long.clone() } }
+    for x in mut r.world.garden.sections { if x.id == "sec-2" { x.name = long.clone() } }
+    r.world.show(mut r.s)
+    r.run(.News(.Read))
+    r.key_open()
+    let (.Some(short), .Some(cut)) = (r.w.rect_of(face(r, "sub-1")), r.w.rect_of(face(r, "sub-2"))) else {
+        assert false
+        return
+    }
+    assert cut.h == short.h && cut.w == short.w
+    // The whole name is still read out.
+    assert r.say(app.sidebar.row_main_id(r.s, "sub-2")).starts_with("${long}, ")
+    let (.Some(one), .Some(two)) = (r.w.rect_of(head("sec-1")), r.w.rect_of(head("sec-2"))) else {
+        assert false
+        return
+    }
+    assert one.h == two.h
+    open_for(mut r, "sub-1")
+    choose(mut r, "Merge into...")
+    let list = labels(r)
+    assert list.contains(long)
+    let tall: Vec<f32> = []
+    for i in 0..list.len() {
+        if r.w.rect_of(panel().index(i).child("face").child("words")) is .Some(b) { tall.push(b.h) }
+    }
+    assert tall.len() == list.len()
+    for h in tall { assert h == tall[0] }
+}

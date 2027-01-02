@@ -1,0 +1,45 @@
+/// The windows as the loop puts them up, with no screen to show them on.
+namespace app
+
+/// What the loop was told, over a few turns, after the system asked the app to end. None where no window can be had here.
+priv fn told_to_end(mut s: State) -> Option<Vec<Asked>> needs { ui.WindowHost } {
+    let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    r.set_idle_wait_ms(0)
+    let sent = false
+    for _ in 0..6 {
+        r.wake_now()
+        if !r.next(mut s, windows, draw, on) { break }
+        if !sent { sent = r.with_window(.Garden, { mut win => { let _ = win.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0) } }) }
+    }
+    if sent { .Some(s.take_asks()) } else { .None }
+}
+
+test "loop: told by the system to end, Tilth quits as from its own menu, once" {
+    provide { ui.WindowHost } {
+        let s = State.new()
+        let told = told_to_end(mut s)
+        if told is .None {
+            // A machine with no graphics at all has no window to ask. Linux draws in software, so there it is always had.
+            assert !(std.os.target() is .Linux)
+            return
+        }
+        let quits: i64 = 0
+        for a in told ?? [] { if a.ask is .Quit { quits += 1 } }
+        std.test.assert_eq("asked to quit", quits, 1)
+    }
+}
+
+test "loop: a signal to end is heard when the loop asks for it, and only then" {
+    provide { std.sys.Signals.Test } {
+        let held = std.sys.Signals.open([.Int, .Term, .Hup])?
+        let watcher = Option<std.sys.SignalWatcher>.Some(move held)
+        let before = app.told_to_go(watcher)
+        std.sys.Signals.Test.inject(.Term)
+        let after = app.told_to_go(watcher)
+        if move watcher is .Some(w) { std.sys.Signals.close(move w)? }
+        assert !before
+        assert after
+    }
+}
