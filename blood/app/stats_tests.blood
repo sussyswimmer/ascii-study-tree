@@ -974,12 +974,12 @@ test "Stats: the keyboard's ring lies just inside a tab and round a chart's whol
     let .Some(box) = d.w.rect_of(tab) else { assert false; return }
     let .Some(ring) = d.w.rect_of(card().child("tabs").child("row").index(0).child("tab").index(1).child("ring").child("at")) else { assert false; return }
     assert near(ring.x - box.x, 3.5) && near(ring.y - box.y, 3.5) && near(box.w - ring.w, 7.0) && near(box.h - ring.h, 7.0)
-    // A chart's: 1.5 inside its picture at the left, the top and the foot, and 4.5 short of the view's right edge.
+    // A chart's: 1.5 before its picture at the left, 1.5 inside it at the top and the foot, and 4.5 short of the view's right edge.
     let at = first_chart(s)
     let .Some(pic) = d.w.rect_of(app.stats_frame.box_id(at)) else { assert false; return }
-    let .Some(round) = d.w.rect_of(app.stats_frame.box_id(at).child("ring").child("at")) else { assert false; return }
+    let .Some(round) = d.w.rect_of(app.stats_frame.box_id(at).child("ring").child("in").child("at")) else { assert false; return }
     let .Some(head) = d.w.rect_of(part(at).child("head")) else { assert false; return }
-    assert near(round.x - pic.x, 1.5) && near(round.y - pic.y, 1.5) && near(pic.h - round.h, 3.0)
+    assert near(pic.x - round.x, 1.5) && near(round.y - pic.y, 1.5) && near(pic.h - round.h, 3.0)
     assert near(head.x + head.w - (round.x + round.w), 4.5)
 }
 

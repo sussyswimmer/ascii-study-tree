@@ -172,9 +172,23 @@ pub fn small_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, l
 /// Where the keyboard's ring is drawn for `id`, in a stack that `id`'s control fills: `inset` inside the stack's edge on each side. The
 /// window draws its ring 2 clear of a shape and 1.5 wide, so a shape 3.5 inside an edge puts the ring
 /// just inside that edge, as the original draws a tab's, and one 1.5 inside puts it 2 outside, as the original draws a chart's. `wide` is the
-/// shape's width where it is not the stack's: a chart's ring goes round its whole line.
-pub fn ring<Msg>(mut v: ui.View<Msg>, id: ui.Id, inset: f32, wide: f32 = 0.0) {
+/// shape's width where it is not the stack's: a chart's ring goes round its whole line. `out` starts the shape that far before the stack's
+/// left edge, in a stack `within` wide: the original's ring round a chart starts 5 before its picture. A box wider than the stack by `out`
+/// on each side is centred over it for that, since nothing can be laid out at less than nothing.
+pub fn ring<Msg>(mut v: ui.View<Msg>, id: ui.Id, inset: f32, wide: f32 = 0.0, out: f32 = 0.0, within: f32 = 0.0) {
     let pad = v.style(ui.Style { pad: ui.Insets { left: inset, top: inset, right: if wide > 0.0 { 0.0 } else { inset }, bottom: inset } })
+    if out > 0.0 && within > 0.0 {
+        v.col("ring", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.row("in", ui.Box { style: pad, w: .Fixed(within + 2.0 * (out + inset)), h: .Fill }) { mut v =>
+                v.decorative()
+                let st = v.style(ui.Style { focus_for: id })
+                v.rect("at", ui.Box { style: st, w: if wide > 0.0 { .Fixed(wide) } else { .Fill }, h: .Fill })
+                v.decorative()
+            }
+        }
+        return
+    }
     v.row("ring", ui.Box { style: pad, w: .Fill, h: .Fill }) { mut v =>
         v.decorative()
         let st = v.style(ui.Style { focus_for: id })

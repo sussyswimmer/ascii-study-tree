@@ -146,7 +146,7 @@ priv fn surface(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, chart: 
             let st = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
             // The keyboard's ring goes round the picture's whole line, which ends 3 short of the view's right edge whatever the picture's
             // width, 2 outside it as the original's does.
-            app.stats_type.ring(mut v, id, 1.5, (if room > w { room - 3.0 } else { w }) - 3.0)
+            app.stats_type.ring(mut v, id, 1.5, if room > w { room - 3.0 } else { w }, 1.5, w)
             v.button_box("keys", "", .Fill, .Fill, st, app.stats.Msg.Press(at))
             v.describe_label(label)
             let none = ui.Mods {}
