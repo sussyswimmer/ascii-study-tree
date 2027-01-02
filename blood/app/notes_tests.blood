@@ -113,7 +113,8 @@ test "the goal met brings a note that shows under the top line, is said once and
     // Under the line with 8 between and flush with its right edge, its hairline 1 out on every side.
     assert r.y == line.y + line.h + 8.0 - 1.0
     assert r.x + r.w == line.x + line.w + 1.0
-    assert std.f32.abs(r.h - (14.0 * 1.45 + 14.0 + 2.0)) < 0.5
+    // 36 tall to the point, so its foot is one sharp hairline.
+    assert r.h == 36.0
     assert d.says(heard_id(1)).starts_with("Goal met for today.")
     // A redraw says nothing new: the same node with the same words.
     d.show(s)

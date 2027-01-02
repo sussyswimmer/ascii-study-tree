@@ -754,7 +754,8 @@ pub fn slip<Msg>(mut v: ui.View<Msg>, key: str, words: str, how: Slip) {
     v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
         v.decorative()
         text(mut v, "mark", "\u{25c6}", app.theme.text(app.theme.mono(10.0), app.theme.leaf()))
-        let font = app.faces.of(ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }, words)
+        // A page's line here is 20.3 tall and it draws the slip's foot on a whole point; a line of 20 keeps that edge sharp.
+        let font = app.faces.of(ui.Font { line_height: std.f32.floor(app.theme.T_BODY * 1.45), trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }, words)
         let face = v.style(app.theme.text(font, app.theme.ink()))
         let room = how.max_w - 24.0 - 9.0 - v.measure_text("\u{25c6}", app.theme.mono(10.0))
         if how.max_w > 0.0 && app.faces.width(mut v, words, font) > room {

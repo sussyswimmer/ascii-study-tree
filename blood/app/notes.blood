@@ -227,7 +227,7 @@ pub fn draw_slips(s: app.State, mut v: ui.View<Msg>, push: f32) {
         // A slip's hairline lies round its place, so it starts 1 sooner on every side. Beside the line it is a little taller than the
         // line, and stands as much over it as under it.
         let line_h = LINE_H + 2.0 * LINE_PAD_Y
-        let over = (app.theme.T_BODY * 1.45 + 2.0 * 3.0 - line_h) / 2.0
+        let over = (std.f32.floor(app.theme.T_BODY * 1.45) + 2.0 * 3.0 - line_h) / 2.0
         let top = if !lined { LINE_TOP } else if shared { LINE_TOP - over } else { LINE_TOP + line_h + NOTE_UNDER }
         let room = vp.w - app.theme.RAIL - 28.0 - push
         let place = v.style(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 14.0, top: top - 1.0, right: LINE_RIGHT + push - (if shared && lined { 0.0 } else { 1.0 }), bottom: 0.0 } })
