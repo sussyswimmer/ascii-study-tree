@@ -198,7 +198,7 @@ pub struct Spec {
 /// The field with its arrow. The field itself is the child "in"; a press on its end, where the arrow is drawn, opens and shuts the list.
 pub fn field(mut v: ui.View<PickMsg>, key: str, see: Seen, spec: Spec) {
     v.stack(key, ui.Box { w: .Fill, h: .Fixed(app.theme.FIELD_H) }) { mut v =>
-        let st = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 0.0, right: 36.0, bottom: 0.0 }, ..app.faces.styled(app.theme.field_look(spec.value == ""), spec.value) })
+        let st = v.style(ui.Style { pad: ui.Insets { left: app.theme.FIELD_PAD, top: 0.0, right: 37.0, bottom: 0.0 }, ..app.faces.styled(app.theme.field_look(spec.value == ""), spec.value) })
         v.field("in", spec.hint, spec.value, ui.FieldSpec { w: .Fill, h: .Fixed(app.theme.FIELD_H), style: st }, typed)
         v.describe_label(spec.label)
         v.on_input(in_field)

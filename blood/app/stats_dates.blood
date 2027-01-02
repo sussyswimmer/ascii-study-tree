@@ -145,7 +145,7 @@ pub fn field(mut v: ui.View<app.stats.Msg>, key: str, label: str, of: app.stats.
         app.kit.text(mut v, "name", label, app.theme.text(app.theme.medium(app.theme.T_BODY), app.theme.ink2()))
         v.decorative()
         v.stack("box", ui.Box { w: .Fixed(FIELD_W), h: .Fixed(FIELD_H) }) { mut v =>
-            let st = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 0.0, right: FIELD_H, bottom: 0.0 }, font: app.theme.sans(app.theme.T_SMALL), ..app.theme.field() })
+            let st = v.style(ui.Style { pad: ui.Insets { left: app.theme.FIELD_PAD, top: 0.0, right: FIELD_H, bottom: 0.0 }, font: app.theme.sans(app.theme.T_SMALL), ..app.theme.field() })
             let spec = ui.FieldSpec { w: .Fill, h: .Fixed(FIELD_H), style: st }
             match of {
                 .Term => v.field("in", UNSET, value, spec, typed_term)
